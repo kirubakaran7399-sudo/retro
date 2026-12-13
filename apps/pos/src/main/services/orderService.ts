@@ -195,17 +195,20 @@ function pickChannelPrice(
   return raw > 0 ? raw : row.dine_in_price_paise;
 }
 
+function buildAddonsSignature(addons: Array<{ addonId: number; qtyPerItem: number }>): string {
+  return addons
+    .map((a) => `${a.addonId}:${a.qtyPerItem}`)
+    .sort()
+    .join(',');
+}
+
 function buildLineSignature(
   menuItemId: number,
   variantId: number | null,
   notes: string | null,
   addons: Array<{ addonId: number; qtyPerItem: number }>,
 ): string {
-  const addonPart = addons
-    .map((a) => `${a.addonId}:${a.qtyPerItem}`)
-    .sort()
-    .join(',');
-  return `${menuItemId}|${variantId ?? ''}|${notes ?? ''}|${addonPart}`;
+  return `${menuItemId}|${variantId ?? ''}|${notes ?? ''}|${buildAddonsSignature(addons)}`;
 }
 
 function resolveOrderLine(db: Database.Database, channel: Channel, input: OrderItemInput): ResolvedOrderLine {
@@ -386,6 +389,17 @@ function syncOrderItems(
       }
       if (matchedExistingIds.has(matched.id)) {
         throw new Error(`DUPLICATE_ORDER_ITEM_ID: ${matched.id}`);
+      }
+      const existingAddonSig = buildAddonsSignature(
+        (matched.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
+      );
+      const incomingAddonSig = buildAddonsSignature(line.addons);
+      if (
+        matched.menu_item_id !== line.menuItemId ||
+        (matched.variant_id ?? null) !== (line.variantId ?? null) ||
+        existingAddonSig !== incomingAddonSig
+      ) {
+        throw new Error(`ORDER_ITEM_MISMATCH: ${matched.id}`);
       }
     } else {
       matched = existingItems.find((existing) => {
@@ -755,6 +769,9 @@ export function moveOrMergeTable(
     if (sourceOrder.status !== 'OPEN') {
       throw new Error('ORDER_NOT_OPEN');
     }
+    if (sourceOrder.channel !== 'DINE_IN') {
+      throw new Error('MOVE_TABLE_REQUIRES_DINE_IN');
+    }
 
     if (sourceOrder.table_number === targetTable) {
       return hydrateOrder(db, fromOrderId);
@@ -763,6 +780,10 @@ export function moveOrMergeTable(
     const targetOrder = db
       .prepare(`SELECT * FROM orders WHERE table_number = ? AND status = 'OPEN'`)
       .get(targetTable) as Order | undefined;
+
+    if (targetOrder && targetOrder.channel !== 'DINE_IN') {
+      throw new Error('MOVE_TABLE_REQUIRES_DINE_IN');
+    }
 
     if (!targetOrder) {
       db.prepare(`UPDATE orders SET table_number = ?, order_mode = 'TABLE_TAB' WHERE id = ?`).run(
@@ -977,8 +998,22 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
         throw new Error('ORDER_ALREADY_SETTLED');
       }
 
-      channel = input.channel ?? existing.channel;
+      if (input.channel !== undefined && input.channel !== existing.channel) {
+        throw new Error('CROSS_CHANNEL_SETTLEMENT_NOT_ALLOWED');
+      }
+
+      channel = existing.channel;
       const isAggregator = channel === 'SWIGGY' || channel === 'ZOMATO';
+      if (
+        isAggregator &&
+        ((input.tableNumber != null && input.tableNumber.trim() !== '') || existing.table_number !== null)
+      ) {
+        throw new Error('AGGREGATOR_CANNOT_HAVE_TABLE');
+      }
+      if (channel === 'TAKEAWAY' && input.orderMode === 'TABLE_TAB') {
+        throw new Error('TABLE_TAB_REQUIRES_DINE_IN');
+      }
+
       orderMode = isAggregator ? 'AGGREGATOR' : (input.orderMode ?? existing.order_mode);
       gstLiability = isAggregator ? 'AGGREGATOR_SEC_9_5' : 'RESTAURANT_5PCT';
       businessDate = existing.business_date;
@@ -997,6 +1032,13 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
 
       channel = input.channel;
       const isAggregator = channel === 'SWIGGY' || channel === 'ZOMATO';
+      if (isAggregator && input.tableNumber != null && input.tableNumber.trim() !== '') {
+        throw new Error('AGGREGATOR_CANNOT_HAVE_TABLE');
+      }
+      if (channel === 'TAKEAWAY' && input.orderMode === 'TABLE_TAB') {
+        throw new Error('TABLE_TAB_REQUIRES_DINE_IN');
+      }
+
       orderMode = isAggregator
         ? 'AGGREGATOR'
         : (input.orderMode ?? (input.tableNumber ? 'TABLE_TAB' : 'COUNTER_PAY'));
@@ -1037,8 +1079,8 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
     }
 
     const isAggregator = channel === 'SWIGGY' || channel === 'ZOMATO';
-    if (isAggregator && !externalAggregatorId) {
-      throw new Error('EXTERNAL_AGGREGATOR_ID_REQUIRED');
+    if (isAggregator && (!externalAggregatorId || !/^\d{4}$/.test(externalAggregatorId))) {
+      throw new Error('INVALID_AGGREGATOR_ID');
     }
 
     const packagingPaise = input.packagingPaise ?? existingPackaging;

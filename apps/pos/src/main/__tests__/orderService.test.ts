@@ -708,4 +708,134 @@ describe('orderService lifecycle', () => {
       db.close();
     }
   });
+
+  it('rejects mismatched item/variant/addons on orderItemId, cross-channel transitions, and non-4-digit aggregator codes', () => {
+    const db = setupDb();
+    try {
+      const { cashierId, coldCoffeeId, coldCoffeeLargeId, extraEspressoId, masalaChaiId } = getIds(db);
+
+      const t1 = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T1',
+        staffId: cashierId,
+        now: bizNow,
+        items: [
+          {
+            menuItemId: coldCoffeeId,
+            variantId: coldCoffeeLargeId,
+            qty: 1,
+            addons: [{ addonId: extraEspressoId, qtyPerItem: 1 }],
+          },
+        ],
+      });
+      const existingLine = t1.items[0];
+
+      // 1a. Rejects mismatched menuItemId for existing orderItemId
+      expect(() =>
+        saveOpenOrder(db, {
+          orderId: t1.id,
+          channel: 'DINE_IN',
+          orderMode: 'TABLE_TAB',
+          tableNumber: 'T1',
+          staffId: cashierId,
+          now: bizNow,
+          items: [{ orderItemId: existingLine.id, menuItemId: masalaChaiId, qty: 1 }],
+        }),
+      ).toThrow('ORDER_ITEM_MISMATCH');
+
+      // 1b. Rejects mismatched variantId for existing orderItemId
+      const coldCoffeeRegular = db
+        .prepare(`SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND name = 'Regular'`)
+        .get(coldCoffeeId) as { id: number };
+      expect(() =>
+        saveOpenOrder(db, {
+          orderId: t1.id,
+          channel: 'DINE_IN',
+          orderMode: 'TABLE_TAB',
+          tableNumber: 'T1',
+          staffId: cashierId,
+          now: bizNow,
+          items: [
+            {
+              orderItemId: existingLine.id,
+              menuItemId: coldCoffeeId,
+              variantId: coldCoffeeRegular.id,
+              qty: 1,
+              addons: [{ addonId: extraEspressoId, qtyPerItem: 1 }],
+            },
+          ],
+        }),
+      ).toThrow('ORDER_ITEM_MISMATCH');
+
+      // 1c. Rejects mismatched addons for existing orderItemId
+      expect(() =>
+        saveOpenOrder(db, {
+          orderId: t1.id,
+          channel: 'DINE_IN',
+          orderMode: 'TABLE_TAB',
+          tableNumber: 'T1',
+          staffId: cashierId,
+          now: bizNow,
+          items: [
+            {
+              orderItemId: existingLine.id,
+              menuItemId: coldCoffeeId,
+              variantId: coldCoffeeLargeId,
+              qty: 1,
+              addons: [],
+            },
+          ],
+        }),
+      ).toThrow('ORDER_ITEM_MISMATCH');
+
+      // 2a. moveOrMergeTable rejects non-DINE_IN source order
+      const takeawayHold = saveOpenOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashierId,
+        now: bizNow,
+        items: [{ menuItemId: masalaChaiId, qty: 1 }],
+      });
+      expect(() => moveOrMergeTable(db, takeawayHold.id, 'T6', cashierId)).toThrow('MOVE_TABLE_REQUIRES_DINE_IN');
+
+      // 2b. settleOrder rejects cross-channel transition on existing open order
+      expect(() =>
+        settleOrder(db, {
+          orderId: t1.id,
+          channel: 'SWIGGY',
+          externalAggregatorId: '4821',
+          staffId: cashierId,
+          now: bizNow,
+        }),
+      ).toThrow('CROSS_CHANNEL_SETTLEMENT_NOT_ALLOWED');
+
+      // 2c. settleOrder rejects tableNumber on SWIGGY/ZOMATO
+      expect(() =>
+        settleOrder(db, {
+          channel: 'SWIGGY',
+          tableNumber: 'T7',
+          externalAggregatorId: '4821',
+          staffId: cashierId,
+          items: [{ menuItemId: masalaChaiId, qty: 1 }],
+          now: bizNow,
+        }),
+      ).toThrow('AGGREGATOR_CANNOT_HAVE_TABLE');
+
+      // 3. Rejects non-4-digit externalAggregatorId values
+      for (const badCode of ['123', '12345', '48ab', '   ']) {
+        expect(() =>
+          settleOrder(db, {
+            channel: 'ZOMATO',
+            externalAggregatorId: badCode,
+            staffId: cashierId,
+            items: [{ menuItemId: masalaChaiId, qty: 1 }],
+            now: bizNow,
+          }),
+        ).toThrow('INVALID_AGGREGATOR_ID');
+      }
+    } finally {
+      db.close();
+    }
+  });
 });
