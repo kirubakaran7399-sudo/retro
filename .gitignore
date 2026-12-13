@@ -1,0 +1,14 @@
+node_modules/
+.worktrees/
+.superpowers/
+dist/
+out/
+release/
+*.db
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+receipts/
+backups/
+.env
+.env.local
