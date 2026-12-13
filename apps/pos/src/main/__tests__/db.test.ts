@@ -1,0 +1,298 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { MenuImportPayload } from '@retro/shared';
+import { openDatabase } from '../db/connection';
+import { hashPin, verifyPinHash } from '../db/pinCrypto';
+import {
+  DEFAULT_RETRO_MENU,
+  importMenuFromCsv,
+  importMenuFromJson,
+  seedDefaultsIfEmpty,
+} from '../db/seed';
+
+const tempDirs: string[] = [];
+
+function createTempDbPath(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-pos-db-'));
+  tempDirs.push(dir);
+  return path.join(dir, 'pos.sqlite');
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('openDatabase & schema', () => {
+  it('enforces WAL mode, foreign_keys=ON, busy_timeout=5000, and creates all 18 tables + indexes', () => {
+    const dbPath = createTempDbPath();
+    const db = openDatabase(dbPath);
+
+    try {
+      expect(db.pragma('journal_mode', { simple: true })).toBe('wal');
+      expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+      expect(db.pragma('busy_timeout', { simple: true })).toBe(5000);
+
+      const tables = db
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
+        )
+        .all() as Array<{ name: string }>;
+
+      const tableNames = tables.map((t) => t.name);
+      const expectedTables = [
+        'addons',
+        'categories',
+        'counters',
+        'credit_notes',
+        'customers',
+        'inventory_items',
+        'kots',
+        'menu_item_addons',
+        'menu_item_variants',
+        'menu_items',
+        'order_item_addons',
+        'order_items',
+        'orders',
+        'payments',
+        'settings',
+        'staff_users',
+        'stock_movements',
+        'whatsapp_outbox',
+      ];
+      expect(tableNames).toEqual(expectedTables);
+
+      const indexes = db
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`)
+        .all() as Array<{ name: string }>;
+      const indexNames = indexes.map((i) => i.name);
+      expect(indexNames).toContain('idx_orders_business_date_status');
+      expect(indexNames).toContain('idx_orders_channel');
+      expect(indexNames).toContain('idx_whatsapp_outbox_status_retry');
+
+      // Foreign key constraint enforcement check
+      expect(() => {
+        db.prepare(
+          `INSERT INTO menu_items (category_id, name, dine_in_price_paise) VALUES (9999, 'Invalid', 1000)`,
+        ).run();
+      }).toThrow();
+    } finally {
+      db.close();
+    }
+
+    // Idempotent reopen on same file
+    const reopened = openDatabase(dbPath);
+    try {
+      expect(reopened.pragma('journal_mode', { simple: true })).toBe('wal');
+      expect(reopened.pragma('foreign_keys', { simple: true })).toBe(1);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
+describe('pinCrypto', () => {
+  it('hashes PINs with random salt and verifies securely', () => {
+    const h1 = hashPin('1234');
+    const h2 = hashPin('1234');
+    expect(h1).not.toBe(h2);
+    expect(verifyPinHash('1234', h1)).toBe(true);
+    expect(verifyPinHash('1234', h2)).toBe(true);
+    expect(verifyPinHash('0000', h1)).toBe(false);
+    expect(verifyPinHash('1234', 'malformed-hash')).toBe(false);
+  });
+});
+
+describe('seedDefaultsIfEmpty & menu importers', () => {
+  it('seeds default settings, Owner/Cashier PINs, 16-category/95-item menu, and inventory idempotently', () => {
+    const db = openDatabase(createTempDbPath());
+
+    try {
+      seedDefaultsIfEmpty(db);
+
+      const settingsRows = db.prepare(`SELECT key, value FROM settings`).all() as Array<{
+        key: string;
+        value: string;
+      }>;
+      const settings = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
+
+      expect(settings.restaurant_name).toBe('THE RETRO CAFETERIA');
+      expect(settings.sac_code).toBe('996331');
+      expect(settings.invoice_prefix).toBe('RC');
+      expect(settings.credit_note_prefix).toBe('CN');
+      expect(settings.aggregator_prefix).toBe('AGG');
+      expect(settings.business_day_cutoff_hour).toBe('4');
+      expect(settings.printer_name).toBe('ATPOS HL-300');
+      expect(settings.currency_symbol).toBe('Rs.');
+      expect(settings.backup_retention_days).toBe('30');
+      expect(Object.keys(settings)).toEqual(
+        expect.arrayContaining([
+          'restaurant_name',
+          'address',
+          'phone',
+          'gstin',
+          'fssai_license',
+          'sac_code',
+          'place_of_supply',
+          'invoice_prefix',
+          'credit_note_prefix',
+          'aggregator_prefix',
+          'business_day_cutoff_hour',
+          'printer_name',
+          'currency_symbol',
+          'logo_path',
+          'backup_dir',
+          'backup_retention_days',
+          'relay_url',
+          'relay_secret',
+          'whatsapp_template_name',
+        ]),
+      );
+
+      const users = db
+        .prepare(`SELECT id, name, role, pin_hash, is_active FROM staff_users ORDER BY id`)
+        .all() as Array<{ id: number; name: string; role: string; pin_hash: string; is_active: number }>;
+      expect(users).toHaveLength(2);
+      expect(users[0].name).toBe('Owner');
+      expect(users[0].role).toBe('OWNER');
+      expect(verifyPinHash('1234', users[0].pin_hash)).toBe(true);
+      expect(users[1].name).toBe('Cashier');
+      expect(users[1].role).toBe('CASHIER');
+      expect(verifyPinHash('0000', users[1].pin_hash)).toBe(true);
+
+      const categoryCount = (db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c;
+      const itemCount = (db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c;
+      expect(categoryCount).toBe(16);
+      expect(itemCount).toBe(95);
+
+      const clubSandwich = db
+        .prepare(`SELECT id, has_variants FROM menu_items WHERE name = 'Club Sandwich'`)
+        .get() as { id: number; has_variants: number } | undefined;
+      expect(clubSandwich).toBeDefined();
+      expect(clubSandwich?.has_variants).toBe(1);
+
+      const clubVariants = db
+        .prepare(`SELECT name FROM menu_item_variants WHERE menu_item_id = ? ORDER BY sort_order`)
+        .all(clubSandwich!.id) as Array<{ name: string }>;
+      expect(clubVariants.map((v) => v.name)).toEqual(['Veg', 'Non-Veg']);
+
+      const extraCheese = db
+        .prepare(`SELECT price_paise FROM addons WHERE name = 'Extra Cheese'`)
+        .get() as { price_paise: number } | undefined;
+      expect(extraCheese?.price_paise).toBe(2000);
+
+      const iceCreamScoop = db
+        .prepare(`SELECT price_paise FROM addons WHERE name = 'Add Ice Cream Scoop'`)
+        .get() as { price_paise: number } | undefined;
+      expect(iceCreamScoop?.price_paise).toBe(3500);
+
+      const autoSaleCount = (
+        db.prepare(`SELECT COUNT(*) AS c FROM inventory_items WHERE tracking_mode = 'AUTO_SALE'`).get() as {
+          c: number;
+        }
+      ).c;
+      const manualCount = (
+        db.prepare(`SELECT COUNT(*) AS c FROM inventory_items WHERE tracking_mode = 'MANUAL'`).get() as {
+          c: number;
+        }
+      ).c;
+      expect(autoSaleCount).toBeGreaterThan(0);
+      expect(manualCount).toBeGreaterThan(0);
+
+      const linkedItemCount = (
+        db.prepare(`SELECT COUNT(*) AS c FROM menu_items WHERE stock_item_id IS NOT NULL`).get() as {
+          c: number;
+        }
+      ).c;
+      expect(linkedItemCount).toBeGreaterThan(0);
+
+      // Update a setting and verify second seedDefaultsIfEmpty call is idempotent & preserves settings
+      db.prepare(`UPDATE settings SET value = 'CUSTOM NAME' WHERE key = 'restaurant_name'`).run();
+      seedDefaultsIfEmpty(db);
+      const updatedName = (
+        db.prepare(`SELECT value FROM settings WHERE key = 'restaurant_name'`).get() as { value: string }
+      ).value;
+      expect(updatedName).toBe('CUSTOM NAME');
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(16);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(95);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM staff_users`).get() as { c: number }).c).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('imports a 16-category / 95-item JSON payload with variants & add-ons idempotently', () => {
+    const db = openDatabase(createTempDbPath());
+
+    try {
+      const payload: MenuImportPayload = structuredClone(DEFAULT_RETRO_MENU);
+      const stats1 = importMenuFromJson(db, payload);
+
+      expect(stats1.categoriesCount).toBe(16);
+      expect(stats1.itemsCount).toBe(95);
+      expect(stats1.variantsCount).toBeGreaterThanOrEqual(2);
+      expect(stats1.addonsCount).toBeGreaterThanOrEqual(2);
+
+      // Modify a price and re-import to verify upsert + idempotency
+      const updatedPayload: MenuImportPayload = structuredClone(DEFAULT_RETRO_MENU);
+      const sandwichItem = updatedPayload.items.find((i) => i.name === 'Club Sandwich')!;
+      sandwichItem.dineInPricePaise = 19900;
+
+      const stats2 = importMenuFromJson(db, updatedPayload);
+      expect(stats2.categoriesCount).toBe(16);
+      expect(stats2.itemsCount).toBe(95);
+
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(16);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(95);
+
+      const updatedRow = db
+        .prepare(`SELECT dine_in_price_paise FROM menu_items WHERE name = 'Club Sandwich'`)
+        .get() as { dine_in_price_paise: number };
+      expect(updatedRow.dine_in_price_paise).toBe(19900);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('imports menu items, variants, and add-ons from CSV text', () => {
+    const db = openDatabase(createTempDbPath());
+
+    try {
+      const csv = [
+        'category,name,short_code,dine_in_price_paise,takeaway_price_paise,swiggy_price_paise,zomato_price_paise,variant_name,addon_names',
+        'Burgers,Retro Cheese Burger,RCB,14000,15000,17500,17500,,Extra Cheese',
+        'Sandwiches,Club Sandwich,CSW,16000,17000,19500,19500,Veg,Extra Cheese',
+        'Sandwiches,Club Sandwich,CSW,19000,20000,22500,22500,Non-Veg,Extra Cheese',
+      ].join('\n');
+
+      // Ensure addon exists first via JSON import (or seed)
+      importMenuFromJson(db, {
+        addons: [{ name: 'Extra Cheese', pricePaise: 2000, isGlobal: true }],
+        items: [],
+      });
+
+      const stats = importMenuFromCsv(db, csv);
+      expect(stats.categoriesCount).toBe(2);
+      expect(stats.itemsCount).toBe(2);
+      expect(stats.variantsCount).toBe(2);
+
+      const club = db
+        .prepare(`SELECT id, has_variants FROM menu_items WHERE name = 'Club Sandwich'`)
+        .get() as { id: number; has_variants: number };
+      expect(club.has_variants).toBe(1);
+
+      const variants = db
+        .prepare(`SELECT name, dine_in_price_paise FROM menu_item_variants WHERE menu_item_id = ?`)
+        .all(club.id) as Array<{ name: string; dine_in_price_paise: number }>;
+      expect(variants).toHaveLength(2);
+    } finally {
+      db.close();
+    }
+  });
+});
