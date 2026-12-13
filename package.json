@@ -1,0 +1,16 @@
+{
+  "name": "the-retro-cafeteria-pos",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "npm --workspace=@retro/shared test && npm --workspace=@retro/pos test"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
