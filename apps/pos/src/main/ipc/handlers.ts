@@ -153,10 +153,26 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       toggleMenuItemAvailability(db, menuItemId, isAvailable, ownerPin);
     },
   );
-  ipcMain.handle('menu:importJson', (_event, payload: MenuImportPayload) =>
-    importMenuFromJson(db, payload),
+  ipcMain.handle(
+    'menu:importJson',
+    (_event, input: { payload: MenuImportPayload; ownerPin: string }) => {
+      const owner = verifyOwnerPin(db, input?.ownerPin ?? '');
+      if (!owner) {
+        throw new Error('INVALID_OWNER_PIN');
+      }
+      return importMenuFromJson(db, input.payload);
+    },
   );
-  ipcMain.handle('menu:importCsv', (_event, csvText: string) => importMenuFromCsv(db, csvText));
+  ipcMain.handle(
+    'menu:importCsv',
+    (_event, input: { csvText: string; ownerPin: string }) => {
+      const owner = verifyOwnerPin(db, input?.ownerPin ?? '');
+      if (!owner) {
+        throw new Error('INVALID_OWNER_PIN');
+      }
+      return importMenuFromCsv(db, input.csvText);
+    },
+  );
 
   // Orders & Printing
   ipcMain.handle('orders:getOpen', () => getOpenOrders(db));

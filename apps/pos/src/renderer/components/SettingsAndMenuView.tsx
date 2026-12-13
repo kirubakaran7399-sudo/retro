@@ -135,14 +135,25 @@ export function SettingsAndMenuView({
     if (!picked?.contentText) return;
 
     const isJson = picked.path.toLowerCase().endsWith('.json');
-    const stats = isJson
-      ? await window.posApi.importMenuFromJson(JSON.parse(picked.contentText) as MenuImportPayload)
-      : await window.posApi.importMenuFromCsv(picked.contentText);
+    const contentText = picked.contentText;
+    const parsedJson = isJson ? (JSON.parse(contentText) as MenuImportPayload) : null;
 
-    await onCatalogUpdated();
-    onStatusMessage(
-      `Imported ${stats.itemsCount} items (${stats.categoriesCount} categories, ${stats.variantsCount} variants)`,
-    );
+    setOwnerActionModal({
+      title: 'Authorize Menu Import',
+      description: `Enter Owner PIN to import menu from "${picked.path}".`,
+      confirmLabel: 'Import Menu',
+      onConfirm: async (ownerPin) => {
+        const stats = parsedJson
+          ? await window.posApi.importMenuFromJson(parsedJson, ownerPin)
+          : await window.posApi.importMenuFromCsv(contentText, ownerPin);
+
+        await onCatalogUpdated();
+        setOwnerActionModal(null);
+        onStatusMessage(
+          `Imported ${stats.itemsCount} items (${stats.categoriesCount} categories, ${stats.variantsCount} variants)`,
+        );
+      },
+    });
   }
 
   return (

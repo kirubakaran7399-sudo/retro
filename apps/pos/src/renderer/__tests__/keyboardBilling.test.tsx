@@ -182,13 +182,13 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
     upsertCategory: vi.fn(async () => SAMPLE_CATEGORIES[0]),
     upsertMenuItem: vi.fn(async () => SAMPLE_ITEMS[0]),
     toggleMenuItemAvailability: vi.fn(async () => undefined),
-    importMenuFromJson: vi.fn(async () => ({
+    importMenuFromJson: vi.fn(async (_payload: unknown, _ownerPin: string) => ({
       categoriesCount: 2,
       itemsCount: 2,
       variantsCount: 2,
       addonsCount: 2,
     })),
-    importMenuFromCsv: vi.fn(async () => ({
+    importMenuFromCsv: vi.fn(async (_csvText: string, _ownerPin: string) => ({
       categoriesCount: 2,
       itemsCount: 2,
       variantsCount: 2,
@@ -197,7 +197,7 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
     getOpenOrders: vi.fn(async () => []),
     getOrderById: vi.fn(async () => null),
     listRecentOrders: vi.fn(async () => []),
-    saveOpenOrder: vi.fn(async () => ({
+    saveOpenOrder: vi.fn(async (_input: unknown) => ({
       order: createSettledOrderMock({ status: 'OPEN', invoice_number: null }),
       printResults: [{ label: 'KOT #1', ok: true }],
     })),
@@ -253,9 +253,8 @@ async function loginAsCashier() {
     fireEvent.keyDown(window, { key: digit });
   }
   fireEvent.keyDown(window, { key: 'Enter' });
-  await waitFor(() => {
-    expect(screen.getByLabelText(/search menu items/i)).toBeInTheDocument();
-  });
+  await screen.findByLabelText(/search menu items/i);
+  await screen.findByRole('button', { name: /Classic Salted Fries/i });
 }
 
 describe('Keyboard-first POS UI', () => {
@@ -417,5 +416,188 @@ describe('Keyboard-first POS UI', () => {
     await waitFor(() => {
       expect(api.retryPrint).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('ignores F1-F5 global shortcuts while CheckoutModal is open and does not settle on Enter from Cancel button', async () => {
+    const api = installMockPosApi();
+    render(<App />);
+    await loginAsCashier();
+
+    // Select Takeaway (F3) and add Salted Fries
+    fireEvent.keyDown(window, { key: 'F3' });
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+
+    // Open CheckoutModal via F9
+    fireEvent.keyDown(window, { key: 'F9' });
+    const checkout = await screen.findByRole('dialog');
+
+    // F2 must be ignored while modal is open
+    fireEvent.keyDown(window, { key: 'F2' });
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
+
+    // Pressing Enter while Cancel button is focused must NOT call settleOrder
+    const cancelBtn = within(checkout).getByRole('button', { name: /Cancel \(Esc\)/i });
+    cancelBtn.focus();
+    fireEvent.keyDown(cancelBtn, { key: 'Enter' });
+    expect(api.settleOrder).not.toHaveBeenCalled();
+  });
+
+  it('requires Owner PIN when lowering an already-approved non-zero discount', async () => {
+    const openTableOrder = createSettledOrderMock({
+      id: 701,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T1',
+      status: 'OPEN',
+      invoice_number: null,
+      subtotal_paise: 14000,
+      discount_paise: 2000,
+      discount_approved_by_staff_id: 1,
+      total_paise: 12000,
+      items: [
+        {
+          id: 901,
+          order_id: 701,
+          menu_item_id: 20,
+          variant_id: null,
+          item_name_snapshot: 'Classic Salted Fries',
+          qty: 1,
+          base_unit_price_paise: 10000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 10000,
+          line_total_paise: 10000,
+          kot_printed_qty: 1,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+
+    installMockPosApi({
+      getOpenOrders: vi.fn(async () => [openTableOrder]),
+    });
+
+    render(<App />);
+    await loginAsCashier();
+
+    // Load T1 open order via TableGridModal
+    fireEvent.keyDown(window, { key: 'F2' });
+    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
+    const tableDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T1\b/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Open CheckoutModal: initial discount 20 is already approved -> no Owner PIN prompt yet
+    fireEvent.keyDown(window, { key: 'F9' });
+    const checkout = await screen.findByRole('dialog');
+    expect(within(checkout).queryByLabelText(/Owner PIN/i)).not.toBeInTheDocument();
+
+    // Lowering discount from 20 to 10 must trigger inline Owner PIN prompt
+    const discountInput = within(checkout).getByLabelText(/Discount/i);
+    fireEvent.change(discountInput, { target: { value: '10' } });
+    expect(within(checkout).getByLabelText(/Owner PIN/i)).toBeInTheDocument();
+  });
+
+  it('guards Customize on persisted orderItemId lines: drops orderItemId on unprinted variant change and locks variant/addons when kotPrintedQty > 0', async () => {
+    const openTableOrder = createSettledOrderMock({
+      id: 702,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T2',
+      status: 'OPEN',
+      invoice_number: null,
+      items: [
+        {
+          id: 910,
+          order_id: 702,
+          menu_item_id: 10,
+          variant_id: 101,
+          item_name_snapshot: 'Classic Cold Coffee (Regular)',
+          qty: 1,
+          base_unit_price_paise: 14000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 14000,
+          line_total_paise: 14000,
+          kot_printed_qty: 0,
+          notes: null,
+          addons: [],
+        },
+        {
+          id: 911,
+          order_id: 702,
+          menu_item_id: 10,
+          variant_id: 101,
+          item_name_snapshot: 'Classic Cold Coffee (Regular)',
+          qty: 2,
+          base_unit_price_paise: 14000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 14000,
+          line_total_paise: 28000,
+          kot_printed_qty: 2,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+
+    const api = installMockPosApi({
+      getOpenOrders: vi.fn(async () => [openTableOrder]),
+    });
+
+    render(<App />);
+    await loginAsCashier();
+
+    // Load T2 open order
+    fireEvent.keyDown(window, { key: 'F2' });
+    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
+    const tableDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /T2/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    const cartPanel = screen.getByTestId('cart-panel');
+    const customizeBtns = within(cartPanel).getAllByRole('button', { name: /Customize/i });
+    expect(customizeBtns).toHaveLength(2);
+
+    // 1. Customize printed line (index 1, kotPrintedQty = 2): variant & add-ons must be disabled, qty cannot drop below 2
+    fireEvent.click(customizeBtns[1]);
+    let dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: /Large/i })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Add Ice Cream Scoop/i })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '-' })).toBeDisabled();
+    expect(within(dialog).getByText(/Cancel KOT Owner-PIN/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /Cancel$/i }));
+
+    // 2. Customize unprinted line (index 0, kotPrintedQty = 0, orderItemId = 910): changing variant clears orderItemId on saveOpenOrder
+    fireEvent.click(customizeBtns[0]);
+    dialog = await screen.findByRole('dialog');
+    const largeBtn = within(dialog).getByRole('button', { name: /Large/i });
+    expect(largeBtn).not.toBeDisabled();
+    fireEvent.click(largeBtn);
+    fireEvent.click(within(dialog).getByRole('button', { name: /Update Line/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /Hold \/ Save KOT/i }));
+    await waitFor(() => {
+      expect(api.saveOpenOrder).toHaveBeenCalledTimes(1);
+    });
+
+    const savedPayload = api.saveOpenOrder.mock.calls[0][0] as {
+      items: Array<{ orderItemId?: number; variantId?: number | null }>;
+    };
+    const updatedFirstLine = savedPayload.items.find((i) => i.variantId === 102);
+    expect(updatedFirstLine).toBeDefined();
+    expect(updatedFirstLine?.orderItemId).toBeUndefined();
+    const printedLine = savedPayload.items.find((i) => i.orderItemId === 911);
+    expect(printedLine).toBeDefined();
   });
 });

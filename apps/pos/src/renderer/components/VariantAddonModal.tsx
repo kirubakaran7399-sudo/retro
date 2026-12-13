@@ -18,6 +18,7 @@ interface VariantAddonModalProps {
   initialAddons?: CartAddonSelection[];
   initialNotes?: string | null;
   initialQty?: number;
+  kotPrintedQty?: number;
   confirmLabel?: string;
   onCancel: () => void;
   onConfirm: (selection: {
@@ -37,10 +38,14 @@ export function VariantAddonModal({
   initialAddons = [],
   initialNotes = null,
   initialQty = 1,
+  kotPrintedQty = 0,
   confirmLabel = 'Add to Order',
   onCancel,
   onConfirm,
 }: VariantAddonModalProps) {
+  const isKotLocked = kotPrintedQty > 0;
+  const minQty = Math.max(1, kotPrintedQty);
+
   const activeVariants = useMemo(
     () => item.variants.filter((v) => v.is_active),
     [item.variants],
@@ -59,7 +64,7 @@ export function VariantAddonModal({
     initialAddons.map((a) => a.addonId),
   );
   const [notes, setNotes] = useState<string>(initialNotes ?? '');
-  const [qty, setQty] = useState<number>(Math.max(1, initialQty));
+  const [qty, setQty] = useState<number>(Math.max(minQty, initialQty));
 
   const selectedVariant =
     activeVariants.find((v) => v.id === selectedVariantId) ?? null;
@@ -81,6 +86,7 @@ export function VariantAddonModal({
     basePricePaise + selectedAddons.reduce((sum, a) => sum + a.pricePaise * a.qtyPerItem, 0);
 
   function toggleAddon(addonId: number) {
+    if (isKotLocked) return;
     setSelectedAddonIds((prev) =>
       prev.includes(addonId) ? prev.filter((id) => id !== addonId) : [...prev, addonId],
     );
@@ -134,6 +140,13 @@ export function VariantAddonModal({
           </button>
         </div>
 
+        {isKotLocked && (
+          <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            KOT already printed ({kotPrintedQty}). Variant and add-ons are locked; reducing below{' '}
+            {kotPrintedQty} requires the Cancel KOT Owner-PIN button.
+          </div>
+        )}
+
         {activeVariants.length > 0 && (
           <div className="mb-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
@@ -147,12 +160,13 @@ export function VariantAddonModal({
                   <button
                     key={variant.id}
                     type="button"
+                    disabled={isKotLocked}
                     onClick={() => setSelectedVariantId(variant.id)}
                     className={`rounded-xl border px-3 py-2.5 text-left transition ${
                       isSelected
                         ? 'border-amber-500 bg-amber-500/15 text-amber-200'
                         : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-500'
-                    }`}
+                    } ${isKotLocked ? 'opacity-60 cursor-not-allowed' : ''}`}
                   >
                     <div className="text-sm font-semibold">{variant.name}</div>
                     <div className="text-xs text-slate-400">
@@ -177,12 +191,13 @@ export function VariantAddonModal({
                   <button
                     key={addon.id}
                     type="button"
+                    disabled={isKotLocked}
                     onClick={() => toggleAddon(addon.id)}
                     className={`rounded-xl border px-3 py-2 text-left transition flex items-center justify-between gap-2 ${
                       checked
                         ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
                         : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-500'
-                    }`}
+                    } ${isKotLocked ? 'opacity-60 cursor-not-allowed' : ''}`}
                   >
                     <span className="text-xs font-medium">{addon.name}</span>
                     <span className="text-xs text-slate-400">
@@ -235,8 +250,9 @@ export function VariantAddonModal({
             <span className="text-xs text-slate-400">Qty</span>
             <button
               type="button"
-              onClick={() => setQty((q) => Math.max(1, q - 1))}
-              className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold"
+              disabled={qty <= minQty}
+              onClick={() => setQty((q) => Math.max(minQty, q - 1))}
+              className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold"
             >
               -
             </button>

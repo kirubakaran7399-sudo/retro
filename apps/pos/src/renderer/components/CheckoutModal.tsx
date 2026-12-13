@@ -104,7 +104,7 @@ export function CheckoutModal({
   const isSubmittingRef = useRef(false);
 
   const needsOwnerPinForDiscount =
-    discountPaise > 0 && !(existingDiscountApproved && discountPaise <= initialDiscountPaise);
+    discountPaise > 0 && (discountPaise !== initialDiscountPaise || !existingDiscountApproved);
 
   const cashTenderedPaise = parseRupeesToPaise(cashTenderedRupees);
   const changeDuePaise = Math.max(0, cashTenderedPaise - totals.totalPaise);
@@ -268,6 +268,13 @@ export function CheckoutModal({
         aria-label="Checkout"
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
+            if (
+              e.target instanceof HTMLButtonElement ||
+              e.target instanceof HTMLTextAreaElement ||
+              Boolean((e.target as Element | null)?.closest?.('button, textarea'))
+            ) {
+              return;
+            }
             e.preventDefault();
             void handleConfirmSettle();
           }

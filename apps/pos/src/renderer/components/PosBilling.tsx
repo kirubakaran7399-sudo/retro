@@ -108,6 +108,7 @@ export function PosBilling({
     initialAddons?: CartAddonSelection[];
     initialNotes?: string | null;
     initialQty?: number;
+    kotPrintedQty?: number;
   } | null>(null);
 
   const [splitNoteTargetId, setSplitNoteTargetId] = useState<string | null>(null);
@@ -207,29 +208,16 @@ export function PosBilling({
   }
 
   useEffect(() => {
+    const anyModalOpen = Boolean(
+      cancelKotTarget ||
+        showCheckoutModal ||
+        splitNoteTargetId ||
+        variantModalState ||
+        showTableModal,
+    );
+
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F1') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      } else if (e.key === 'F2') {
-        e.preventDefault();
-        switchChannel('DINE_IN');
-      } else if (e.key === 'F3') {
-        e.preventDefault();
-        switchChannel('TAKEAWAY');
-      } else if (e.key === 'F4') {
-        e.preventDefault();
-        switchChannel('SWIGGY');
-      } else if (e.key === 'F5') {
-        e.preventDefault();
-        switchChannel('ZOMATO');
-      } else if (e.key === 'F9') {
-        e.preventDefault();
-        if (cart.length > 0 && !showCheckoutModal) {
-          setShowCheckoutModal(true);
-        }
-      } else if (e.key === 'Escape') {
+      if (e.key === 'Escape') {
         if (cancelKotTarget) {
           e.preventDefault();
           setCancelKotTarget(null);
@@ -248,6 +236,34 @@ export function PosBilling({
         } else if (searchQuery) {
           e.preventDefault();
           setSearchQuery('');
+        }
+        return;
+      }
+
+      if (anyModalOpen) {
+        return;
+      }
+
+      if (e.key === 'F1') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (e.key === 'F2') {
+        e.preventDefault();
+        switchChannel('DINE_IN');
+      } else if (e.key === 'F3') {
+        e.preventDefault();
+        switchChannel('TAKEAWAY');
+      } else if (e.key === 'F4') {
+        e.preventDefault();
+        switchChannel('SWIGGY');
+      } else if (e.key === 'F5') {
+        e.preventDefault();
+        switchChannel('ZOMATO');
+      } else if (e.key === 'F9') {
+        e.preventDefault();
+        if (cart.length > 0) {
+          setShowCheckoutModal(true);
         }
       }
     };
@@ -779,6 +795,7 @@ export function PosBilling({
                               initialAddons: line.addons,
                               initialNotes: line.notes,
                               initialQty: line.qty,
+                              kotPrintedQty: line.kotPrintedQty,
                             })
                           }
                           className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
@@ -896,6 +913,7 @@ export function PosBilling({
           initialAddons={variantModalState.initialAddons}
           initialNotes={variantModalState.initialNotes}
           initialQty={variantModalState.initialQty}
+          kotPrintedQty={variantModalState.kotPrintedQty}
           confirmLabel={variantModalState.editingLocalId ? 'Update Line' : 'Add to Order'}
           onCancel={() => setVariantModalState(null)}
           onConfirm={({ variant, addons, notes, qty }) => {
@@ -904,27 +922,48 @@ export function PosBilling({
               ? getChannelPricePaise(variant, channel)
               : getChannelPricePaise(item, channel);
             const itemName = variant ? `${item.name} (${variant.name})` : item.name;
+            const nextVariantId = variant?.id ?? null;
 
             if (variantModalState.editingLocalId) {
               setCart((prev) =>
-                prev.map((l) =>
-                  l.localId === variantModalState.editingLocalId
-                    ? {
-                        ...l,
-                        variantId: variant?.id ?? null,
-                        itemName,
-                        baseUnitPricePaise: basePrice,
-                        addons,
-                        notes,
-                        qty,
-                      }
-                    : l,
-                ),
+                prev.map((l) => {
+                  if (l.localId !== variantModalState.editingLocalId) return l;
+
+                  if (l.kotPrintedQty > 0) {
+                    return {
+                      ...l,
+                      notes,
+                      qty: Math.max(l.kotPrintedQty, qty),
+                    };
+                  }
+
+                  const prevAddonSig = l.addons
+                    .map((a) => `${a.addonId}:${a.qtyPerItem}`)
+                    .sort()
+                    .join(',');
+                  const nextAddonSig = addons
+                    .map((a) => `${a.addonId}:${a.qtyPerItem}`)
+                    .sort()
+                    .join(',');
+                  const variantOrAddonsChanged =
+                    nextVariantId !== l.variantId || prevAddonSig !== nextAddonSig;
+
+                  return {
+                    ...l,
+                    orderItemId: variantOrAddonsChanged ? undefined : l.orderItemId,
+                    variantId: nextVariantId,
+                    itemName,
+                    baseUnitPricePaise: basePrice,
+                    addons,
+                    notes,
+                    qty,
+                  };
+                }),
               );
             } else {
               addLineToCart({
                 menuItemId: item.id,
-                variantId: variant?.id ?? null,
+                variantId: nextVariantId,
                 itemName,
                 qty,
                 baseUnitPricePaise: basePrice,

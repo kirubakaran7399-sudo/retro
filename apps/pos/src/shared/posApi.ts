@@ -160,8 +160,8 @@ export interface PosApi {
   upsertCategory(input: { id?: number; name: string; sortOrder?: number; ownerPin: string }): Promise<Category>;
   upsertMenuItem(input: UpsertMenuItemInputDto): Promise<MenuItem>;
   toggleMenuItemAvailability(menuItemId: number, isAvailable: boolean, ownerPin: string): Promise<void>;
-  importMenuFromJson(payload: MenuImportPayload): Promise<ImportStats>;
-  importMenuFromCsv(csvText: string): Promise<ImportStats>;
+  importMenuFromJson(payload: MenuImportPayload, ownerPin: string): Promise<ImportStats>;
+  importMenuFromCsv(csvText: string, ownerPin: string): Promise<ImportStats>;
 
   getOpenOrders(): Promise<OrderWithItems[]>;
   getOrderById(orderId: number): Promise<OrderWithItems | null>;

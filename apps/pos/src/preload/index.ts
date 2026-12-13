@@ -13,8 +13,10 @@ const posApi: PosApi = {
   upsertMenuItem: (input) => ipcRenderer.invoke('menu:upsertMenuItem', input),
   toggleMenuItemAvailability: (menuItemId, isAvailable, ownerPin) =>
     ipcRenderer.invoke('menu:toggleAvailability', menuItemId, isAvailable, ownerPin),
-  importMenuFromJson: (payload) => ipcRenderer.invoke('menu:importJson', payload),
-  importMenuFromCsv: (csvText) => ipcRenderer.invoke('menu:importCsv', csvText),
+  importMenuFromJson: (payload, ownerPin) =>
+    ipcRenderer.invoke('menu:importJson', { payload, ownerPin }),
+  importMenuFromCsv: (csvText, ownerPin) =>
+    ipcRenderer.invoke('menu:importCsv', { csvText, ownerPin }),
 
   getOpenOrders: () => ipcRenderer.invoke('orders:getOpen'),
   getOrderById: (orderId) => ipcRenderer.invoke('orders:getById', orderId),
