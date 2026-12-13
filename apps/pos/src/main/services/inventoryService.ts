@@ -188,6 +188,45 @@ export function recordStockMovement(
   return tx();
 }
 
+function updateExistingInventoryItem(
+  db: Database.Database,
+  id: number,
+  params: {
+    name: string;
+    unit: InventoryUnit;
+    currentQty: number;
+    unitCostPaise: number;
+    lowStockThreshold: number;
+    trackingMode: TrackingMode;
+  },
+): InventoryItem {
+  const updated = db
+    .prepare(
+      `UPDATE inventory_items
+       SET name = ?,
+           unit = ?,
+           current_qty = ?,
+           unit_cost_paise = ?,
+           low_stock_threshold = ?,
+           tracking_mode = ?,
+           is_active = 1,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE id = ?
+       RETURNING id, name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode, is_active, updated_at`,
+    )
+    .get(
+      params.name,
+      params.unit,
+      params.currentQty,
+      params.unitCostPaise,
+      params.lowStockThreshold,
+      params.trackingMode,
+      id,
+    ) as InventoryRow;
+
+  return mapInventoryRow(updated);
+}
+
 /**
  * Creates or updates an inventory item in the catalog after verifying the Owner PIN.
  */
@@ -224,32 +263,14 @@ export function upsertInventoryItem(
         throw new Error(`INVENTORY_ITEM_NOT_FOUND: ${input.id}`);
       }
 
-      const nextQty = input.currentQty !== undefined ? roundQty(input.currentQty) : existing.current_qty;
-      const updated = db
-        .prepare(
-          `UPDATE inventory_items
-           SET name = ?,
-               unit = ?,
-               current_qty = ?,
-               unit_cost_paise = ?,
-               low_stock_threshold = ?,
-               tracking_mode = ?,
-               is_active = 1,
-               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-           WHERE id = ?
-           RETURNING id, name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode, is_active, updated_at`,
-        )
-        .get(
-          trimmedName,
-          input.unit,
-          nextQty,
-          unitCostPaise,
-          lowStockThreshold,
-          input.trackingMode,
-          input.id,
-        ) as InventoryRow;
-
-      return mapInventoryRow(updated);
+      return updateExistingInventoryItem(db, existing.id, {
+        name: trimmedName,
+        unit: input.unit,
+        currentQty: input.currentQty !== undefined ? roundQty(input.currentQty) : existing.current_qty,
+        unitCostPaise,
+        lowStockThreshold,
+        trackingMode: input.trackingMode,
+      });
     }
 
     const existingByName = db
@@ -257,31 +278,15 @@ export function upsertInventoryItem(
       .get(trimmedName) as { id: number; current_qty: number } | undefined;
 
     if (existingByName) {
-      const nextQty =
-        input.currentQty !== undefined ? roundQty(input.currentQty) : existingByName.current_qty;
-      const updated = db
-        .prepare(
-          `UPDATE inventory_items
-           SET unit = ?,
-               current_qty = ?,
-               unit_cost_paise = ?,
-               low_stock_threshold = ?,
-               tracking_mode = ?,
-               is_active = 1,
-               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-           WHERE id = ?
-           RETURNING id, name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode, is_active, updated_at`,
-        )
-        .get(
-          input.unit,
-          nextQty,
-          unitCostPaise,
-          lowStockThreshold,
-          input.trackingMode,
-          existingByName.id,
-        ) as InventoryRow;
-
-      return mapInventoryRow(updated);
+      return updateExistingInventoryItem(db, existingByName.id, {
+        name: trimmedName,
+        unit: input.unit,
+        currentQty:
+          input.currentQty !== undefined ? roundQty(input.currentQty) : existingByName.current_qty,
+        unitCostPaise,
+        lowStockThreshold,
+        trackingMode: input.trackingMode,
+      });
     }
 
     const initialQty = input.currentQty !== undefined ? roundQty(input.currentQty) : 0;

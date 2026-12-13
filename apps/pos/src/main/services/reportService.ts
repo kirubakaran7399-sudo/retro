@@ -85,6 +85,9 @@ function buildSalesReport(
   dateFilterSql: string,
   dateParam: string,
 ): SalesReport {
+  // Gross-Invoiced-minus-Credit-Notes GST accounting:
+  // Include all invoiced orders (SETTLED or subsequently VOIDED) in gross sales, tenders, and gross GST
+  // so credit_notes deduct voided amounts/GST exactly once without double-deduction.
   const directRow = db
     .prepare(
       `SELECT
@@ -97,7 +100,8 @@ function buildSalesReport(
          COALESCE(SUM(round_off_paise), 0) AS directRoundOffPaise,
          COALESCE(SUM(total_paise), 0) AS directTotalPaise
        FROM orders
-       WHERE status = 'SETTLED'
+       WHERE status IN ('SETTLED', 'VOIDED')
+         AND invoice_number IS NOT NULL
          AND channel IN ('DINE_IN', 'TAKEAWAY')
          AND ${dateFilterSql}`,
     )
@@ -111,7 +115,8 @@ function buildSalesReport(
          COALESCE(SUM(CASE WHEN o.channel IN ('SWIGGY', 'ZOMATO') AND p.method = 'AGGREGATOR_PAYOUT' THEN p.amount_paise ELSE 0 END), 0) AS aggregatorPayoutTotalPaise
        FROM payments p
        JOIN orders o ON o.id = p.order_id
-       WHERE o.status = 'SETTLED'
+       WHERE o.status IN ('SETTLED', 'VOIDED')
+         AND o.invoice_number IS NOT NULL
          AND o.${dateFilterSql}`,
     )
     .get(dateParam) as PaymentAggRow;
@@ -124,7 +129,8 @@ function buildSalesReport(
          COALESCE(SUM(CASE WHEN channel = 'ZOMATO' THEN 1 ELSE 0 END), 0) AS zomatoOrderCount,
          COALESCE(SUM(CASE WHEN channel = 'ZOMATO' THEN total_paise ELSE 0 END), 0) AS zomatoTotalPaise
        FROM orders
-       WHERE status = 'SETTLED'
+       WHERE status IN ('SETTLED', 'VOIDED')
+         AND invoice_number IS NOT NULL
          AND channel IN ('SWIGGY', 'ZOMATO')
          AND ${dateFilterSql}`,
     )

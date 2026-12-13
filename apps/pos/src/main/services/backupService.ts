@@ -45,7 +45,14 @@ export async function runBackupNow(
   fs.mkdirSync(resolvedDir, { recursive: true });
 
   const targetPath = buildUniqueBackupPath(resolvedDir);
-  await db.backup(targetPath);
+  const tmpPath = `${targetPath}.tmp`;
+  try {
+    await db.backup(tmpPath);
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
 
   const keepCount = Math.max(1, Number.isFinite(retentionCount) ? Math.floor(retentionCount) : 30);
   const backupFiles = fs

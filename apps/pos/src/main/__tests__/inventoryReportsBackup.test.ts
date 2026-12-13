@@ -310,19 +310,22 @@ describe('reportService', () => {
       expect(daily.periodType).toBe('DAILY');
       expect(daily.periodValue).toBe('2026-06-15');
 
-      // Direct settled orders on day1 = d1 + d3 (d2 voided, open tab excluded)
-      expect(daily.directOrderCount).toBe(2);
-      expect(daily.directGrossPaise).toBe(
-        d1.order.subtotal_paise + d1.order.packaging_paise + d3.order.subtotal_paise + d3.order.packaging_paise,
-      );
-      expect(daily.directDiscountPaise).toBe(500);
-      expect(daily.directTaxablePaise).toBe(d1.order.taxable_paise + d3.order.taxable_paise);
-      expect(daily.directCgstPaise).toBe(d1.order.cgst_paise + d3.order.cgst_paise);
-      expect(daily.directSgstPaise).toBe(d1.order.sgst_paise + d3.order.sgst_paise);
-      expect(daily.directRoundOffPaise).toBe(d1.order.round_off_paise + d3.order.round_off_paise);
-      expect(daily.directTotalPaise).toBe(d1.order.total_paise + d3.order.total_paise);
-      expect(daily.cashTotalPaise).toBe(chai.dine_in_price_paise + (chai.takeaway_price_paise - 500));
-      expect(daily.upiTotalPaise).toBe(chai.dine_in_price_paise);
+      // Gross-Invoiced-minus-Credit-Notes model:
+      // Direct invoiced orders on day1 = d1 (10000) + d2 (19000 + 1000 pkg - 500 disc = 19500, voided same day) + d3 (6000 - 500 disc = 5500)
+      // Open table tab (T4) has no invoice and is excluded.
+      // d1: taxable 9524, cgst 238, sgst 238, total 10000
+      // d2: taxable 18571, cgst 464, sgst 465, total 19500 (voided via CN)
+      // d3: taxable 5238, cgst 131, sgst 131, total 5500
+      expect(daily.directOrderCount).toBe(3);
+      expect(daily.directGrossPaise).toBe(36000);
+      expect(daily.directDiscountPaise).toBe(1000);
+      expect(daily.directTaxablePaise).toBe(33333);
+      expect(daily.directCgstPaise).toBe(833);
+      expect(daily.directSgstPaise).toBe(834);
+      expect(daily.directRoundOffPaise).toBe(0);
+      expect(daily.directTotalPaise).toBe(35000);
+      expect(daily.cashTotalPaise).toBe(10500);
+      expect(daily.upiTotalPaise).toBe(24500);
 
       // Aggregator orders on day1
       expect(daily.swiggyOrderCount).toBe(1);
@@ -331,20 +334,18 @@ describe('reportService', () => {
       expect(daily.zomatoTotalPaise).toBe(zomato.order.total_paise);
       expect(daily.aggregatorPayoutTotalPaise).toBe(swiggy.order.total_paise + zomato.order.total_paise);
 
-      // Credit notes on day1
+      // Credit notes on day1 (d2 voided same day -> deducts d2's GST once, leaving exact d1 + d3 GST = 738 paise)
       expect(daily.voidedCount).toBe(1);
-      expect(daily.creditNoteTotalPaise).toBe(voidRes.creditNote.amount_paise);
-      expect(daily.creditNoteTaxablePaise).toBe(voidRes.creditNote.taxable_paise);
-      expect(daily.creditNoteCgstPaise).toBe(voidRes.creditNote.cgst_paise);
-      expect(daily.creditNoteSgstPaise).toBe(voidRes.creditNote.sgst_paise);
+      expect(daily.creditNoteTotalPaise).toBe(19500);
+      expect(daily.creditNoteTaxablePaise).toBe(18571);
+      expect(daily.creditNoteCgstPaise).toBe(464);
+      expect(daily.creditNoteSgstPaise).toBe(465);
       expect(daily.creditNotes).toHaveLength(1);
       expect(daily.creditNotes[0].credit_note_number).toBe(voidRes.creditNote.credit_note_number);
-      expect(daily.netPayableGstPaise).toBe(
-        daily.directCgstPaise + daily.directSgstPaise - (daily.creditNoteCgstPaise + daily.creditNoteSgstPaise),
-      );
+      expect(daily.netPayableGstPaise).toBe(738);
 
-      // Top items on day1 (Masala Chai: 2 + 1 + 3 = 6 qty; Large Cold Coffee: 1 qty from zomato)
-      expect(daily.topItems.length).toBeGreaterThanOrEqual(2);
+      // Top items on day1 reflect net SETTLED items only (voided d2 Large Cold Coffee excluded; Masala Chai: 2 + 1 + 3 = 6 qty; Zomato Large Cold Coffee: 1 qty)
+      expect(daily.topItems.length).toBe(2);
       expect(daily.topItems[0].itemName).toBe('Masala Chai');
       expect(daily.topItems[0].qty).toBe(6);
 
@@ -352,12 +353,13 @@ describe('reportService', () => {
       const monthly = getMonthlyReport(db, '2026-06');
       expect(monthly.periodType).toBe('MONTHLY');
       expect(monthly.periodValue).toBe('2026-06');
-      expect(monthly.directOrderCount).toBe(3);
-      expect(monthly.directTotalPaise).toBe(d1.order.total_paise + d3.order.total_paise + dDay2.order.total_paise);
-      expect(monthly.upiTotalPaise).toBe(chai.dine_in_price_paise + dDay2.order.total_paise);
+      expect(monthly.directOrderCount).toBe(4);
+      expect(monthly.directTotalPaise).toBe(35000 + dDay2.order.total_paise);
+      expect(monthly.upiTotalPaise).toBe(24500 + dDay2.order.total_paise);
       expect(monthly.swiggyOrderCount).toBe(1);
       expect(monthly.zomatoOrderCount).toBe(1);
       expect(monthly.voidedCount).toBe(1);
+      expect(monthly.netPayableGstPaise).toBe(738 + dDay2.order.cgst_paise + dDay2.order.sgst_paise);
 
       // CSV export
       const csv = exportReportCsv(daily);
