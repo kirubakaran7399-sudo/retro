@@ -227,6 +227,9 @@ export function encodeMonochromeBmpToEscPos(bmpBuffer: Buffer): Buffer {
   if (dibHeaderSize < 40 || bmpBuffer.length < 14 + dibHeaderSize) {
     throw new Error('UNSUPPORTED_BMP_DIB_HEADER');
   }
+  if (pixelOffset < 14 + dibHeaderSize) {
+    throw new Error('INVALID_BMP_PIXEL_OFFSET');
+  }
 
   const width = bmpBuffer.readInt32LE(18);
   const rawHeight = bmpBuffer.readInt32LE(22);

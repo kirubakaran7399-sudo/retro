@@ -42,6 +42,7 @@ interface PosBillingProps {
   catalog: CatalogData;
   settings: RestaurantSettings;
   openOrders: OrderWithItems[];
+  externalModalOpen?: boolean;
   onRefreshOpenOrders: () => Promise<void>;
   onPrintResults: (results: PrintJobOutcome[]) => void;
   onStatusMessage: (msg: string) => void;
@@ -87,6 +88,7 @@ export function PosBilling({
   catalog,
   settings,
   openOrders,
+  externalModalOpen = false,
   onRefreshOpenOrders,
   onPrintResults,
   onStatusMessage,
@@ -209,7 +211,8 @@ export function PosBilling({
 
   useEffect(() => {
     const anyModalOpen = Boolean(
-      cancelKotTarget ||
+      externalModalOpen ||
+        cancelKotTarget ||
         showCheckoutModal ||
         splitNoteTargetId ||
         variantModalState ||
@@ -218,6 +221,9 @@ export function PosBilling({
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (externalModalOpen) {
+          return;
+        }
         if (cancelKotTarget) {
           e.preventDefault();
           setCancelKotTarget(null);
@@ -470,20 +476,32 @@ export function PosBilling({
   }
 
   async function handleMoveOrMerge(fromOrderId: number, targetTable: string) {
-    const updated = await window.posApi.moveOrMergeTable(fromOrderId, targetTable, session.staffId);
-    await onRefreshOpenOrders();
-    if (activeOpenOrder?.id === fromOrderId || activeOpenOrder?.table_number === targetTable) {
-      setActiveOpenOrder(updated);
-      setSelectedTable(updated.table_number);
-      setCart(hydrateCartFromOrder(updated));
+    setErrorBanner(null);
+    try {
+      const updated = await window.posApi.moveOrMergeTable(fromOrderId, targetTable, session.staffId);
+      await onRefreshOpenOrders();
+      if (activeOpenOrder?.id === fromOrderId || activeOpenOrder?.table_number === targetTable) {
+        setActiveOpenOrder(updated);
+        setSelectedTable(updated.table_number);
+        setCart(hydrateCartFromOrder(updated));
+      }
+      onStatusMessage(`Moved/Merged tab to ${targetTable}`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to move or merge table');
+      throw err;
     }
-    onStatusMessage(`Moved/Merged tab to ${targetTable}`);
   }
 
   async function handlePrintProforma(orderId: number) {
-    const results = await window.posApi.printProforma(orderId);
-    onPrintResults(results);
-    onStatusMessage('Proforma draft bill queued');
+    setErrorBanner(null);
+    try {
+      const results = await window.posApi.printProforma(orderId);
+      onPrintResults(results);
+      onStatusMessage('Proforma draft bill queued');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to print proforma bill');
+      throw err;
+    }
   }
 
   const channelLabel = CHANNEL_CONFIG.find((c) => c.channel === channel)?.label ?? channel;
@@ -893,7 +911,7 @@ export function PosBilling({
           {activeOpenOrder && (
             <button
               type="button"
-              onClick={() => void handlePrintProforma(activeOpenOrder.id)}
+              onClick={() => void handlePrintProforma(activeOpenOrder.id).catch(() => undefined)}
               className="w-full py-2 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-slate-300 flex items-center justify-center gap-1.5"
             >
               <Printer className="w-3.5 h-3.5" /> Print Proforma Draft Bill

@@ -1260,8 +1260,9 @@ export function voidOrderWithCreditNote(
 
     const settings = getSettingsMap(db);
     const cutoffHour = getCutoffHour(settings);
-    const cnBusinessDate = now ? computeBusinessDate(now, cutoffHour) : order.business_date;
-    const cnFyCode = now ? computeFyCode(cnBusinessDate) : order.fy_code;
+    const effectiveNow = now ?? new Date();
+    const cnBusinessDate = computeBusinessDate(effectiveNow, cutoffHour);
+    const cnFyCode = computeFyCode(cnBusinessDate);
     const cnPrefix = settings.credit_note_prefix || 'CN';
     const cnSeq = nextCounter(db, `CN_${cnFyCode}`);
     const creditNoteNumber = formatDocumentNumber(cnPrefix, cnFyCode, cnSeq);

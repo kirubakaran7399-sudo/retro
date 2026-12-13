@@ -343,6 +343,11 @@ describe('escposFormatter', () => {
     expect(wideEscpos.length).toBe(8 + 72);
 
     expect(() => encodeMonochromeBmpToEscPos(Buffer.from('NOTABMP'))).toThrow();
+
+    // Reject BMP where pixelOffset overlaps the BITMAPINFOHEADER (< 14 + dibHeaderSize)
+    const malformedBmp = build1BitBmp(8, 2, dark1, false);
+    malformedBmp.writeUInt32LE(20, 10); // pixelOffset = 20 < 14 + 40 = 54
+    expect(() => encodeMonochromeBmpToEscPos(malformedBmp)).toThrow(/INVALID_BMP_PIXEL_OFFSET/);
   });
 
   it('caches encoded BMP logo rasters by path and mtime', () => {

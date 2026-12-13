@@ -26,6 +26,7 @@ export function TableGridModal({
 }: TableGridModalProps) {
   const [moveSourceOrder, setMoveSourceOrder] = useState<OrderWithItems | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const openByTable = new Map<string, OrderWithItems>();
   const takeawayHeldOrders: OrderWithItems[] = [];
@@ -38,6 +39,7 @@ export function TableGridModal({
   }
 
   async function handleTableClick(tableNum: string) {
+    setError(null);
     const existing = openByTable.get(tableNum) ?? null;
     if (moveSourceOrder) {
       if (moveSourceOrder.table_number === tableNum) {
@@ -48,6 +50,8 @@ export function TableGridModal({
       try {
         await onMoveOrMerge(moveSourceOrder.id, tableNum);
         setMoveSourceOrder(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to move or merge table');
       } finally {
         setBusy(false);
       }
@@ -56,6 +60,18 @@ export function TableGridModal({
 
     onSelectTable(tableNum, existing);
     onClose();
+  }
+
+  async function handleProformaClick(orderId: number) {
+    setError(null);
+    setBusy(true);
+    try {
+      await onPrintProforma(orderId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to print proforma bill');
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -99,6 +115,15 @@ export function TableGridModal({
             </button>
           </div>
         </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="mb-3 rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
+          >
+            {error}
+          </div>
+        )}
 
         <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
           {TABLE_NUMBERS.map((tableNum) => {
@@ -156,8 +181,9 @@ export function TableGridModal({
                   <div className="mt-3 pt-2 border-t border-slate-700/60 flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => void onPrintProforma(occupied.id)}
-                      className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 py-1 text-[11px] text-slate-200"
+                      disabled={busy}
+                      onClick={() => void handleProformaClick(occupied.id)}
+                      className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 py-1 text-[11px] text-slate-200"
                       title="Print Proforma Draft Bill"
                     >
                       <Printer className="w-3 h-3" /> Proforma
@@ -185,8 +211,9 @@ export function TableGridModal({
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => void onPrintProforma(activeOpenOrder.id)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+                disabled={busy}
+                onClick={() => void handleProformaClick(activeOpenOrder.id)}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200"
               >
                 Print Proforma Draft Bill
               </button>

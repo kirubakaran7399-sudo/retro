@@ -243,6 +243,7 @@ export default function App() {
             catalog={catalog}
             settings={settings}
             openOrders={openOrders}
+            externalModalOpen={Boolean(pendingOwnerTab)}
             onRefreshOpenOrders={refreshOpenOrders}
             onPrintResults={handlePrintResults}
             onStatusMessage={setStatusMessage}

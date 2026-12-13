@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openDatabase } from '../db/connection';
 import { seedDefaultsIfEmpty } from '../db/seed';
 import { updateStaffPin, verifyOwnerPin, verifyPin } from '../services/authService';
@@ -518,9 +518,9 @@ describe('orderService lifecycle', () => {
       expect(waterQtyAfterS1).toBe(45);
 
       // Rejects Cashier PIN
-      expect(() => voidOrderWithCreditNote(db, s1.order.id, 'Mistake', true, '0000')).toThrow();
+      expect(() => voidOrderWithCreditNote(db, s1.order.id, 'Mistake', true, '0000', bizNow)).toThrow();
 
-      const v1 = voidOrderWithCreditNote(db, s1.order.id, 'Duplicate bill', true, '1234');
+      const v1 = voidOrderWithCreditNote(db, s1.order.id, 'Duplicate bill', true, '1234', bizNow);
       expect(v1.order.status).toBe('VOIDED');
       expect(v1.creditNote.credit_note_number).toBe('CN/26-27/0001');
       expect(v1.creditNote.original_invoice_number).toBe('RC/26-27/0001');
@@ -543,7 +543,7 @@ describe('orderService lifecycle', () => {
         now: bizNow,
       });
 
-      const v2 = voidOrderWithCreditNote(db, s2.order.id, 'Customer spilled drink', false, '1234');
+      const v2 = voidOrderWithCreditNote(db, s2.order.id, 'Customer spilled drink', false, '1234', bizNow);
       expect(v2.creditNote.credit_note_number).toBe('CN/26-27/0002');
       expect(v2.creditNote.restore_stock).toBe(false);
 
@@ -553,6 +553,62 @@ describe('orderService lifecycle', () => {
         }
       ).current_qty;
       expect(cokeQtyAfterVoid).toBe(34);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('voidOrderWithCreditNote assigns Credit Note business_date and FY from void timestamp on cross-FY voids', () => {
+    const db = setupDb();
+    try {
+      const { cashierId, water } = getIds(db);
+      const mar31 = new Date(2027, 2, 31, 14, 0, 0); // 2027-03-31 -> FY 26-27
+      const apr01 = new Date(2027, 3, 1, 10, 0, 0); // 2027-04-01 10:00 -> FY 27-28
+
+      const settled = settleOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashierId,
+        items: [{ menuItemId: water.id, qty: 1 }],
+        payments: [{ method: 'CASH', amountPaise: 3000 }],
+        now: mar31,
+      });
+      expect(settled.order.business_date).toBe('2027-03-31');
+      expect(settled.order.fy_code).toBe('26-27');
+      expect(settled.order.invoice_number).toBe('RC/26-27/0001');
+
+      const voided = voidOrderWithCreditNote(db, settled.order.id, 'Cross-FY return', false, '1234', apr01);
+      expect(voided.creditNote.business_date).toBe('2027-04-01');
+      expect(voided.creditNote.fy_code).toBe('27-28');
+      expect(voided.creditNote.credit_note_number).toBe('CN/27-28/0001');
+      expect(voided.order.business_date).toBe('2027-03-31');
+      expect(voided.order.fy_code).toBe('26-27');
+
+      // Also verify default `now = new Date()` when `now` argument is omitted (as in IPC handler)
+      const settled2 = settleOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashierId,
+        items: [{ menuItemId: water.id, qty: 1 }],
+        payments: [{ method: 'CASH', amountPaise: 3000 }],
+        now: mar31,
+      });
+      vi.useFakeTimers();
+      vi.setSystemTime(apr01);
+      try {
+        const voidedDefaultNow = voidOrderWithCreditNote(
+          db,
+          settled2.order.id,
+          'Default now cross-FY return',
+          false,
+          '1234',
+        );
+        expect(voidedDefaultNow.creditNote.business_date).toBe('2027-04-01');
+        expect(voidedDefaultNow.creditNote.fy_code).toBe('27-28');
+        expect(voidedDefaultNow.creditNote.credit_note_number).toBe('CN/27-28/0002');
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       db.close();
     }
@@ -582,7 +638,7 @@ describe('orderService lifecycle', () => {
         customerPhone: '9876543210',
         now: bizNow,
       });
-      voidOrderWithCreditNote(db, s1.order.id, 'Test void', false, '1234');
+      voidOrderWithCreditNote(db, s1.order.id, 'Test void', false, '1234', bizNow);
 
       // Inventory should now be 48 + 2 - 5 = 45
       const qtyBeforeReset = (

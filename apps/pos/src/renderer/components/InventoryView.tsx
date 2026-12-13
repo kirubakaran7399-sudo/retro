@@ -41,9 +41,16 @@ export function InventoryView({ currencySymbol, onStatusMessage }: InventoryView
   const [catPin, setCatPin] = useState('');
   const [catError, setCatError] = useState<string | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const loadSummary = useCallback(async () => {
-    const data = await window.posApi.getInventorySummary();
-    setSummary(data);
+    setLoadError(null);
+    try {
+      const data = await window.posApi.getInventorySummary();
+      setSummary(data);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load inventory');
+    }
   }, []);
 
   useEffect(() => {
@@ -113,7 +120,7 @@ export function InventoryView({ currencySymbol, onStatusMessage }: InventoryView
         id: editingItem?.id,
         name: catName,
         unit: catUnit,
-        currentQty: Number(catQty),
+        currentQty: editingItem ? undefined : Number(catQty),
         unitCostPaise: Math.round(Number(catCostRs) * 100),
         lowStockThreshold: Number(catThreshold),
         trackingMode: catMode,
@@ -159,6 +166,15 @@ export function InventoryView({ currencySymbol, onStatusMessage }: InventoryView
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
+        >
+          {loadError}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900/60">
         <table className="w-full text-left text-xs">
@@ -393,8 +409,9 @@ export function InventoryView({ currencySymbol, onStatusMessage }: InventoryView
                     type="number"
                     step="any"
                     value={catQty}
+                    disabled={Boolean(editingItem)}
                     onChange={(e) => setCatQty(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -418,6 +435,11 @@ export function InventoryView({ currencySymbol, onStatusMessage }: InventoryView
                   />
                 </div>
               </div>
+              {editingItem && (
+                <p className="text-[11px] text-amber-300">
+                  Use Purchase / Wastage / Adjustment to change stock qty
+                </p>
+              )}
               <div>
                 <label className="block text-xs text-slate-300 mb-1">Owner PIN</label>
                 <input

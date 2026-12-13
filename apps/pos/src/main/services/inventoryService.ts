@@ -194,7 +194,6 @@ function updateExistingInventoryItem(
   params: {
     name: string;
     unit: InventoryUnit;
-    currentQty: number;
     unitCostPaise: number;
     lowStockThreshold: number;
     trackingMode: TrackingMode;
@@ -205,7 +204,6 @@ function updateExistingInventoryItem(
       `UPDATE inventory_items
        SET name = ?,
            unit = ?,
-           current_qty = ?,
            unit_cost_paise = ?,
            low_stock_threshold = ?,
            tracking_mode = ?,
@@ -217,7 +215,6 @@ function updateExistingInventoryItem(
     .get(
       params.name,
       params.unit,
-      params.currentQty,
       params.unitCostPaise,
       params.lowStockThreshold,
       params.trackingMode,
@@ -229,13 +226,14 @@ function updateExistingInventoryItem(
 
 /**
  * Creates or updates an inventory item in the catalog after verifying the Owner PIN.
+ * Existing items never overwrite `current_qty` directly (stock changes must use `recordStockMovement`).
  */
 export function upsertInventoryItem(
   db: Database.Database,
   input: UpsertInventoryItemInput,
 ): InventoryItem {
   const tx = db.transaction((): InventoryItem => {
-    requireOwner(db, input.ownerPin);
+    const ownerId = requireOwner(db, input.ownerPin);
 
     const trimmedName = input.name.trim();
     if (!trimmedName) {
@@ -247,7 +245,7 @@ export function upsertInventoryItem(
     if (!Number.isFinite(input.lowStockThreshold) || input.lowStockThreshold < 0) {
       throw new Error('INVALID_LOW_STOCK_THRESHOLD');
     }
-    if (input.currentQty !== undefined && !Number.isFinite(input.currentQty)) {
+    if (input.currentQty !== undefined && (!Number.isFinite(input.currentQty) || input.currentQty < 0)) {
       throw new Error('INVALID_CURRENT_QTY');
     }
 
@@ -256,8 +254,8 @@ export function upsertInventoryItem(
 
     if (input.id !== undefined) {
       const existing = db
-        .prepare(`SELECT id, current_qty FROM inventory_items WHERE id = ?`)
-        .get(input.id) as { id: number; current_qty: number } | undefined;
+        .prepare(`SELECT id FROM inventory_items WHERE id = ?`)
+        .get(input.id) as { id: number } | undefined;
 
       if (!existing) {
         throw new Error(`INVENTORY_ITEM_NOT_FOUND: ${input.id}`);
@@ -266,7 +264,6 @@ export function upsertInventoryItem(
       return updateExistingInventoryItem(db, existing.id, {
         name: trimmedName,
         unit: input.unit,
-        currentQty: input.currentQty !== undefined ? roundQty(input.currentQty) : existing.current_qty,
         unitCostPaise,
         lowStockThreshold,
         trackingMode: input.trackingMode,
@@ -274,15 +271,13 @@ export function upsertInventoryItem(
     }
 
     const existingByName = db
-      .prepare(`SELECT id, current_qty FROM inventory_items WHERE name = ?`)
-      .get(trimmedName) as { id: number; current_qty: number } | undefined;
+      .prepare(`SELECT id FROM inventory_items WHERE name = ?`)
+      .get(trimmedName) as { id: number } | undefined;
 
     if (existingByName) {
       return updateExistingInventoryItem(db, existingByName.id, {
         name: trimmedName,
         unit: input.unit,
-        currentQty:
-          input.currentQty !== undefined ? roundQty(input.currentQty) : existingByName.current_qty,
         unitCostPaise,
         lowStockThreshold,
         trackingMode: input.trackingMode,
@@ -305,6 +300,14 @@ export function upsertInventoryItem(
         lowStockThreshold,
         input.trackingMode,
       ) as InventoryRow;
+
+    if (initialQty > 0) {
+      db.prepare(
+        `INSERT INTO stock_movements (
+           inventory_item_id, movement_type, qty_delta, unit_cost_paise, reference_order_id, note, staff_id
+         ) VALUES (?, 'ADJUSTMENT', ?, ?, NULL, 'Initial stock', ?)`,
+      ).run(inserted.id, initialQty, unitCostPaise, ownerId);
+    }
 
     return mapInventoryRow(inserted);
   });

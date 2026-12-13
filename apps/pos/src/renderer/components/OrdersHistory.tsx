@@ -17,6 +17,7 @@ export function OrdersHistory({
   const [orders, setOrders] = useState<OrderHistoryEntry[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const [voidTarget, setVoidTarget] = useState<OrderHistoryEntry | null>(null);
   const [voidReason, setVoidReason] = useState('');
@@ -27,12 +28,15 @@ export function OrdersHistory({
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const list = await window.posApi.listRecentOrders({
         query: query.trim() || undefined,
         limit: 100,
       });
       setOrders(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load orders');
     } finally {
       setLoading(false);
     }
@@ -43,15 +47,25 @@ export function OrdersHistory({
   }, [loadOrders]);
 
   async function handleReprintBill(orderId: number) {
-    const res = await window.posApi.reprintBill(orderId);
-    onPrintResults(res);
-    onStatusMessage('Duplicate bill sent to printer');
+    setError(null);
+    try {
+      const res = await window.posApi.reprintBill(orderId);
+      onPrintResults(res);
+      onStatusMessage('Duplicate bill sent to printer');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reprint bill');
+    }
   }
 
   async function handleReprintKot(orderId: number, kotId: number) {
-    const res = await window.posApi.reprintKot(orderId, kotId);
-    onPrintResults(res);
-    onStatusMessage('Duplicate KOT sent to printer');
+    setError(null);
+    try {
+      const res = await window.posApi.reprintKot(orderId, kotId);
+      onPrintResults(res);
+      onStatusMessage('Duplicate KOT sent to printer');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reprint KOT');
+    }
   }
 
   async function handleVoidSubmit(e: React.FormEvent) {
@@ -119,6 +133,15 @@ export function OrdersHistory({
           </button>
         </div>
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
+        >
+          {error}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900/60">
         <table className="w-full text-left text-xs">

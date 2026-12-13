@@ -43,11 +43,16 @@ export function ReportsView({ currencySymbol, onStatusMessage }: ReportsViewProp
   }, [loadReport]);
 
   async function handleExportCsv() {
-    const res = await window.posApi.exportReportCsv(periodType, periodValue, true);
-    if (res.savedPath) {
-      onStatusMessage(`Exported report to ${res.savedPath}`);
-    } else {
-      onStatusMessage('CSV export cancelled or prepared');
+    setError(null);
+    try {
+      const res = await window.posApi.exportReportCsv(periodType, periodValue, true);
+      if (res.savedPath) {
+        onStatusMessage(`Exported report to ${res.savedPath}`);
+      } else {
+        onStatusMessage('CSV export cancelled or prepared');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'CSV export failed');
     }
   }
 
@@ -112,7 +117,10 @@ export function ReportsView({ currencySymbol, onStatusMessage }: ReportsViewProp
       </div>
 
       {error && (
-        <div className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300">
+        <div
+          role="alert"
+          className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
+        >
           {error}
         </div>
       )}

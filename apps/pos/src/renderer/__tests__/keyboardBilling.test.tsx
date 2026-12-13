@@ -164,9 +164,14 @@ function createSettledOrderMock(overrides?: Partial<OrderWithItems>): OrderWithI
 
 function installMockPosApi(overrides: Record<string, unknown> = {}) {
   const cashierSession: StaffSession = { staffId: 2, name: 'Cashier', role: 'CASHIER' };
+  const ownerSession: StaffSession = { staffId: 1, name: 'Owner', role: 'OWNER' };
 
   const api = {
-    verifyPin: vi.fn(async (pin: string) => (pin === '0000' ? cashierSession : null)),
+    verifyPin: vi.fn(async (pin: string) => {
+      if (pin === '0000') return cashierSession;
+      if (pin === '1234') return ownerSession;
+      return null;
+    }),
     verifyOwnerPin: vi.fn(async (pin: string) =>
       pin === '1234'
         ? { id: 1, name: 'Owner', role: 'OWNER' as const, is_active: true, created_at: '' }
@@ -599,5 +604,180 @@ describe('Keyboard-first POS UI', () => {
     expect(updatedFirstLine?.orderItemId).toBeUndefined();
     const printedLine = savedPayload.items.find((i) => i.orderItemId === 911);
     expect(printedLine).toBeDefined();
+  });
+
+  it('blocks F1-F5, F9, and Esc shortcuts on PosBilling while App OwnerPinModal is open', async () => {
+    installMockPosApi();
+    render(<App />);
+    await loginAsCashier();
+
+    // Switch to Takeaway (F3), add item, and type a search query
+    fireEvent.keyDown(window, { key: 'F3' });
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+
+    const searchInput = screen.getByLabelText(/search menu items/i) as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'CSF' } });
+
+    // Open App.tsx's OwnerPinModal by clicking Settings & Menu as Cashier
+    fireEvent.click(screen.getByRole('button', { name: /Settings & Menu/i }));
+    const ownerDialog = await screen.findByRole('dialog', { name: /Owner Authorization Required/i });
+    expect(ownerDialog).toBeInTheDocument();
+
+    // F2-F5, F9, and Esc must NOT leak to PosBilling behind OwnerPinModal
+    fireEvent.keyDown(window, { key: 'F2' });
+    fireEvent.keyDown(window, { key: 'F4' });
+    fireEvent.keyDown(window, { key: 'F5' });
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
+
+    fireEvent.keyDown(window, { key: 'F9' });
+    expect(screen.queryByRole('dialog', { name: /Checkout/i })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(searchInput.value).toBe('CSF');
+  });
+
+  it('shows an explicit error banner on malformed menu JSON import without opening OwnerPinModal and surfaces async IPC errors', async () => {
+    const api = installMockPosApi({
+      selectFile: vi.fn(async () => ({
+        path: 'C:\\menu-broken.json',
+        contentText: '{ malformed json',
+      })),
+      testPrint: vi.fn(async () => {
+        throw new Error('Spooler IPC failed');
+      }),
+    });
+
+    render(<App />);
+    // Log in as Owner ('1234')
+    for (const digit of ['1', '2', '3', '4']) {
+      fireEvent.keyDown(window, { key: digit });
+    }
+    fireEvent.keyDown(window, { key: 'Enter' });
+    await screen.findByLabelText(/search menu items/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /Settings & Menu/i }));
+    await screen.findByText(/Menu Management/i);
+
+    // Click Import Menu JSON / CSV with malformed JSON
+    fireEvent.click(screen.getByRole('button', { name: /Import Menu JSON \/ CSV/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/invalid menu json/i);
+    expect(screen.queryByRole('dialog', { name: /Authorize Menu Import/i })).not.toBeInTheDocument();
+    expect(api.importMenuFromJson).not.toHaveBeenCalled();
+
+    // Async IPC error on Test Print surfaces in error banner
+    fireEvent.click(screen.getByRole('button', { name: /Test Print Bill \+ KOT/i }));
+    const printAlert = await screen.findByRole('alert');
+    expect(printAlert.textContent).toMatch(/Spooler IPC failed/i);
+  });
+
+  it('surfaces IPC errors in TableGridModal, OrdersHistory, and ReportsView, and locks Current Qty when editing InventoryItem', async () => {
+    const openTableOrder = createSettledOrderMock({
+      id: 705,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T1',
+      status: 'OPEN',
+      invoice_number: null,
+      items: [],
+    });
+    const settledHistoryOrder = {
+      ...createSettledOrderMock({ id: 706, invoice_number: 'RC/26-27/0099' }),
+      kots: [],
+      creditNote: null,
+    };
+
+    installMockPosApi({
+      getOpenOrders: vi.fn(async () => [openTableOrder]),
+      printProforma: vi.fn(async () => {
+        throw new Error('Proforma printer offline');
+      }),
+      listRecentOrders: vi.fn(async () => [settledHistoryOrder]),
+      reprintBill: vi.fn(async () => {
+        throw new Error('Reprint IPC failed');
+      }),
+      getDailyReport: vi.fn(async () => ({
+        periodType: 'DAILY',
+        periodValue: '2026-12-13',
+        directOrderCount: 0,
+        directGrossPaise: 0,
+        directDiscountPaise: 0,
+        directTaxablePaise: 0,
+        directCgstPaise: 0,
+        directSgstPaise: 0,
+        directRoundOffPaise: 0,
+        directTotalPaise: 0,
+        cashTotalPaise: 0,
+        upiTotalPaise: 0,
+        swiggyOrderCount: 0,
+        swiggyTotalPaise: 0,
+        zomatoOrderCount: 0,
+        zomatoTotalPaise: 0,
+        aggregatorPayoutTotalPaise: 0,
+        voidedCount: 0,
+        creditNoteTotalPaise: 0,
+        creditNoteTaxablePaise: 0,
+        creditNoteCgstPaise: 0,
+        creditNoteSgstPaise: 0,
+        netPayableGstPaise: 0,
+        creditNotes: [],
+        topItems: [],
+      })),
+      exportReportCsv: vi.fn(async () => {
+        throw new Error('CSV disk full');
+      }),
+      getInventorySummary: vi.fn(async () => ({
+        items: [
+          {
+            id: 1,
+            name: 'Mineral Water 1L',
+            unit: 'pcs',
+            current_qty: 24,
+            unit_cost_paise: 1200,
+            low_stock_threshold: 6,
+            tracking_mode: 'AUTO_SALE',
+            is_active: true,
+            updated_at: '2026-12-13T10:00:00.000Z',
+          },
+        ],
+        totalStockWorthPaise: 28800,
+        lowStockCount: 0,
+      })),
+    });
+
+    render(<App />);
+    for (const digit of ['1', '2', '3', '4']) {
+      fireEvent.keyDown(window, { key: digit });
+    }
+    fireEvent.keyDown(window, { key: 'Enter' });
+    await screen.findByLabelText(/search menu items/i);
+
+    // 1. TableGridModal Proforma error
+    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
+    const tableDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^Proforma$/i }));
+    expect(await within(tableDialog).findByRole('alert')).toHaveTextContent(/Proforma printer offline/i);
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /Close table grid/i }));
+
+    // 2. OrdersHistory Reprint Bill error
+    fireEvent.click(screen.getByRole('button', { name: /^Orders$/i }));
+    const reprintBtn = await screen.findByRole('button', { name: /Reprint Bill/i });
+    fireEvent.click(reprintBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Reprint IPC failed/i);
+
+    // 3. ReportsView Export CSV error
+    fireEvent.click(screen.getByRole('button', { name: /^Reports$/i }));
+    const exportBtn = await screen.findByRole('button', { name: /Export CSV/i });
+    fireEvent.click(exportBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/CSV disk full/i);
+
+    // 4. InventoryView Edit disables Current Qty & shows audit-trail guidance
+    fireEvent.click(screen.getByRole('button', { name: /^Inventory$/i }));
+    const editBtn = await screen.findByRole('button', { name: /^Edit$/i });
+    fireEvent.click(editBtn);
+    const invDialog = await screen.findByRole('dialog', { name: /Stock Item Catalog/i });
+    expect(within(invDialog).getByDisplayValue('24')).toBeDisabled();
+    expect(within(invDialog).getByText(/Use Purchase \/ Wastage \/ Adjustment to change stock qty/i)).toBeInTheDocument();
   });
 });

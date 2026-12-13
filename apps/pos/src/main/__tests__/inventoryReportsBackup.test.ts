@@ -88,6 +88,14 @@ describe('inventoryService', () => {
       expect(created.unit_cost_paise).toBe(90000);
       expect(created.is_active).toBe(true);
 
+      // Initial creation with currentQty > 0 logs an ADJUSTMENT movement
+      const initialMovements = db
+        .prepare(`SELECT movement_type, qty_delta, unit_cost_paise FROM stock_movements WHERE inventory_item_id = ?`)
+        .all(created.id) as Array<{ movement_type: string; qty_delta: number; unit_cost_paise: number }>;
+      expect(initialMovements).toEqual([
+        { movement_type: 'ADJUSTMENT', qty_delta: 2, unit_cost_paise: 90000 },
+      ]);
+
       // Cashier PIN rejected on stock movement
       expect(() =>
         recordStockMovement(db, {
@@ -168,15 +176,18 @@ describe('inventoryService', () => {
       ).toThrow();
 
       // Update item threshold to trigger lowStockCount when qty <= threshold
-      upsertInventoryItem(db, {
+      // Passing currentQty on an existing item must NOT overwrite current_qty without a stock_movement
+      const editedExisting = upsertInventoryItem(db, {
         id: created.id,
         name: 'Belgian Dark Chocolate',
         unit: 'kg',
+        currentQty: 999,
         unitCostPaise: 95000,
         lowStockThreshold: 4,
         trackingMode: 'MANUAL',
         ownerPin: '1234',
       });
+      expect(editedExisting.current_qty).toBe(4);
 
       const after = getInventorySummary(db);
       const expectedAfterWorth = Math.round(
@@ -372,6 +383,66 @@ describe('reportService', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('neutralizes CSV formula injection characters (=, +, -, @, tab, CR) in exportReportCsv', () => {
+    const csv = exportReportCsv({
+      periodType: 'DAILY',
+      periodValue: '2026-06-15',
+      directOrderCount: 1,
+      directGrossPaise: 10000,
+      directDiscountPaise: 0,
+      directTaxablePaise: 9524,
+      directCgstPaise: 238,
+      directSgstPaise: 238,
+      directRoundOffPaise: 0,
+      directTotalPaise: 10000,
+      cashTotalPaise: 10000,
+      upiTotalPaise: 0,
+      swiggyOrderCount: 0,
+      swiggyTotalPaise: 0,
+      zomatoOrderCount: 0,
+      zomatoTotalPaise: 0,
+      aggregatorPayoutTotalPaise: 0,
+      voidedCount: 1,
+      creditNoteTotalPaise: 10000,
+      creditNoteTaxablePaise: 9524,
+      creditNoteCgstPaise: 238,
+      creditNoteSgstPaise: 238,
+      netPayableGstPaise: 0,
+      creditNotes: [
+        {
+          id: 1,
+          credit_note_number: 'CN/26-27/0001',
+          fy_code: '26-27',
+          business_date: '2026-06-15',
+          original_order_id: 1,
+          original_invoice_number: 'RC/26-27/0001',
+          amount_paise: 10000,
+          taxable_paise: 9524,
+          cgst_paise: 238,
+          sgst_paise: 238,
+          reason: '=CMD|" /C calc"!A0',
+          restore_stock: false,
+          approved_by_staff_id: 1,
+          created_at: '2026-06-15T12:00:00.000Z',
+        },
+      ],
+      topItems: [
+        { menuItemId: 1, variantId: null, itemName: '+SUM(1,1)', qty: 1, revenuePaise: 10000 },
+        { menuItemId: 2, variantId: null, itemName: '-2+3', qty: 1, revenuePaise: 10000 },
+        { menuItemId: 3, variantId: null, itemName: '@HYPERLINK("http://evil")', qty: 1, revenuePaise: 10000 },
+        { menuItemId: 4, variantId: null, itemName: '\t=1+1', qty: 1, revenuePaise: 10000 },
+        { menuItemId: 5, variantId: null, itemName: '\r=1+1', qty: 1, revenuePaise: 10000 },
+      ],
+    });
+
+    expect(csv).toContain('"\'=CMD|"" /C calc""!A0"');
+    expect(csv).toContain("'+SUM(1,1)");
+    expect(csv).toContain("'-2+3");
+    expect(csv).toContain('"\'@HYPERLINK(""http://evil"")"');
+    expect(csv).toContain("'\t=1+1");
+    expect(csv).toContain('"\'\r=1+1"');
   });
 });
 

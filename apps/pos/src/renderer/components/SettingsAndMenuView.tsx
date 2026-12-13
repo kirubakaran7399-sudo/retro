@@ -26,16 +26,8 @@ interface SettingsAndMenuViewProps {
   onStatusMessage: (msg: string) => void;
 }
 
-export function SettingsAndMenuView({
-  settings,
-  catalog,
-  onSettingsUpdated,
-  onCatalogUpdated,
-  onOpenOrdersUpdated,
-  onPrintResults,
-  onStatusMessage,
-}: SettingsAndMenuViewProps) {
-  const [form, setForm] = useState<Record<keyof RestaurantSettings, string>>(() => ({
+function settingsToForm(settings: RestaurantSettings): Record<keyof RestaurantSettings, string> {
+  return {
     restaurant_name: settings.restaurant_name,
     address: settings.address,
     phone: settings.phone,
@@ -55,7 +47,21 @@ export function SettingsAndMenuView({
     relay_url: settings.relay_url,
     relay_secret: settings.relay_secret,
     whatsapp_template_name: settings.whatsapp_template_name,
-  }));
+  };
+}
+
+export function SettingsAndMenuView({
+  settings,
+  catalog,
+  onSettingsUpdated,
+  onCatalogUpdated,
+  onOpenOrdersUpdated,
+  onPrintResults,
+  onStatusMessage,
+}: SettingsAndMenuViewProps) {
+  const [form, setForm] = useState<Record<keyof RestaurantSettings, string>>(() =>
+    settingsToForm(settings),
+  );
 
   const [staffList, setStaffList] = useState<StaffUser[]>([]);
   const [pinTargetStaffId, setPinTargetStaffId] = useState<number>(2);
@@ -70,6 +76,7 @@ export function SettingsAndMenuView({
   const [menuItemDineInRs, setMenuItemDineInRs] = useState('100');
   const [menuItemTakeawayRs, setMenuItemTakeawayRs] = useState('110');
   const [menuItemAggRs, setMenuItemAggRs] = useState('120');
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [ownerActionModal, setOwnerActionModal] = useState<{
     title: string;
@@ -79,12 +86,31 @@ export function SettingsAndMenuView({
   } | null>(null);
 
   useEffect(() => {
-    void window.posApi.listStaff().then((list) => {
-      setStaffList(list);
-      if (list.length > 0) {
-        setPinTargetStaffId(list[0].id);
-      }
-    });
+    setForm(settingsToForm(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    if (catalog.categories.length === 0) {
+      setMenuItemCatId(1);
+      return;
+    }
+    setMenuItemCatId((prev) =>
+      catalog.categories.some((c) => c.id === prev) ? prev : catalog.categories[0].id,
+    );
+  }, [catalog.categories]);
+
+  useEffect(() => {
+    void window.posApi
+      .listStaff()
+      .then((list) => {
+        setStaffList(list);
+        if (list.length > 0) {
+          setPinTargetStaffId(list[0].id);
+        }
+      })
+      .catch((err) => {
+        setErrorBanner(err instanceof Error ? err.message : 'Failed to load staff users');
+      });
   }, []);
 
   function updateField(key: keyof RestaurantSettings, value: string) {
@@ -92,31 +118,47 @@ export function SettingsAndMenuView({
   }
 
   async function handleBrowseLogo() {
-    const picked = await window.posApi.selectFile([
-      { name: 'Monochrome BMP Logo', extensions: ['bmp'] },
-    ]);
-    if (picked) {
-      updateField('logo_path', picked.path);
+    setErrorBanner(null);
+    try {
+      const picked = await window.posApi.selectFile([
+        { name: 'Monochrome BMP Logo', extensions: ['bmp'] },
+      ]);
+      if (picked) {
+        updateField('logo_path', picked.path);
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to select logo file');
     }
   }
 
   async function handleBrowseBackupDir() {
-    const dir = await window.posApi.selectFolder(form.backup_dir || undefined);
-    if (dir) {
-      updateField('backup_dir', dir);
+    setErrorBanner(null);
+    try {
+      const dir = await window.posApi.selectFolder(form.backup_dir || undefined);
+      if (dir) {
+        updateField('backup_dir', dir);
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to select backup folder');
     }
   }
 
   async function handleTestPrint() {
-    const res = await window.posApi.testPrint();
-    onPrintResults(res);
-    const allOk = res.every((r) => r.ok);
-    onStatusMessage(
-      allOk ? 'Test Bill + KOT sent to printer' : 'Test print queued with printer error',
-    );
+    setErrorBanner(null);
+    try {
+      const res = await window.posApi.testPrint();
+      onPrintResults(res);
+      const allOk = res.every((r) => r.ok);
+      onStatusMessage(
+        allOk ? 'Test Bill + KOT sent to printer' : 'Test print queued with printer error',
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Test print failed');
+    }
   }
 
   async function handleBackupNow() {
+    setErrorBanner(null);
     try {
       const savedPath = await window.posApi.runBackupNow(
         form.backup_dir.trim() || undefined,
@@ -124,19 +166,38 @@ export function SettingsAndMenuView({
       );
       onStatusMessage(`Backup created: ${savedPath}`);
     } catch (err) {
-      onStatusMessage(err instanceof Error ? err.message : 'Backup failed');
+      setErrorBanner(err instanceof Error ? err.message : 'Backup failed');
     }
   }
 
   async function handleImportMenuFile() {
-    const picked = await window.posApi.selectFile([
-      { name: 'Menu JSON or CSV', extensions: ['json', 'csv'] },
-    ]);
+    setErrorBanner(null);
+    let picked: { path: string; contentText?: string } | null = null;
+    try {
+      picked = await window.posApi.selectFile([
+        { name: 'Menu JSON or CSV', extensions: ['json', 'csv'] },
+      ]);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to open menu file');
+      return;
+    }
+
     if (!picked?.contentText) return;
 
     const isJson = picked.path.toLowerCase().endsWith('.json');
     const contentText = picked.contentText;
-    const parsedJson = isJson ? (JSON.parse(contentText) as MenuImportPayload) : null;
+    let parsedJson: MenuImportPayload | null = null;
+
+    if (isJson) {
+      try {
+        parsedJson = JSON.parse(contentText) as MenuImportPayload;
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? `Invalid menu JSON: ${err.message}` : 'Invalid menu JSON file',
+        );
+        return;
+      }
+    }
 
     setOwnerActionModal({
       title: 'Authorize Menu Import',
@@ -158,6 +219,14 @@ export function SettingsAndMenuView({
 
   return (
     <div className="flex-1 overflow-y-auto p-5 space-y-6">
+      {errorBanner && (
+        <div
+          role="alert"
+          className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-300"
+        >
+          {errorBanner}
+        </div>
+      )}
       {/* Restaurant, Printer & Backup Settings */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -341,10 +341,87 @@ export const DEFAULT_RETRO_MENU: MenuImportPayload = {
   ],
 };
 
+function assertNonNegativeInt(value: number | undefined, fieldLabel: string): void {
+  if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+    throw new Error(`INVALID_PAISE_PRICE: ${fieldLabel} must be a non-negative integer`);
+  }
+}
+
+function validateMenuPayload(payload: MenuImportPayload): void {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.items)) {
+    throw new Error('INVALID_MENU_PAYLOAD: items array is required');
+  }
+
+  if (payload.categories !== undefined) {
+    if (!Array.isArray(payload.categories)) {
+      throw new Error('INVALID_MENU_PAYLOAD: categories must be an array');
+    }
+    for (const cat of payload.categories) {
+      if (!cat || typeof cat.name !== 'string' || !cat.name.trim()) {
+        throw new Error('INVALID_MENU_PAYLOAD: category name must be non-empty');
+      }
+    }
+  }
+
+  if (payload.addons !== undefined) {
+    if (!Array.isArray(payload.addons)) {
+      throw new Error('INVALID_MENU_PAYLOAD: addons must be an array');
+    }
+    for (const addon of payload.addons) {
+      if (!addon || typeof addon.name !== 'string' || !addon.name.trim()) {
+        throw new Error('INVALID_MENU_PAYLOAD: addon name must be non-empty');
+      }
+      if (!Number.isInteger(addon.pricePaise) || addon.pricePaise < 0) {
+        throw new Error(
+          `INVALID_PAISE_PRICE: addon "${addon.name}" pricePaise must be a non-negative integer`,
+        );
+      }
+    }
+  }
+
+  for (const entry of payload.items) {
+    if (!entry || typeof entry.category !== 'string' || !entry.category.trim()) {
+      throw new Error('INVALID_MENU_PAYLOAD: item category must be non-empty');
+    }
+    if (typeof entry.name !== 'string' || !entry.name.trim()) {
+      throw new Error('INVALID_MENU_PAYLOAD: item name must be non-empty');
+    }
+    if (!Number.isInteger(entry.dineInPricePaise) || entry.dineInPricePaise < 0) {
+      throw new Error(
+        `INVALID_PAISE_PRICE: item "${entry.name}" dineInPricePaise must be a non-negative integer`,
+      );
+    }
+    assertNonNegativeInt(entry.takeawayPricePaise, `item "${entry.name}" takeawayPricePaise`);
+    assertNonNegativeInt(entry.swiggyPricePaise, `item "${entry.name}" swiggyPricePaise`);
+    assertNonNegativeInt(entry.zomatoPricePaise, `item "${entry.name}" zomatoPricePaise`);
+
+    if (entry.variants !== undefined) {
+      if (!Array.isArray(entry.variants)) {
+        throw new Error(`INVALID_MENU_PAYLOAD: variants for "${entry.name}" must be an array`);
+      }
+      for (const v of entry.variants) {
+        if (!v || typeof v.name !== 'string' || !v.name.trim()) {
+          throw new Error(`INVALID_MENU_PAYLOAD: variant name for "${entry.name}" must be non-empty`);
+        }
+        if (!Number.isInteger(v.dineInPricePaise) || v.dineInPricePaise < 0) {
+          throw new Error(
+            `INVALID_PAISE_PRICE: variant "${v.name}" dineInPricePaise must be a non-negative integer`,
+          );
+        }
+        assertNonNegativeInt(v.takeawayPricePaise, `variant "${v.name}" takeawayPricePaise`);
+        assertNonNegativeInt(v.swiggyPricePaise, `variant "${v.name}" swiggyPricePaise`);
+        assertNonNegativeInt(v.zomatoPricePaise, `variant "${v.name}" zomatoPricePaise`);
+      }
+    }
+  }
+}
+
 /**
  * Idempotently imports categories, add-ons, menu items, and variants into SQLite inside one transaction.
  */
 export function importMenuFromJson(db: Database.Database, payload: MenuImportPayload): ImportStats {
+  validateMenuPayload(payload);
+
   const tx = db.transaction((data: MenuImportPayload): ImportStats => {
     const upsertCategory = db.prepare(`
       INSERT INTO categories (name, sort_order, is_active)
@@ -401,6 +478,9 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
         is_active = 1
     `);
 
+    const deactivateItemVariants = db.prepare(
+      `UPDATE menu_item_variants SET is_active = 0 WHERE menu_item_id = ?`,
+    );
     const deleteItemAddons = db.prepare(`DELETE FROM menu_item_addons WHERE menu_item_id = ?`);
     const insertItemAddon = db.prepare(
       `INSERT OR IGNORE INTO menu_item_addons (menu_item_id, addon_id) VALUES (?, ?)`,
@@ -467,6 +547,9 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
       ) as { id: number };
       itemsCount += 1;
 
+      // Deactivate omitted variants on re-import; active variants are re-enabled by upsertVariant below.
+      deactivateItemVariants.run(itemRow.id);
+
       for (let vIdx = 0; vIdx < variants.length; vIdx += 1) {
         const v = variants[vIdx];
         const vDine = v.dineInPricePaise;
@@ -516,16 +599,17 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
 }
 
 function parseCsvRows(csvText: string): string[][] {
+  const text = csvText.replace(/^\uFEFF/, '');
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
   let inQuotes = false;
 
-  for (let i = 0; i < csvText.length; i += 1) {
-    const ch = csvText[i];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
     if (inQuotes) {
       if (ch === '"') {
-        if (csvText[i + 1] === '"') {
+        if (text[i + 1] === '"') {
           field += '"';
           i += 1;
         } else {
@@ -543,7 +627,7 @@ function parseCsvRows(csvText: string): string[][] {
       row.push(field.trim());
       field = '';
     } else if (ch === '\r') {
-      if (csvText[i + 1] === '\n') {
+      if (text[i + 1] === '\n') {
         i += 1;
       }
       row.push(field.trim());

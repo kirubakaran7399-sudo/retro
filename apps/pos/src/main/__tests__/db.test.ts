@@ -295,4 +295,144 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       db.close();
     }
   });
+
+  it('strips UTF-8 BOM in CSV import, deactivates omitted variants on JSON re-import, and rejects invalid/empty payloads', () => {
+    const db = openDatabase(createTempDbPath());
+
+    try {
+      // 1. UTF-8 BOM CSV import
+      const bomCsv = '\uFEFFcategory,name,dine_in_price_paise\nHot Coffee,BOM Mocha,15500\n';
+      const csvStats = importMenuFromCsv(db, bomCsv);
+      expect(csvStats.itemsCount).toBe(1);
+      const bomItem = db
+        .prepare(`SELECT id, dine_in_price_paise FROM menu_items WHERE name = 'BOM Mocha'`)
+        .get() as { id: number; dine_in_price_paise: number } | undefined;
+      expect(bomItem?.dine_in_price_paise).toBe(15500);
+
+      // 2. Variant deactivation on JSON re-import when updated or removed
+      importMenuFromJson(db, {
+        items: [
+          {
+            category: 'Hot Coffee',
+            name: 'House Latte',
+            dineInPricePaise: 12000,
+            variants: [
+              { name: 'Small', dineInPricePaise: 12000 },
+              { name: 'Large', dineInPricePaise: 16000 },
+            ],
+          },
+        ],
+      });
+
+      const latteRow = db
+        .prepare(`SELECT id FROM menu_items WHERE name = 'House Latte'`)
+        .get() as { id: number };
+
+      // Re-import with only 'Small' -> 'Large' must be deactivated
+      importMenuFromJson(db, {
+        items: [
+          {
+            category: 'Hot Coffee',
+            name: 'House Latte',
+            dineInPricePaise: 12000,
+            variants: [{ name: 'Small', dineInPricePaise: 12500 }],
+          },
+        ],
+      });
+
+      const afterUpdateVariants = db
+        .prepare(`SELECT name, is_active, dine_in_price_paise FROM menu_item_variants WHERE menu_item_id = ? ORDER BY name`)
+        .all(latteRow.id) as Array<{ name: string; is_active: number; dine_in_price_paise: number }>;
+      expect(afterUpdateVariants).toEqual([
+        { name: 'Large', is_active: 0, dine_in_price_paise: 16000 },
+        { name: 'Small', is_active: 1, dine_in_price_paise: 12500 },
+      ]);
+
+      // Re-import with variants removed -> all variants deactivated, has_variants = 0
+      importMenuFromJson(db, {
+        items: [
+          {
+            category: 'Hot Coffee',
+            name: 'House Latte',
+            dineInPricePaise: 13000,
+          },
+        ],
+      });
+      const afterRemoveVariants = db
+        .prepare(`SELECT is_active FROM menu_item_variants WHERE menu_item_id = ?`)
+        .all(latteRow.id) as Array<{ is_active: number }>;
+      expect(afterRemoveVariants.every((v) => v.is_active === 0)).toBe(true);
+      const latteAfter = db
+        .prepare(`SELECT has_variants FROM menu_items WHERE id = ?`)
+        .get(latteRow.id) as { has_variants: number };
+      expect(latteAfter.has_variants).toBe(0);
+
+      // 3. Invalid / empty payloads rejected
+      expect(() => importMenuFromJson(db, {} as MenuImportPayload)).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          categories: [{ name: '   ' }],
+          items: [],
+        }),
+      ).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          addons: [{ name: '   ', pricePaise: 1000, isGlobal: true }],
+          items: [],
+        }),
+      ).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          addons: [{ name: 'Bad Price Addon', pricePaise: -10, isGlobal: true }],
+          items: [],
+        }),
+      ).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          items: [{ category: '  ', name: 'Valid Item', dineInPricePaise: 1000 }],
+        }),
+      ).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          items: [{ category: 'Coffee', name: '   ', dineInPricePaise: 1000 }],
+        }),
+      ).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          items: [{ category: 'Coffee', name: 'Float Item', dineInPricePaise: 100.5 }],
+        }),
+      ).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          items: [{ category: 'Coffee', name: 'Neg Item', dineInPricePaise: -100 }],
+        }),
+      ).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          items: [
+            {
+              category: 'Coffee',
+              name: 'Bad Variant Item',
+              dineInPricePaise: 10000,
+              variants: [{ name: '  ', dineInPricePaise: 10000 }],
+            },
+          ],
+        }),
+      ).toThrow();
+      expect(() =>
+        importMenuFromJson(db, {
+          items: [
+            {
+              category: 'Coffee',
+              name: 'Bad Variant Price',
+              dineInPricePaise: 10000,
+              variants: [{ name: 'Large', dineInPricePaise: -50 }],
+            },
+          ],
+        }),
+      ).toThrow();
+    } finally {
+      db.close();
+    }
+  });
 });

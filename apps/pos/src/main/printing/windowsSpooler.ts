@@ -27,7 +27,7 @@ using System;
 using System.Runtime.InteropServices;
 
 public static class RawPrinterHelper {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
   public class DOCINFOA {
     [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
     [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
@@ -171,6 +171,18 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
         } else {
           const message = stderr.trim() || `PowerShell spooler exited with code ${code}`;
           reject(new Error(message));
+        }
+      });
+
+      child.stdin.on('error', (err) => {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED') {
+          return;
+        }
+        cleanup();
+        if (!settled) {
+          settled = true;
+          reject(err);
         }
       });
 
