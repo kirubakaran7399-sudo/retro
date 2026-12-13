@@ -144,17 +144,25 @@ function makeOrder(overrides: Partial<OrderWithItems> = {}): OrderWithItems {
 }
 
 /**
- * Extracts printable text lines from an ESC/POS buffer (ignoring ESC/POS control sequences and GS v 0 raster payloads).
+ * Extracts printable text lines from an ESC/POS buffer along with the active column width (48 normal, 24 double-size).
  */
-function extractPrintableLines(buf: Buffer): string[] {
-  const bytes: number[] = [];
+function extractPrintableLinesWithWidth(buf: Buffer): Array<{ text: string; maxCols: number }> {
+  const result: Array<{ text: string; maxCols: number }> = [];
+  let currentBytes: number[] = [];
+  let activeMaxCols = 48;
   let i = 0;
+
+  const flushLine = () => {
+    result.push({ text: Buffer.from(currentBytes).toString('utf8'), maxCols: activeMaxCols });
+    currentBytes = [];
+  };
+
   while (i < buf.length) {
     const b = buf[i];
     if (b === 0x1b) {
-      // ESC commands used: ESC @ (2 bytes), ESC a n (3), ESC E n (3), ESC d n (3)
       const cmd = buf[i + 1];
       if (cmd === 0x40) {
+        activeMaxCols = 48;
         i += 2;
       } else {
         i += 3;
@@ -164,26 +172,37 @@ function extractPrintableLines(buf: Buffer): string[] {
     if (b === 0x1d) {
       const cmd = buf[i + 1];
       if (cmd === 0x76 && buf[i + 2] === 0x30) {
-        // GS v 0 m xL xH yL yH <raster>
         const xBytes = buf.readUInt16LE(i + 4);
         const yRows = buf.readUInt16LE(i + 6);
         i += 8 + xBytes * yRows;
         continue;
       }
       if (cmd === 0x56) {
-        // GS V m n (4 bytes for m=65/66) or GS V m (3 bytes for 0/1)
         const m = buf[i + 2];
         i += m === 0x41 || m === 0x42 ? 4 : 3;
         continue;
       }
-      // GS ! n
+      if (cmd === 0x21) {
+        activeMaxCols = buf[i + 2] === 0x11 ? 24 : 48;
+      }
       i += 3;
       continue;
     }
-    bytes.push(b);
+    if (b === 0x0a) {
+      flushLine();
+    } else {
+      currentBytes.push(b);
+    }
     i += 1;
   }
-  return Buffer.from(bytes).toString('utf8').split('\n');
+  if (currentBytes.length > 0) {
+    flushLine();
+  }
+  return result;
+}
+
+function extractPrintableLines(buf: Buffer): string[] {
+  return extractPrintableLinesWithWidth(buf).map((entry) => entry.text);
 }
 
 function build1BitBmp(width: number, height: number, darkPixels: Set<string>, topDown = false): Buffer {
@@ -478,6 +497,23 @@ describe('escposFormatter', () => {
     expect(text).toContain('Settled via Platform Payout');
     expect(text).toContain('GST u/s 9(5) by Platform');
     expect(buf.subarray(-4)).toEqual(Buffer.from([0x1d, 0x56, 0x42, 0x00]));
+
+    // Double-size lines (>24 chars) must wrap at 24 columns when GS ! 0x11 is active
+    const longRiderOrder = makeOrder({
+      channel: 'SWIGGY',
+      order_mode: 'AGGREGATOR',
+      table_number: null,
+      external_aggregator_id: 'SWIGGY-LONG-RIDER-CODE-9988',
+      gst_liability: 'AGGREGATOR_SEC_9_5',
+      invoice_number: 'AGG/26-27/00020',
+    });
+    const longRiderBill = formatCustomerBillEscPos(longRiderOrder, makeSettings());
+    const entries = extractPrintableLinesWithWidth(longRiderBill);
+    const doubleSizeLines = entries.filter((e) => e.maxCols === 24);
+    expect(doubleSizeLines.length).toBeGreaterThan(1);
+    for (const entry of entries) {
+      expect(entry.text.length).toBeLessThanOrEqual(entry.maxCols);
+    }
   });
 
   it('formats ORDER KOT and CANCEL KOT with variants, add-ons, kitchen notes, rider code, DUPLICATE banner, and GS V auto-cut', () => {
@@ -516,11 +552,11 @@ describe('escposFormatter', () => {
       { isDuplicate: true },
     );
 
-    const kotLines = extractPrintableLines(kotBuf);
-    for (const line of kotLines) {
-      expect(line.length).toBeLessThanOrEqual(48);
+    const kotEntries = extractPrintableLinesWithWidth(kotBuf);
+    for (const entry of kotEntries) {
+      expect(entry.text.length).toBeLessThanOrEqual(entry.maxCols);
     }
-    const kotText = kotLines.join('\n');
+    const kotText = kotEntries.map((e) => e.text).join('\n');
     expect(kotText).toContain('*** DUPLICATE ***');
     expect(kotText).toContain('KOT #8');
     expect(kotText).toContain('ZOMATO');
@@ -644,7 +680,7 @@ describe('windowsSpooler PrintQueue', () => {
     expect(events).toEqual(['start:BILL', 'end:BILL', 'start:KOT', 'end:KOT']);
   });
 
-  it('resolves { ok: false, timedOut: true } after 5000ms on hung transport without throwing and allows next job to run', async () => {
+  it('resolves { ok: false, timedOut: true } after 5000ms on hung transport, aborts signal, and allows next job to run', async () => {
     vi.useFakeTimers();
 
     const unhandled: unknown[] = [];
@@ -653,14 +689,18 @@ describe('windowsSpooler PrintQueue', () => {
 
     try {
       let callCount = 0;
+      let firstSignal: AbortSignal | undefined;
+      let secondSignal: AbortSignal | undefined;
       const transport: RawPrintTransport = {
-        sendRaw() {
+        sendRaw(_printerName, _data, signal) {
           callCount += 1;
           if (callCount === 1) {
+            firstSignal = signal;
             return new Promise<void>(() => {
               // hung forever
             });
           }
+          secondSignal = signal;
           return Promise.resolve();
         },
       };
@@ -669,11 +709,17 @@ describe('windowsSpooler PrintQueue', () => {
       const hungPromise = queue.enqueueRaw('ATPOS HL-300', Buffer.from('HUNG_BILL'));
       const secondPromise = queue.enqueueRaw('ATPOS HL-300', Buffer.from('NEXT_KOT'));
 
+      await vi.advanceTimersByTimeAsync(0);
+      expect(firstSignal).toBeDefined();
+      expect(firstSignal?.aborted).toBe(false);
+
       await vi.advanceTimersByTimeAsync(5000);
 
       const hungResult = await hungPromise;
       const secondResult = await secondPromise;
 
+      expect(firstSignal?.aborted).toBe(true);
+      expect(secondSignal?.aborted).toBe(false);
       expect(hungResult).toEqual({
         ok: false,
         timedOut: true,

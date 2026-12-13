@@ -10,7 +10,7 @@ export interface PrintResult {
 }
 
 export interface RawPrintTransport {
-  sendRaw(printerName: string, data: Buffer): Promise<void>;
+  sendRaw(printerName: string, data: Buffer, signal?: AbortSignal): Promise<void>;
 }
 
 const WINDOWS_RAW_SPOOLER_PS_SCRIPT = `
@@ -105,20 +105,25 @@ Add-Type -TypeDefinition $source -Language CSharp
  * (`OpenPrinter` -> `StartDocPrinter` -> `StartPagePrinter` -> `WritePrinter` -> `EndPagePrinter` -> `EndDocPrinter` -> `ClosePrinter`).
  */
 export class WindowsRawSpoolerTransport implements RawPrintTransport {
-  sendRaw(printerName: string, data: Buffer): Promise<void> {
+  sendRaw(printerName: string, data: Buffer, signal?: AbortSignal): Promise<void> {
     if (process.platform !== 'win32') {
       return Promise.reject(
         new Error('WindowsRawSpoolerTransport is only supported on win32 platforms'),
       );
     }
+    if (signal?.aborted) {
+      return Promise.reject(new Error('Print aborted'));
+    }
 
     return new Promise<void>((resolve, reject) => {
+      let settled = false;
       const child = spawn(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_RAW_SPOOLER_PS_SCRIPT],
         {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
+          signal,
           env: {
             ...process.env,
             RETRO_PRINTER_NAME: printerName,
@@ -126,16 +131,41 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
         },
       );
 
+      const onAbort = () => {
+        if (!child.killed) {
+          child.kill();
+        }
+        if (!settled) {
+          settled = true;
+          reject(new Error('Print aborted'));
+        }
+      };
+
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      const cleanup = () => {
+        signal?.removeEventListener('abort', onAbort);
+      };
+
       let stderr = '';
       child.stderr.on('data', (chunk: Buffer | string) => {
         stderr += chunk.toString();
       });
 
       child.on('error', (err) => {
-        reject(err);
+        cleanup();
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
       });
 
       child.on('close', (code) => {
+        cleanup();
+        if (settled) {
+          return;
+        }
+        settled = true;
         if (code === 0) {
           resolve();
         } else {
@@ -193,16 +223,19 @@ export class VirtualPreviewTransport implements RawPrintTransport {
 
   constructor(private readonly previewDir: string) {}
 
-  async sendRaw(printerName: string, data: Buffer): Promise<void> {
+  async sendRaw(printerName: string, data: Buffer, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new Error('Print aborted');
+    }
     await fs.promises.mkdir(this.previewDir, { recursive: true });
     this.seq += 1;
     const safePrinter = printerName.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'printer';
     const baseName = `${String(this.seq).padStart(4, '0')}-${safePrinter}-${Date.now()}`;
-    await fs.promises.writeFile(path.join(this.previewDir, `${baseName}.bin`), data);
+    await fs.promises.writeFile(path.join(this.previewDir, `${baseName}.bin`), data, { signal });
     await fs.promises.writeFile(
       path.join(this.previewDir, `${baseName}.txt`),
       stripEscPosToReadableText(data),
-      'utf8',
+      { encoding: 'utf8', signal },
     );
   }
 }
@@ -239,9 +272,10 @@ export class PrintQueue {
     timeoutMs: number,
   ): Promise<PrintResult> {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
 
     const sendPromise = Promise.resolve()
-      .then(() => this.transport.sendRaw(printerName, payload))
+      .then(() => this.transport.sendRaw(printerName, payload, controller.signal))
       .then(
         (): PrintResult => ({ ok: true }),
         (err: unknown): PrintResult => ({
@@ -256,6 +290,7 @@ export class PrintQueue {
 
     const timeoutPromise = new Promise<PrintResult>((resolve) => {
       timer = setTimeout(() => {
+        controller.abort();
         resolve({
           ok: false,
           timedOut: true,

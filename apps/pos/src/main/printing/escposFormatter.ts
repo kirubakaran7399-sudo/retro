@@ -10,6 +10,7 @@ import {
 } from '@retro/shared';
 
 const LINE_WIDTH = 48;
+const DOUBLE_SIZE_LINE_WIDTH = 24;
 const MAX_RASTER_WIDTH_PX = 576;
 
 const ESC_INIT = Buffer.from([0x1b, 0x40]);
@@ -105,6 +106,7 @@ export function wrapText(text: string, maxWidth = LINE_WIDTH): string[] {
 
 class EscPosBuilder {
   private readonly chunks: Buffer[] = [ESC_INIT];
+  private lineWidth = LINE_WIDTH;
 
   alignLeft(): this {
     this.chunks.push(ALIGN_LEFT);
@@ -122,6 +124,7 @@ class EscPosBuilder {
   }
 
   doubleSize(on: boolean): this {
+    this.lineWidth = on ? DOUBLE_SIZE_LINE_WIDTH : LINE_WIDTH;
     this.chunks.push(on ? SIZE_DOUBLE : SIZE_NORMAL);
     return this;
   }
@@ -134,14 +137,14 @@ class EscPosBuilder {
   }
 
   line(text = ''): this {
-    const safe = text.length > LINE_WIDTH ? wrapText(text, LINE_WIDTH).join('\n') : text;
+    const safe = text.length > this.lineWidth ? wrapText(text, this.lineWidth).join('\n') : text;
     this.chunks.push(Buffer.from(`${safe}\n`, 'utf8'));
     return this;
   }
 
   wrappedLines(text: string, prefix = '', continuationPrefix = prefix): this {
-    const firstWidth = Math.max(1, LINE_WIDTH - prefix.length);
-    const contWidth = Math.max(1, LINE_WIDTH - continuationPrefix.length);
+    const firstWidth = Math.max(1, this.lineWidth - prefix.length);
+    const contWidth = Math.max(1, this.lineWidth - continuationPrefix.length);
     const firstPass = wrapText(text, firstWidth);
     if (firstPass.length === 0) {
       return this;
@@ -158,7 +161,7 @@ class EscPosBuilder {
 
   centerWrapped(text: string): this {
     this.alignCenter();
-    for (const l of wrapText(text, LINE_WIDTH)) {
+    for (const l of wrapText(text, this.lineWidth)) {
       this.line(l);
     }
     return this;
@@ -170,20 +173,20 @@ class EscPosBuilder {
     if (!cleanRight) {
       return this.wrappedLines(cleanLeft);
     }
-    if (cleanLeft.length + 1 + cleanRight.length <= LINE_WIDTH) {
-      const spaces = ' '.repeat(LINE_WIDTH - cleanLeft.length - cleanRight.length);
+    if (cleanLeft.length + 1 + cleanRight.length <= this.lineWidth) {
+      const spaces = ' '.repeat(this.lineWidth - cleanLeft.length - cleanRight.length);
       return this.line(`${cleanLeft}${spaces}${cleanRight}`);
     }
 
-    const firstLineMax = Math.max(1, LINE_WIDTH - cleanRight.length - 1);
+    const firstLineMax = Math.max(1, this.lineWidth - cleanRight.length - 1);
     const wrapped = wrapText(cleanLeft, firstLineMax);
     const first = wrapped[0] ?? '';
-    const padCount = Math.max(1, LINE_WIDTH - first.length - cleanRight.length);
+    const padCount = Math.max(1, this.lineWidth - first.length - cleanRight.length);
     this.line(`${first}${' '.repeat(padCount)}${cleanRight}`);
 
     if (wrapped.length > 1) {
       const remaining = wrapped.slice(1).join(' ');
-      const contWidth = Math.max(1, LINE_WIDTH - continuationIndent.length);
+      const contWidth = Math.max(1, this.lineWidth - continuationIndent.length);
       for (const cont of wrapText(remaining, contWidth)) {
         this.line(`${continuationIndent}${cont}`);
       }
@@ -192,7 +195,7 @@ class EscPosBuilder {
   }
 
   divider(char = '-'): this {
-    return this.line(char.repeat(LINE_WIDTH));
+    return this.line(char.repeat(this.lineWidth));
   }
 
   cut(): this {
