@@ -81,4 +81,4 @@ This project delivers an **offline-first Windows Desktop POS** in two strict bui
   1. `gross_paise = Math.max(0, subtotal_paise + packaging_paise - discount_paise)`
   2. `total_paise = Math.round(gross_paise / 100) * 100`
   3. `round_off_paise = total_paise - gross_paise`
-  4. `taxable_paise = total_paise`, `cgst_paise = 0`, `sgst_paise = 0`.
+  4. `taxable_paise = gross_paise`, `cgst_paise = 0`, `sgst_paise = 0` (preserving `taxable_paise + cgst_paise + sgst_paise + round_off_paise === total_paise`).
