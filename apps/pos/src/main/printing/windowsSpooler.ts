@@ -1,0 +1,286 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export interface PrintResult {
+  ok: boolean;
+  timedOut?: boolean;
+  error?: string;
+}
+
+export interface RawPrintTransport {
+  sendRaw(printerName: string, data: Buffer): Promise<void>;
+}
+
+const WINDOWS_RAW_SPOOLER_PS_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$printerName = $env:RETRO_PRINTER_NAME
+if ([string]::IsNullOrWhiteSpace($printerName)) {
+  throw 'Printer name is required'
+}
+$b64 = [Console]::In.ReadToEnd().Trim()
+$bytes = [Convert]::FromBase64String($b64)
+
+$source = @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class RawPrinterHelper {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public class DOCINFOA {
+    [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
+    [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
+    [MarshalAs(UnmanagedType.LPStr)] public string pDataType;
+  }
+
+  [DllImport("winspool.Drv", EntryPoint = "OpenPrinterA", SetLastError = true, CharSet = CharSet.Ansi, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+  public static extern bool OpenPrinter([MarshalAs(UnmanagedType.LPStr)] string szPrinter, out IntPtr hPrinter, IntPtr pd);
+
+  [DllImport("winspool.Drv", EntryPoint = "ClosePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+  public static extern bool ClosePrinter(IntPtr hPrinter);
+
+  [DllImport("winspool.Drv", EntryPoint = "StartDocPrinterA", SetLastError = true, CharSet = CharSet.Ansi, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);
+
+  [DllImport("winspool.Drv", EntryPoint = "EndDocPrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+  public static extern bool EndDocPrinter(IntPtr hPrinter);
+
+  [DllImport("winspool.Drv", EntryPoint = "StartPagePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+  public static extern bool StartPagePrinter(IntPtr hPrinter);
+
+  [DllImport("winspool.Drv", EntryPoint = "EndPagePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+  public static extern bool EndPagePrinter(IntPtr hPrinter);
+
+  [DllImport("winspool.Drv", EntryPoint = "WritePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
+
+  public static void SendBytes(string printerName, byte[] bytes) {
+    IntPtr hPrinter = IntPtr.Zero;
+    DOCINFOA di = new DOCINFOA();
+    di.pDocName = "Retro POS Raw Receipt";
+    di.pDataType = "RAW";
+
+    if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) {
+      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+    try {
+      if (!StartDocPrinter(hPrinter, 1, di)) {
+        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+      }
+      try {
+        if (!StartPagePrinter(hPrinter)) {
+          throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        try {
+          IntPtr pUnmanaged = Marshal.AllocCoTaskMem(bytes.Length);
+          try {
+            Marshal.Copy(bytes, 0, pUnmanaged, bytes.Length);
+            int written = 0;
+            if (!WritePrinter(hPrinter, pUnmanaged, bytes.Length, out written) || written != bytes.Length) {
+              throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+          } finally {
+            Marshal.FreeCoTaskMem(pUnmanaged);
+          }
+        } finally {
+          EndPagePrinter(hPrinter);
+        }
+      } finally {
+        EndDocPrinter(hPrinter);
+      }
+    } finally {
+      ClosePrinter(hPrinter);
+    }
+  }
+}
+"@
+
+Add-Type -TypeDefinition $source -Language CSharp
+[RawPrinterHelper]::SendBytes($printerName, $bytes)
+`;
+
+/**
+ * Sends raw ESC/POS bytes directly to a Windows printer queue using winspool.drv
+ * (`OpenPrinter` -> `StartDocPrinter` -> `StartPagePrinter` -> `WritePrinter` -> `EndPagePrinter` -> `EndDocPrinter` -> `ClosePrinter`).
+ */
+export class WindowsRawSpoolerTransport implements RawPrintTransport {
+  sendRaw(printerName: string, data: Buffer): Promise<void> {
+    if (process.platform !== 'win32') {
+      return Promise.reject(
+        new Error('WindowsRawSpoolerTransport is only supported on win32 platforms'),
+      );
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_RAW_SPOOLER_PS_SCRIPT],
+        {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+          env: {
+            ...process.env,
+            RETRO_PRINTER_NAME: printerName,
+          },
+        },
+      );
+
+      let stderr = '';
+      child.stderr.on('data', (chunk: Buffer | string) => {
+        stderr += chunk.toString();
+      });
+
+      child.on('error', (err) => {
+        reject(err);
+      });
+
+      child.on('close', (code) => {
+        if (code === 0) {
+          resolve();
+        } else {
+          const message = stderr.trim() || `PowerShell spooler exited with code ${code}`;
+          reject(new Error(message));
+        }
+      });
+
+      child.stdin.write(data.toString('base64'));
+      child.stdin.end();
+    });
+  }
+}
+
+/**
+ * Strips ESC/POS control sequences and raster blocks for human-readable `.txt` preview output.
+ */
+function stripEscPosToReadableText(buf: Buffer): string {
+  const bytes: number[] = [];
+  let i = 0;
+  while (i < buf.length) {
+    const b = buf[i];
+    if (b === 0x1b) {
+      i += buf[i + 1] === 0x40 ? 2 : 3;
+      continue;
+    }
+    if (b === 0x1d) {
+      if (buf[i + 1] === 0x76 && buf[i + 2] === 0x30) {
+        const xBytes = buf.readUInt16LE(i + 4);
+        const yRows = buf.readUInt16LE(i + 6);
+        bytes.push(...Buffer.from(`[LOGO ${xBytes * 8}x${yRows}]\n`, 'utf8'));
+        i += 8 + xBytes * yRows;
+        continue;
+      }
+      if (buf[i + 1] === 0x56) {
+        const m = buf[i + 2];
+        i += m === 0x41 || m === 0x42 ? 4 : 3;
+        continue;
+      }
+      i += 3;
+      continue;
+    }
+    bytes.push(b);
+    i += 1;
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/**
+ * Writes raw ESC/POS `.bin` payloads and readable `.txt` receipts to `previewDir`
+ * for non-Windows development environments and virtual preview testing.
+ */
+export class VirtualPreviewTransport implements RawPrintTransport {
+  private seq = 0;
+
+  constructor(private readonly previewDir: string) {}
+
+  async sendRaw(printerName: string, data: Buffer): Promise<void> {
+    await fs.promises.mkdir(this.previewDir, { recursive: true });
+    this.seq += 1;
+    const safePrinter = printerName.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'printer';
+    const baseName = `${String(this.seq).padStart(4, '0')}-${safePrinter}-${Date.now()}`;
+    await fs.promises.writeFile(path.join(this.previewDir, `${baseName}.bin`), data);
+    await fs.promises.writeFile(
+      path.join(this.previewDir, `${baseName}.txt`),
+      stripEscPosToReadableText(data),
+      'utf8',
+    );
+  }
+}
+
+/**
+ * Serializes ESC/POS print jobs in strict FIFO order and enforces a per-job timeout
+ * so a disconnected or hung printer never stalls checkout or subsequent jobs.
+ */
+export class PrintQueue {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly transport: RawPrintTransport,
+    private readonly defaultTimeoutMs = 5000,
+  ) {}
+
+  enqueueRaw(
+    printerName: string,
+    payload: Buffer,
+    timeoutMs = this.defaultTimeoutMs,
+  ): Promise<PrintResult> {
+    const runJob = (): Promise<PrintResult> => this.executeWithTimeout(printerName, payload, timeoutMs);
+    const jobPromise = this.tail.then(runJob, runJob);
+    this.tail = jobPromise.then(
+      () => undefined,
+      () => undefined,
+    );
+    return jobPromise;
+  }
+
+  private async executeWithTimeout(
+    printerName: string,
+    payload: Buffer,
+    timeoutMs: number,
+  ): Promise<PrintResult> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const sendPromise = Promise.resolve()
+      .then(() => this.transport.sendRaw(printerName, payload))
+      .then(
+        (): PrintResult => ({ ok: true }),
+        (err: unknown): PrintResult => ({
+          ok: false,
+          timedOut: false,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+
+    // Prevent late unhandled rejections if timeout wins the race first.
+    sendPromise.catch(() => undefined);
+
+    const timeoutPromise = new Promise<PrintResult>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          ok: false,
+          timedOut: true,
+          error: `Print timed out after ${timeoutMs}ms`,
+        });
+      }, timeoutMs);
+    });
+
+    try {
+      return await Promise.race([sendPromise, timeoutPromise]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+}
+
+export function createDefaultPrintTransport(options?: {
+  virtualPreview?: boolean;
+  previewDir?: string;
+}): RawPrintTransport {
+  if (options?.virtualPreview || process.platform !== 'win32') {
+    const dir = options?.previewDir ?? path.join(os.tmpdir(), 'retro-pos-print-preview');
+    return new VirtualPreviewTransport(dir);
+  }
+  return new WindowsRawSpoolerTransport();
+}

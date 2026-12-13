@@ -1,0 +1,634 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  formatCurrency,
+  type Channel,
+  type CreditNote,
+  type Kot,
+  type OrderWithItems,
+  type RestaurantSettings,
+} from '@retro/shared';
+
+const LINE_WIDTH = 48;
+const MAX_RASTER_WIDTH_PX = 576;
+
+const ESC_INIT = Buffer.from([0x1b, 0x40]);
+const ALIGN_LEFT = Buffer.from([0x1b, 0x61, 0x00]);
+const ALIGN_CENTER = Buffer.from([0x1b, 0x61, 0x01]);
+const BOLD_ON = Buffer.from([0x1b, 0x45, 0x01]);
+const BOLD_OFF = Buffer.from([0x1b, 0x45, 0x00]);
+const SIZE_NORMAL = Buffer.from([0x1d, 0x21, 0x00]);
+const SIZE_DOUBLE = Buffer.from([0x1d, 0x21, 0x11]);
+const FEED_AND_CUT = Buffer.from([0x1b, 0x64, 0x04, 0x1d, 0x56, 0x42, 0x00]);
+
+export interface FormatBillOptions {
+  isDuplicate?: boolean;
+  isProforma?: boolean;
+  logoRaster?: Buffer;
+}
+
+export interface FormatKotOptions {
+  isDuplicate?: boolean;
+}
+
+interface KotItemAddonPayload {
+  addonId: number;
+  name: string;
+  qtyPerItem: number;
+}
+
+interface KotItemPayload {
+  orderItemId: number;
+  menuItemId: number;
+  variantId: number | null;
+  itemNameSnapshot: string;
+  qty?: number;
+  cancelledQty?: number;
+  newQty?: number;
+  notes?: string | null;
+  addons?: KotItemAddonPayload[];
+}
+
+/**
+ * Wraps text into lines no longer than `maxWidth` characters, breaking on whitespace when possible
+ * and hard-splitting tokens that exceed `maxWidth`.
+ */
+export function wrapText(text: string, maxWidth = LINE_WIDTH): string[] {
+  const width = Math.max(1, maxWidth);
+  const paragraphs = text.replace(/\r\n/g, '\n').split('\n');
+  const result: string[] = [];
+
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) {
+      result.push('');
+      continue;
+    }
+
+    const words = trimmed.split(/\s+/);
+    let current = '';
+
+    for (const word of words) {
+      if (word.length > width) {
+        if (current) {
+          result.push(current);
+          current = '';
+        }
+        for (let i = 0; i < word.length; i += width) {
+          const chunk = word.slice(i, i + width);
+          if (chunk.length === width && i + width < word.length) {
+            result.push(chunk);
+          } else {
+            current = chunk;
+          }
+        }
+        continue;
+      }
+
+      if (!current) {
+        current = word;
+      } else if (current.length + 1 + word.length <= width) {
+        current += ` ${word}`;
+      } else {
+        result.push(current);
+        current = word;
+      }
+    }
+
+    if (current) {
+      result.push(current);
+    }
+  }
+
+  return result;
+}
+
+class EscPosBuilder {
+  private readonly chunks: Buffer[] = [ESC_INIT];
+
+  alignLeft(): this {
+    this.chunks.push(ALIGN_LEFT);
+    return this;
+  }
+
+  alignCenter(): this {
+    this.chunks.push(ALIGN_CENTER);
+    return this;
+  }
+
+  bold(on: boolean): this {
+    this.chunks.push(on ? BOLD_ON : BOLD_OFF);
+    return this;
+  }
+
+  doubleSize(on: boolean): this {
+    this.chunks.push(on ? SIZE_DOUBLE : SIZE_NORMAL);
+    return this;
+  }
+
+  raw(buf: Buffer): this {
+    if (buf.length > 0) {
+      this.chunks.push(buf);
+    }
+    return this;
+  }
+
+  line(text = ''): this {
+    const safe = text.length > LINE_WIDTH ? wrapText(text, LINE_WIDTH).join('\n') : text;
+    this.chunks.push(Buffer.from(`${safe}\n`, 'utf8'));
+    return this;
+  }
+
+  wrappedLines(text: string, prefix = '', continuationPrefix = prefix): this {
+    const firstWidth = Math.max(1, LINE_WIDTH - prefix.length);
+    const contWidth = Math.max(1, LINE_WIDTH - continuationPrefix.length);
+    const firstPass = wrapText(text, firstWidth);
+    if (firstPass.length === 0) {
+      return this;
+    }
+    this.line(`${prefix}${firstPass[0]}`);
+    if (firstPass.length > 1) {
+      const rest = firstPass.slice(1).join(' ');
+      for (const contLine of wrapText(rest, contWidth)) {
+        this.line(`${continuationPrefix}${contLine}`);
+      }
+    }
+    return this;
+  }
+
+  centerWrapped(text: string): this {
+    this.alignCenter();
+    for (const l of wrapText(text, LINE_WIDTH)) {
+      this.line(l);
+    }
+    return this;
+  }
+
+  twoCol(left: string, right: string, continuationIndent = '   '): this {
+    const cleanLeft = left.trim();
+    const cleanRight = right.trim();
+    if (!cleanRight) {
+      return this.wrappedLines(cleanLeft);
+    }
+    if (cleanLeft.length + 1 + cleanRight.length <= LINE_WIDTH) {
+      const spaces = ' '.repeat(LINE_WIDTH - cleanLeft.length - cleanRight.length);
+      return this.line(`${cleanLeft}${spaces}${cleanRight}`);
+    }
+
+    const firstLineMax = Math.max(1, LINE_WIDTH - cleanRight.length - 1);
+    const wrapped = wrapText(cleanLeft, firstLineMax);
+    const first = wrapped[0] ?? '';
+    const padCount = Math.max(1, LINE_WIDTH - first.length - cleanRight.length);
+    this.line(`${first}${' '.repeat(padCount)}${cleanRight}`);
+
+    if (wrapped.length > 1) {
+      const remaining = wrapped.slice(1).join(' ');
+      const contWidth = Math.max(1, LINE_WIDTH - continuationIndent.length);
+      for (const cont of wrapText(remaining, contWidth)) {
+        this.line(`${continuationIndent}${cont}`);
+      }
+    }
+    return this;
+  }
+
+  divider(char = '-'): this {
+    return this.line(char.repeat(LINE_WIDTH));
+  }
+
+  cut(): this {
+    this.chunks.push(FEED_AND_CUT);
+    return this;
+  }
+
+  toBuffer(): Buffer {
+    return Buffer.concat(this.chunks);
+  }
+}
+
+function isDarkColor(r: number, g: number, b: number): boolean {
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luminance < 128;
+}
+
+/**
+ * Parses an uncompressed BMP buffer (1-bit, 8-bit, 24-bit, or 32-bit, bottom-up or top-down)
+ * and encodes it as an ESC/POS `GS v 0` monochrome raster command clamped to 576px width.
+ */
+export function encodeMonochromeBmpToEscPos(bmpBuffer: Buffer): Buffer {
+  if (bmpBuffer.length < 54 || bmpBuffer.toString('ascii', 0, 2) !== 'BM') {
+    throw new Error('INVALID_BMP_HEADER');
+  }
+
+  const pixelOffset = bmpBuffer.readUInt32LE(10);
+  const dibHeaderSize = bmpBuffer.readUInt32LE(14);
+  if (dibHeaderSize < 40 || bmpBuffer.length < 14 + dibHeaderSize) {
+    throw new Error('UNSUPPORTED_BMP_DIB_HEADER');
+  }
+
+  const width = bmpBuffer.readInt32LE(18);
+  const rawHeight = bmpBuffer.readInt32LE(22);
+  const planes = bmpBuffer.readUInt16LE(26);
+  const bpp = bmpBuffer.readUInt16LE(28);
+  const compression = bmpBuffer.readUInt32LE(30);
+
+  if (width <= 0 || rawHeight === 0 || planes !== 1) {
+    throw new Error('INVALID_BMP_DIMENSIONS');
+  }
+  if (compression !== 0) {
+    throw new Error(`UNSUPPORTED_BMP_COMPRESSION: ${compression}`);
+  }
+  if (bpp !== 1 && bpp !== 8 && bpp !== 24 && bpp !== 32) {
+    throw new Error(`UNSUPPORTED_BMP_BPP: ${bpp}`);
+  }
+
+  const height = Math.abs(rawHeight);
+  const isTopDown = rawHeight < 0;
+  const targetWidth = Math.min(width, MAX_RASTER_WIDTH_PX);
+  const rasterWidthBytes = Math.ceil(targetWidth / 8);
+  const rowStrideBytes = Math.floor((bpp * width + 31) / 32) * 4;
+
+  if (bmpBuffer.length < pixelOffset + rowStrideBytes * height) {
+    throw new Error('TRUNCATED_BMP_PIXEL_DATA');
+  }
+
+  const paletteOffset = 14 + dibHeaderSize;
+  const maxPaletteEntries =
+    bpp <= 8 ? Math.max(0, Math.floor((pixelOffset - paletteOffset) / 4)) : 0;
+
+  const isPaletteEntryDark = (index: number): boolean => {
+    if (index < maxPaletteEntries) {
+      const entryOffset = paletteOffset + index * 4;
+      const b = bmpBuffer[entryOffset];
+      const g = bmpBuffer[entryOffset + 1];
+      const r = bmpBuffer[entryOffset + 2];
+      return isDarkColor(r, g, b);
+    }
+    return index === 0;
+  };
+
+  const raster = Buffer.alloc(rasterWidthBytes * height, 0);
+
+  for (let y = 0; y < height; y++) {
+    const fileRow = isTopDown ? y : height - 1 - y;
+    const srcRowStart = pixelOffset + fileRow * rowStrideBytes;
+    const dstRowStart = y * rasterWidthBytes;
+
+    for (let x = 0; x < targetWidth; x++) {
+      let dark = false;
+      if (bpp === 1) {
+        const byteVal = bmpBuffer[srcRowStart + (x >> 3)];
+        const bitVal = (byteVal >> (7 - (x & 7))) & 1;
+        dark = isPaletteEntryDark(bitVal);
+      } else if (bpp === 8) {
+        const idx = bmpBuffer[srcRowStart + x];
+        dark = isPaletteEntryDark(idx);
+      } else {
+        const step = bpp === 32 ? 4 : 3;
+        const pxOffset = srcRowStart + x * step;
+        const b = bmpBuffer[pxOffset];
+        const g = bmpBuffer[pxOffset + 1];
+        const r = bmpBuffer[pxOffset + 2];
+        dark = isDarkColor(r, g, b);
+      }
+
+      if (dark) {
+        raster[dstRowStart + (x >> 3)] |= 0x80 >> (x & 7);
+      }
+    }
+  }
+
+  const header = Buffer.from([
+    0x1d,
+    0x76,
+    0x30,
+    0x00,
+    rasterWidthBytes & 0xff,
+    (rasterWidthBytes >> 8) & 0xff,
+    height & 0xff,
+    (height >> 8) & 0xff,
+  ]);
+
+  return Buffer.concat([header, raster]);
+}
+
+/**
+ * In-memory cache of ESC/POS-encoded monochrome logo rasters keyed by resolved path and file mtime.
+ */
+export class LogoRasterCache {
+  private readonly cache = new Map<string, { mtimeMs: number; raster: Buffer }>();
+
+  getLogoRaster(logoPath: string): Buffer | undefined {
+    const trimmed = logoPath.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+
+    const resolved = path.resolve(trimmed);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolved);
+    } catch {
+      this.cache.delete(resolved);
+      return undefined;
+    }
+
+    if (!stat.isFile()) {
+      this.cache.delete(resolved);
+      return undefined;
+    }
+
+    const existing = this.cache.get(resolved);
+    if (existing && existing.mtimeMs === stat.mtimeMs) {
+      return existing.raster;
+    }
+
+    try {
+      const bmpBuf = fs.readFileSync(resolved);
+      const raster = encodeMonochromeBmpToEscPos(bmpBuf);
+      this.cache.set(resolved, { mtimeMs: stat.mtimeMs, raster });
+      return raster;
+    } catch {
+      this.cache.delete(resolved);
+      return undefined;
+    }
+  }
+
+  clear(): void {
+    this.cache.clear();
+  }
+}
+
+function formatChannelLabel(channel: Channel, tableNumber: string | null): string {
+  if (channel === 'DINE_IN') {
+    if (tableNumber && tableNumber.trim()) {
+      const trimmed = tableNumber.trim();
+      const tableDisplay = /^t/i.test(trimmed) ? trimmed.toUpperCase() : `T${trimmed}`;
+      return `DINE-IN ${tableDisplay}`;
+    }
+    return 'DINE-IN';
+  }
+  return channel;
+}
+
+function appendRestaurantHeader(b: EscPosBuilder, settings: RestaurantSettings): void {
+  b.alignCenter().bold(true);
+  b.centerWrapped(settings.restaurant_name);
+  b.bold(false);
+
+  if (settings.address.trim()) {
+    b.centerWrapped(settings.address);
+  }
+  if (settings.phone.trim()) {
+    b.centerWrapped(`Ph: ${settings.phone.trim()}`);
+  }
+  if (settings.gstin.trim()) {
+    b.centerWrapped(`GSTIN: ${settings.gstin.trim()}`);
+  }
+  if (settings.fssai_license.trim()) {
+    b.centerWrapped(`FSSAI: ${settings.fssai_license.trim()}`);
+  }
+  const sac = settings.sac_code.trim() || '996331';
+  b.centerWrapped(`SAC: ${sac}`);
+  if (settings.place_of_supply.trim()) {
+    b.centerWrapped(`Place of Supply: ${settings.place_of_supply.trim()}`);
+  }
+  b.alignLeft();
+}
+
+function appendOrderItemsSection(
+  b: EscPosBuilder,
+  order: OrderWithItems,
+  currencySymbol: string,
+): void {
+  b.divider('-');
+  b.twoCol('Item', 'Amount');
+  b.divider('-');
+
+  for (const item of order.items) {
+    const itemLabel = `${item.qty}x ${item.item_name_snapshot}`;
+    b.twoCol(itemLabel, formatCurrency(item.line_total_paise, currencySymbol));
+
+    for (const addon of item.addons ?? []) {
+      const addonQtyPrefix = addon.qty_per_item > 1 ? `${addon.qty_per_item}x ` : '';
+      const addonUnitPrice = formatCurrency(addon.price_paise * addon.qty_per_item, currencySymbol);
+      b.wrappedLines(
+        `+ ${addonQtyPrefix}${addon.addon_name_snapshot} (${addonUnitPrice})`,
+        '  ',
+        '    ',
+      );
+    }
+  }
+  b.divider('-');
+}
+
+/**
+ * Formats an 80mm (48-char Font A) ESC/POS customer bill covering Proforma,
+ * Aggregator Sec 9(5) Slip, and Restaurant 5% GST Tax Invoice variants.
+ */
+export function formatCustomerBillEscPos(
+  order: OrderWithItems,
+  settings: RestaurantSettings,
+  options: FormatBillOptions = {},
+): Buffer {
+  const sym = settings.currency_symbol || 'Rs.';
+  const b = new EscPosBuilder();
+
+  if (options.logoRaster && options.logoRaster.length > 0) {
+    b.alignCenter().raw(options.logoRaster).line();
+  }
+
+  appendRestaurantHeader(b, settings);
+
+  if (options.isDuplicate) {
+    b.bold(true).centerWrapped('*** DUPLICATE ***').bold(false);
+  }
+
+  b.divider('=');
+
+  const isProforma = Boolean(options.isProforma);
+  const isAggregator = !isProforma && order.gst_liability === 'AGGREGATOR_SEC_9_5';
+
+  if (isProforma) {
+    b.bold(true).centerWrapped('*** PROFORMA / ESTIMATE ***').bold(false);
+    b.centerWrapped('NOT A TAX INVOICE');
+  } else if (isAggregator) {
+    b.bold(true).centerWrapped('AGGREGATOR ORDER SLIP').bold(false);
+    if (order.external_aggregator_id) {
+      b.bold(true)
+        .doubleSize(true)
+        .centerWrapped(`RIDER CODE: ${order.external_aggregator_id}`)
+        .doubleSize(false)
+        .bold(false);
+    }
+  } else {
+    b.bold(true).centerWrapped('TAX INVOICE').bold(false);
+  }
+
+  b.alignLeft().divider('-');
+
+  if (!isProforma) {
+    const docLabel = isAggregator ? 'Ref' : 'Invoice';
+    b.wrappedLines(`${docLabel}: ${order.invoice_number ?? 'PENDING'}`);
+  }
+  if (order.daily_token !== null) {
+    b.wrappedLines(`Token: #${order.daily_token}`);
+  }
+  b.wrappedLines(`Mode: ${formatChannelLabel(order.channel, order.table_number)}`);
+  b.wrappedLines(`Date: ${order.settled_at ?? order.created_at}`);
+  if (order.customer?.name) {
+    b.wrappedLines(`Customer: ${order.customer.name}`);
+  }
+
+  appendOrderItemsSection(b, order, sym);
+
+  b.twoCol('Subtotal', formatCurrency(order.subtotal_paise, sym));
+  if (order.packaging_paise > 0) {
+    b.twoCol('Packaging', formatCurrency(order.packaging_paise, sym));
+  }
+  if (order.discount_paise > 0) {
+    b.twoCol('Discount', `-${formatCurrency(order.discount_paise, sym)}`);
+  }
+
+  if (!isAggregator) {
+    b.twoCol('Taxable Value', formatCurrency(order.taxable_paise, sym));
+    b.twoCol('CGST 2.5%', formatCurrency(order.cgst_paise, sym));
+    b.twoCol('SGST 2.5%', formatCurrency(order.sgst_paise, sym));
+  }
+
+  b.twoCol('Round-off', formatCurrency(order.round_off_paise, sym));
+  b.divider('-');
+  b.bold(true)
+    .twoCol(isAggregator ? 'Total' : 'Grand Total', formatCurrency(order.total_paise, sym))
+    .bold(false);
+
+  if (!isProforma && !isAggregator && (order.payments?.length ?? 0) > 0) {
+    b.divider('-');
+    for (const payment of order.payments ?? []) {
+      b.twoCol(`Paid (${payment.method})`, formatCurrency(payment.amount_paise, sym));
+    }
+  }
+
+  b.divider('=');
+
+  if (isAggregator) {
+    b.centerWrapped('Settled via Platform Payout');
+    b.centerWrapped('(GST u/s 9(5) by Platform)');
+  } else {
+    b.centerWrapped('Thank you! Visit again.');
+  }
+
+  return b.alignLeft().cut().toBuffer();
+}
+
+function parseKotItems(itemsJson: string): KotItemPayload[] {
+  try {
+    const parsed = JSON.parse(itemsJson);
+    return Array.isArray(parsed) ? (parsed as KotItemPayload[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Formats an 80mm (48-char Font A) ESC/POS Kitchen Order Ticket (ORDER or CANCEL KOT).
+ */
+export function formatKotEscPos(
+  kot: Kot,
+  order: Pick<
+    OrderWithItems,
+    'channel' | 'order_mode' | 'table_number' | 'daily_token' | 'external_aggregator_id'
+  >,
+  _settings: RestaurantSettings,
+  options: FormatKotOptions = {},
+): Buffer {
+  const b = new EscPosBuilder();
+
+  if (options.isDuplicate) {
+    b.bold(true).centerWrapped('*** DUPLICATE ***').bold(false);
+  }
+
+  b.bold(true);
+  if (kot.kot_type === 'CANCEL') {
+    b.centerWrapped(`*** CANCEL KOT #${kot.kot_number_daily} ***`);
+  } else {
+    b.centerWrapped(`KOT #${kot.kot_number_daily}`);
+  }
+  b.bold(false).alignLeft().divider('=');
+
+  b.bold(true).wrappedLines(`Channel: ${formatChannelLabel(order.channel, order.table_number)}`).bold(false);
+  if (order.daily_token !== null) {
+    b.bold(true).wrappedLines(`Token: #${order.daily_token}`).bold(false);
+  }
+  if (
+    (order.channel === 'SWIGGY' || order.channel === 'ZOMATO') &&
+    order.external_aggregator_id
+  ) {
+    b.bold(true)
+      .doubleSize(true)
+      .wrappedLines(`RIDER CODE: ${order.external_aggregator_id}`)
+      .doubleSize(false)
+      .bold(false);
+  }
+  b.wrappedLines(`Time: ${kot.printed_at}`);
+
+  if (kot.kot_type === 'CANCEL' && kot.cancel_reason) {
+    b.divider('-');
+    b.bold(true).wrappedLines(`Reason: ${kot.cancel_reason}`).bold(false);
+  }
+
+  b.divider('-');
+  const items = parseKotItems(kot.items_json);
+  for (const item of items) {
+    const qtyLabel =
+      kot.kot_type === 'CANCEL'
+        ? `CANCEL ${item.cancelledQty ?? item.qty ?? 1}x`
+        : `${item.qty ?? 1}x`;
+    b.bold(true).wrappedLines(`${qtyLabel} ${item.itemNameSnapshot}`, '', '   ').bold(false);
+
+    for (const addon of item.addons ?? []) {
+      const addonQtyPrefix = addon.qtyPerItem > 1 ? `${addon.qtyPerItem}x ` : '';
+      b.wrappedLines(`+ ${addonQtyPrefix}${addon.name}`, '  ', '    ');
+    }
+
+    if (item.notes) {
+      b.wrappedLines(`Note: ${item.notes}`, '  ', '    ');
+    }
+  }
+
+  b.divider('=');
+  return b.cut().toBuffer();
+}
+
+/**
+ * Formats an 80mm (48-char Font A) ESC/POS GST Credit Note slip for voided invoices.
+ */
+export function formatCreditNoteEscPos(
+  creditNote: CreditNote,
+  order: OrderWithItems,
+  settings: RestaurantSettings,
+): Buffer {
+  const sym = settings.currency_symbol || 'Rs.';
+  const b = new EscPosBuilder();
+
+  appendRestaurantHeader(b, settings);
+  b.divider('=');
+  b.bold(true).centerWrapped('*** CREDIT NOTE ***').bold(false);
+  b.alignLeft().divider('-');
+
+  b.wrappedLines(`Credit Note: ${creditNote.credit_note_number}`);
+  b.wrappedLines(`Original Invoice: ${creditNote.original_invoice_number}`);
+  b.wrappedLines(`Date: ${creditNote.created_at}`);
+  b.wrappedLines(`Channel: ${formatChannelLabel(order.channel, order.table_number)}`);
+  b.wrappedLines(`Reason: ${creditNote.reason}`);
+  b.wrappedLines(`Stock Restored: ${creditNote.restore_stock ? 'YES' : 'NO'}`);
+
+  b.divider('-');
+  b.twoCol('Taxable Value', formatCurrency(creditNote.taxable_paise, sym));
+  b.twoCol('CGST 2.5%', formatCurrency(creditNote.cgst_paise, sym));
+  b.twoCol('SGST 2.5%', formatCurrency(creditNote.sgst_paise, sym));
+  b.divider('-');
+  b.bold(true).twoCol('Credit Total', formatCurrency(creditNote.amount_paise, sym)).bold(false);
+  b.divider('=');
+
+  return b.cut().toBuffer();
+}
