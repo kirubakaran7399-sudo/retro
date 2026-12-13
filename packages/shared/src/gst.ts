@@ -18,7 +18,7 @@ export function calculateOrderTotals(input: TaxInput): TaxBreakdown {
   if (input.gstLiability === 'AGGREGATOR_SEC_9_5') {
     return {
       grossPaise,
-      taxablePaise: totalPaise,
+      taxablePaise: grossPaise,
       cgstPaise: 0,
       sgstPaise: 0,
       roundOffPaise,

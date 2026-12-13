@@ -53,18 +53,38 @@ describe('calculateOrderTotals', () => {
     expect(res.totalPaise).toBe(0);
   });
 
-  it('sets zero restaurant GST for SWIGGY/ZOMATO AGGREGATOR_SEC_9_5', () => {
+  it('sets zero restaurant GST for SWIGGY/ZOMATO AGGREGATOR_SEC_9_5 and preserves accounting invariant', () => {
     const res = calculateOrderTotals({
       subtotalPaise: 24950,
       packagingPaise: 1000,
       discountPaise: 0,
       gstLiability: 'AGGREGATOR_SEC_9_5',
     });
+    expect(res.grossPaise).toBe(25950);
     expect(res.cgstPaise).toBe(0);
     expect(res.sgstPaise).toBe(0);
     expect(res.totalPaise).toBe(26000);
-    expect(res.taxablePaise).toBe(26000);
+    expect(res.taxablePaise).toBe(25950);
     expect(res.roundOffPaise).toBe(50);
+    expect(
+      res.taxablePaise + res.cgstPaise + res.sgstPaise + res.roundOffPaise
+    ).toBe(res.totalPaise);
+
+    for (let gross = 100; gross <= 5000; gross += 13) {
+      const iterRes = calculateOrderTotals({
+        subtotalPaise: gross,
+        packagingPaise: 0,
+        discountPaise: 0,
+        gstLiability: 'AGGREGATOR_SEC_9_5',
+      });
+      expect(
+        iterRes.taxablePaise +
+          iterRes.cgstPaise +
+          iterRes.sgstPaise +
+          iterRes.roundOffPaise
+      ).toBe(iterRes.totalPaise);
+      expect(iterRes.totalPaise % 100).toBe(0);
+    }
   });
 });
 
