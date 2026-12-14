@@ -468,9 +468,16 @@ export function OrdersHistory({
       {error && (
         <div
           role="alert"
-          className="rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs font-medium text-[#C62828]"
+          className="rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs font-medium text-[#C62828] flex items-center justify-between gap-2"
         >
-          {error}
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadOrders(queryRef.current)}
+            className="px-2.5 py-1 rounded border border-[#C62828]/35 bg-[#FFFFFF] hover:bg-[#F3EADA] text-[11px] font-semibold text-[#C62828] shrink-0"
+          >
+            Retry
+          </button>
         </div>
       )}
 

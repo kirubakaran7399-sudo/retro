@@ -534,7 +534,7 @@ export function SettingsAndMenuView({
     setMenuItemSwiggyRs(String(item.swiggy_price_paise / 100));
     setMenuItemZomatoRs(String(item.zomato_price_paise / 100));
     setMenuItemStockItemId(item.stock_item_id ? String(item.stock_item_id) : '');
-    setMenuItemAddonIds(item.addonIds);
+    setMenuItemAddonIds(item.addonIds ?? []);
   }
 
   function toggleMenuItemAddon(addonId: number) {
@@ -1653,7 +1653,7 @@ export function SettingsAndMenuView({
                     <div className="text-[11px] font-medium text-[#6E5A4B] mb-1.5">Allowed Add-ons</div>
                     <div className="flex flex-wrap gap-2">
                       {catalog.addons.map((addon) => {
-                        const checked = menuItemAddonIds.includes(addon.id);
+                        const checked = (menuItemAddonIds ?? []).includes(addon.id);
                         return (
                           <label
                             key={addon.id}

@@ -1044,6 +1044,7 @@ export function PosBilling({
                 <button
                   key={pill.channel}
                   type="button"
+                  aria-pressed={active}
                   disabled={holdingOrder}
                   onClick={() => {
                     if (isDineIn) {

@@ -165,6 +165,23 @@ const WINDOWS_PRINTER_STATUS_ENCODED_CMD = encodePowerShellCommand(WINDOWS_PRINT
 /**
  * Queries the Windows Print Spooler for `printerName` readiness (or returns VIRTUAL_PREVIEW off-Windows).
  */
+function cleanPowerShellStderr(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!trimmed.startsWith('#< CLIXML')) return trimmed;
+  const errorLines = Array.from(trimmed.matchAll(/<S S="Error">([\s\S]*?)<\/S>/g))
+    .map((m) =>
+      m[1]
+        .replace(/_x000D__x000A_|_x000A_|_x000D_/g, ' ')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .trim(),
+    )
+    .filter(Boolean);
+  return errorLines.join(' ').trim() || 'Windows printer spooler error.';
+}
+
 export async function getWindowsPrinterStatus(
   printerName: string,
   options?: { virtualPreview?: boolean; timeoutMs?: number },
@@ -231,7 +248,7 @@ export async function getWindowsPrinterStatus(
         finish({
           printerName: trimmed,
           status: 'OFFLINE',
-          detail: stderr.trim() || `Printer status check exited with code ${code}`,
+          detail: cleanPowerShellStderr(stderr) || `Printer status check exited with code ${code}`,
         });
         return;
       }
@@ -357,7 +374,8 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
         if (code === 0) {
           resolve();
         } else {
-          const message = stderr.trim() || `PowerShell spooler exited with code ${code}`;
+          const message =
+            cleanPowerShellStderr(stderr) || `PowerShell spooler exited with code ${code}`;
           reject(new Error(message));
         }
       });

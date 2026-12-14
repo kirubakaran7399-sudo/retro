@@ -491,7 +491,7 @@ export default function App() {
       </main>
 
       {/* Status & Non-blocking Print Failure Toasts */}
-      <div className="fixed top-14 right-4 z-40 flex flex-col gap-2 max-w-sm pointer-events-none">
+      <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none">
         {statusMessage && (
           <div
             role="status"

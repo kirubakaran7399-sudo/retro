@@ -701,7 +701,7 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     let dialog = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
     expect(within(dialog).getByRole('button', { name: /Large/i })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: /Add Ice Cream Scoop/i })).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: '-' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Decrease quantity/i })).toBeDisabled();
     expect(within(dialog).getByText(/Cancel KOT Owner-PIN/i)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /^Cancel$/i }));
 

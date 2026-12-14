@@ -536,6 +536,7 @@ export function VariantAddonModal({
             <span className="text-xs font-semibold text-[#6E5A4B]">Qty</span>
             <button
               type="button"
+              aria-label="Decrease quantity"
               disabled={qty <= minQty || verifyingPin}
               onClick={() => setQty((q) => Math.max(minQty, q - 1))}
               className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 disabled:opacity-40 disabled:cursor-not-allowed text-[#2B1E16] font-bold"
@@ -547,6 +548,7 @@ export function VariantAddonModal({
             </span>
             <button
               type="button"
+              aria-label="Increase quantity"
               disabled={verifyingPin}
               onClick={() => setQty((q) => q + 1)}
               className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 disabled:opacity-40 text-[#2B1E16] font-bold"
