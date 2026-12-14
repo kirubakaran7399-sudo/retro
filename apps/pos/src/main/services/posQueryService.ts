@@ -165,11 +165,13 @@ export function getCatalog(db: Database.Database): CatalogData {
 
   const itemRows = db
     .prepare(
-      `SELECT id, category_id, name, short_code, has_variants,
-              dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
-              stock_item_id, is_available, sort_order, created_at
-       FROM menu_items
-       ORDER BY sort_order ASC, id ASC`,
+      `SELECT m.id, m.category_id, m.name, m.short_code, m.has_variants,
+              m.dine_in_price_paise, m.takeaway_price_paise, m.swiggy_price_paise, m.zomato_price_paise,
+              m.stock_item_id, m.is_available, m.sort_order, m.created_at
+       FROM menu_items m
+       JOIN categories c ON c.id = m.category_id
+       WHERE c.is_active = 1
+       ORDER BY m.sort_order ASC, m.id ASC`,
     )
     .all() as MenuItemRow[];
 

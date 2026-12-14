@@ -160,7 +160,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       if (!owner) {
         throw new Error('INVALID_OWNER_PIN');
       }
-      return importMenuFromJson(db, input.payload);
+      return importMenuFromJson(db, input.payload, { replaceExisting: true });
     },
   );
   ipcMain.handle(

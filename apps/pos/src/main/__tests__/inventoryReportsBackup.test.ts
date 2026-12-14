@@ -208,60 +208,60 @@ describe('reportService', () => {
     const { db } = setupDb();
     try {
       const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
-      const chai = db
-        .prepare(`SELECT id, dine_in_price_paise, takeaway_price_paise FROM menu_items WHERE name = 'Masala Chai'`)
+      const tea = db
+        .prepare(`SELECT id, dine_in_price_paise, takeaway_price_paise FROM menu_items WHERE name = 'Tea'`)
         .get() as {
         id: number;
         dine_in_price_paise: number;
         takeaway_price_paise: number;
       };
-      const coldCoffee = db.prepare(`SELECT id FROM menu_items WHERE name = 'Classic Cold Coffee'`).get() as {
+      const clubSandwich = db.prepare(`SELECT id FROM menu_items WHERE name = 'Club Sandwich'`).get() as {
         id: number;
       };
-      const largeVariant = db
-        .prepare(`SELECT id, takeaway_price_paise FROM menu_item_variants WHERE menu_item_id = ? AND name = 'Large'`)
-        .get(coldCoffee.id) as { id: number; takeaway_price_paise: number };
+      const nonVegVariant = db
+        .prepare(`SELECT id, takeaway_price_paise FROM menu_item_variants WHERE menu_item_id = ? AND name = 'Non-Veg'`)
+        .get(clubSandwich.id) as { id: number; takeaway_price_paise: number };
 
       const day1 = new Date(2026, 5, 15, 13, 0, 0); // 2026-06-15
       const day2 = new Date(2026, 5, 16, 15, 0, 0); // 2026-06-16 (same month)
       const nextMonth = new Date(2026, 6, 2, 12, 0, 0); // 2026-07-02 (different month)
 
-      // 1. Direct DINE_IN settled with split CASH + UPI
+      // 1. Direct DINE_IN settled with split CASH + UPI (2 * 1500 = 3000)
       const d1 = settleOrder(db, {
         channel: 'DINE_IN',
         orderMode: 'COUNTER_PAY',
         staffId: cashier.id,
         now: day1,
-        items: [{ menuItemId: chai.id, qty: 2 }],
+        items: [{ menuItemId: tea.id, qty: 2 }],
         payments: [
-          { method: 'CASH', amountPaise: chai.dine_in_price_paise },
-          { method: 'UPI', amountPaise: chai.dine_in_price_paise },
+          { method: 'CASH', amountPaise: tea.dine_in_price_paise },
+          { method: 'UPI', amountPaise: tea.dine_in_price_paise },
         ],
       });
 
-      // 2. Direct TAKEAWAY settled with UPI + discount (to be voided later)
+      // 2. Direct TAKEAWAY settled with UPI + discount (13900 + 1000 - 500 = 14400, to be voided)
       const d2 = settleOrder(db, {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashier.id,
         now: day1,
-        items: [{ menuItemId: coldCoffee.id, variantId: largeVariant.id, qty: 1 }],
+        items: [{ menuItemId: clubSandwich.id, variantId: nonVegVariant.id, qty: 1 }],
         packagingPaise: 1000,
         discountPaise: 500,
         ownerPin: '1234',
-        payments: [{ method: 'UPI', amountPaise: largeVariant.takeaway_price_paise + 1000 - 500 }],
+        payments: [{ method: 'UPI', amountPaise: nonVegVariant.takeaway_price_paise + 1000 - 500 }],
       });
 
-      // 3. Another direct TAKEAWAY settled with CASH + discount on day1 (remains settled)
+      // 3. Another direct TAKEAWAY settled with CASH + discount on day1 (1500 - 500 = 1000)
       const d3 = settleOrder(db, {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashier.id,
         now: day1,
-        items: [{ menuItemId: chai.id, qty: 1 }],
+        items: [{ menuItemId: tea.id, qty: 1 }],
         discountPaise: 500,
         ownerPin: '1234',
-        payments: [{ method: 'CASH', amountPaise: chai.takeaway_price_paise - 500 }],
+        payments: [{ method: 'CASH', amountPaise: tea.takeaway_price_paise - 500 }],
       });
 
       // 4. Open table tab on day1 (must NOT be included in settled report)
@@ -271,7 +271,7 @@ describe('reportService', () => {
         tableNumber: 'T4',
         staffId: cashier.id,
         now: day1,
-        items: [{ menuItemId: chai.id, qty: 5 }],
+        items: [{ menuItemId: tea.id, qty: 5 }],
       });
 
       // 5. Swiggy order on day1
@@ -281,7 +281,7 @@ describe('reportService', () => {
         externalAggregatorId: '4101',
         staffId: cashier.id,
         now: day1,
-        items: [{ menuItemId: chai.id, qty: 3 }],
+        items: [{ menuItemId: tea.id, qty: 3 }],
       });
 
       // 6. Zomato order on day1
@@ -291,7 +291,7 @@ describe('reportService', () => {
         externalAggregatorId: '5202',
         staffId: cashier.id,
         now: day1,
-        items: [{ menuItemId: coldCoffee.id, variantId: largeVariant.id, qty: 1 }],
+        items: [{ menuItemId: clubSandwich.id, variantId: nonVegVariant.id, qty: 1 }],
       });
 
       // Void d2 on day1 -> creates Credit Note and sets d2 status to VOIDED
@@ -303,8 +303,8 @@ describe('reportService', () => {
         orderMode: 'COUNTER_PAY',
         staffId: cashier.id,
         now: day2,
-        items: [{ menuItemId: chai.id, qty: 2 }],
-        payments: [{ method: 'UPI', amountPaise: chai.dine_in_price_paise * 2 }],
+        items: [{ menuItemId: tea.id, qty: 2 }],
+        payments: [{ method: 'UPI', amountPaise: tea.dine_in_price_paise * 2 }],
       });
 
       // 8. Next month order (2026-07-02) - excluded from June daily & monthly
@@ -313,8 +313,8 @@ describe('reportService', () => {
         orderMode: 'COUNTER_PAY',
         staffId: cashier.id,
         now: nextMonth,
-        items: [{ menuItemId: chai.id, qty: 4 }],
-        payments: [{ method: 'CASH', amountPaise: chai.dine_in_price_paise * 4 }],
+        items: [{ menuItemId: tea.id, qty: 4 }],
+        payments: [{ method: 'CASH', amountPaise: tea.dine_in_price_paise * 4 }],
       });
 
       const daily = getDailyReport(db, '2026-06-15');
@@ -322,21 +322,19 @@ describe('reportService', () => {
       expect(daily.periodValue).toBe('2026-06-15');
 
       // Gross-Invoiced-minus-Credit-Notes model:
-      // Direct invoiced orders on day1 = d1 (10000) + d2 (19000 + 1000 pkg - 500 disc = 19500, voided same day) + d3 (6000 - 500 disc = 5500)
-      // Open table tab (T4) has no invoice and is excluded.
-      // d1: taxable 9524, cgst 238, sgst 238, total 10000
-      // d2: taxable 18571, cgst 464, sgst 465, total 19500 (voided via CN)
-      // d3: taxable 5238, cgst 131, sgst 131, total 5500
+      // d1: taxable 2857, cgst 71, sgst 72, total 3000
+      // d2: taxable 13714, cgst 343, sgst 343, total 14400 (voided via CN)
+      // d3: taxable 952, cgst 24, sgst 24, total 1000
       expect(daily.directOrderCount).toBe(3);
-      expect(daily.directGrossPaise).toBe(36000);
+      expect(daily.directGrossPaise).toBe(19400);
       expect(daily.directDiscountPaise).toBe(1000);
-      expect(daily.directTaxablePaise).toBe(33333);
-      expect(daily.directCgstPaise).toBe(833);
-      expect(daily.directSgstPaise).toBe(834);
+      expect(daily.directTaxablePaise).toBe(17523);
+      expect(daily.directCgstPaise).toBe(438);
+      expect(daily.directSgstPaise).toBe(439);
       expect(daily.directRoundOffPaise).toBe(0);
-      expect(daily.directTotalPaise).toBe(35000);
-      expect(daily.cashTotalPaise).toBe(10500);
-      expect(daily.upiTotalPaise).toBe(24500);
+      expect(daily.directTotalPaise).toBe(18400);
+      expect(daily.cashTotalPaise).toBe(2500);
+      expect(daily.upiTotalPaise).toBe(15900);
 
       // Aggregator orders on day1
       expect(daily.swiggyOrderCount).toBe(1);
@@ -345,19 +343,19 @@ describe('reportService', () => {
       expect(daily.zomatoTotalPaise).toBe(zomato.order.total_paise);
       expect(daily.aggregatorPayoutTotalPaise).toBe(swiggy.order.total_paise + zomato.order.total_paise);
 
-      // Credit notes on day1 (d2 voided same day -> deducts d2's GST once, leaving exact d1 + d3 GST = 738 paise)
+      // Credit notes on day1 (d2 voided same day -> deducts d2's GST once, leaving exact d1 + d3 GST = 191 paise)
       expect(daily.voidedCount).toBe(1);
-      expect(daily.creditNoteTotalPaise).toBe(19500);
-      expect(daily.creditNoteTaxablePaise).toBe(18571);
-      expect(daily.creditNoteCgstPaise).toBe(464);
-      expect(daily.creditNoteSgstPaise).toBe(465);
+      expect(daily.creditNoteTotalPaise).toBe(14400);
+      expect(daily.creditNoteTaxablePaise).toBe(13714);
+      expect(daily.creditNoteCgstPaise).toBe(343);
+      expect(daily.creditNoteSgstPaise).toBe(343);
       expect(daily.creditNotes).toHaveLength(1);
       expect(daily.creditNotes[0].credit_note_number).toBe(voidRes.creditNote.credit_note_number);
-      expect(daily.netPayableGstPaise).toBe(738);
+      expect(daily.netPayableGstPaise).toBe(191);
 
-      // Top items on day1 reflect net SETTLED items only (voided d2 Large Cold Coffee excluded; Masala Chai: 2 + 1 + 3 = 6 qty; Zomato Large Cold Coffee: 1 qty)
+      // Top items on day1 reflect net SETTLED items only (voided d2 Club Sandwich excluded; Tea: 2 + 1 + 3 = 6 qty; Zomato Club Sandwich: 1 qty)
       expect(daily.topItems.length).toBe(2);
-      expect(daily.topItems[0].itemName).toBe('Masala Chai');
+      expect(daily.topItems[0].itemName).toBe('Tea');
       expect(daily.topItems[0].qty).toBe(6);
 
       // Monthly report includes day1 + day2, excludes July
@@ -365,12 +363,12 @@ describe('reportService', () => {
       expect(monthly.periodType).toBe('MONTHLY');
       expect(monthly.periodValue).toBe('2026-06');
       expect(monthly.directOrderCount).toBe(4);
-      expect(monthly.directTotalPaise).toBe(35000 + dDay2.order.total_paise);
-      expect(monthly.upiTotalPaise).toBe(24500 + dDay2.order.total_paise);
+      expect(monthly.directTotalPaise).toBe(18400 + dDay2.order.total_paise);
+      expect(monthly.upiTotalPaise).toBe(15900 + dDay2.order.total_paise);
       expect(monthly.swiggyOrderCount).toBe(1);
       expect(monthly.zomatoOrderCount).toBe(1);
       expect(monthly.voidedCount).toBe(1);
-      expect(monthly.netPayableGstPaise).toBe(738 + dDay2.order.cgst_paise + dDay2.order.sgst_paise);
+      expect(monthly.netPayableGstPaise).toBe(191 + dDay2.order.cgst_paise + dDay2.order.sgst_paise);
 
       // CSV export
       const csv = exportReportCsv(daily);
@@ -378,7 +376,7 @@ describe('reportService', () => {
       expect(csv).toContain('Channels & Tenders');
       expect(csv).toContain('Credit Notes');
       expect(csv).toContain('Top Items');
-      expect(csv).toContain('Masala Chai');
+      expect(csv).toContain('Tea');
       expect(csv).toContain(voidRes.creditNote.credit_note_number);
     } finally {
       db.close();
@@ -457,8 +455,8 @@ describe('backupService', () => {
 
       // Seed a recognizable order so we can verify snapshot fidelity
       const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
-      const chai = db
-        .prepare(`SELECT id, dine_in_price_paise, takeaway_price_paise FROM menu_items WHERE name = 'Masala Chai'`)
+      const tea = db
+        .prepare(`SELECT id, dine_in_price_paise, takeaway_price_paise FROM menu_items WHERE name = 'Tea'`)
         .get() as {
         id: number;
         dine_in_price_paise: number;
@@ -469,8 +467,8 @@ describe('backupService', () => {
         orderMode: 'COUNTER_PAY',
         staffId: cashier.id,
         now: new Date(2026, 5, 15, 12, 0, 0),
-        items: [{ menuItemId: chai.id, qty: 1 }],
-        payments: [{ method: 'CASH', amountPaise: chai.dine_in_price_paise }],
+        items: [{ menuItemId: tea.id, qty: 1 }],
+        payments: [{ method: 'CASH', amountPaise: tea.dine_in_price_paise }],
       });
 
       // Unrelated file in backupDir must never be deleted by pruning

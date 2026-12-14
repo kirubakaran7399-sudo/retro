@@ -9,6 +9,7 @@ import type {
   TrackingMode,
 } from '@retro/shared';
 import { hashPin } from './pinCrypto';
+import officialMenuJson from './retro_cafeteria_menu_seed.json';
 
 type StringifiedSettings = { [K in keyof RestaurantSettings]: string };
 
@@ -46,42 +47,6 @@ interface SeedInventoryRow {
 
 const DEFAULT_INVENTORY_ITEMS: SeedInventoryRow[] = [
   {
-    name: 'Mineral Water 1L Bottle',
-    unit: 'pcs',
-    currentQty: 48,
-    unitCostPaise: 1200,
-    lowStockThreshold: 12,
-    trackingMode: 'AUTO_SALE',
-    linkedMenuItemNames: ['Mineral Water 1L'],
-  },
-  {
-    name: 'Coca-Cola 250ml Bottle',
-    unit: 'pcs',
-    currentQty: 36,
-    unitCostPaise: 2200,
-    lowStockThreshold: 10,
-    trackingMode: 'AUTO_SALE',
-    linkedMenuItemNames: ['Coca-Cola 250ml'],
-  },
-  {
-    name: 'Sprite 250ml Bottle',
-    unit: 'pcs',
-    currentQty: 36,
-    unitCostPaise: 2200,
-    lowStockThreshold: 10,
-    trackingMode: 'AUTO_SALE',
-    linkedMenuItemNames: ['Sprite 250ml'],
-  },
-  {
-    name: 'Diet Coke 300ml Can',
-    unit: 'pcs',
-    currentQty: 24,
-    unitCostPaise: 2800,
-    lowStockThreshold: 6,
-    trackingMode: 'AUTO_SALE',
-    linkedMenuItemNames: ['Diet Coke Can'],
-  },
-  {
     name: 'Full Cream Milk',
     unit: 'L',
     currentQty: 20,
@@ -106,240 +71,50 @@ const DEFAULT_INVENTORY_ITEMS: SeedInventoryRow[] = [
     trackingMode: 'MANUAL',
   },
   {
-    name: 'Arabica Roasted Coffee Beans',
+    name: 'Coffee Powder',
     unit: 'kg',
     currentQty: 4,
     unitCostPaise: 110000,
     lowStockThreshold: 1,
     trackingMode: 'MANUAL',
   },
+  {
+    name: 'Burger Buns',
+    unit: 'pcs',
+    currentQty: 60,
+    unitCostPaise: 1200,
+    lowStockThreshold: 15,
+    trackingMode: 'MANUAL',
+  },
+  {
+    name: 'Waffle Batter Mix',
+    unit: 'kg',
+    currentQty: 8,
+    unitCostPaise: 24000,
+    lowStockThreshold: 2,
+    trackingMode: 'MANUAL',
+  },
+  {
+    name: 'Chocolate Sauce',
+    unit: 'L',
+    currentQty: 6,
+    unitCostPaise: 32000,
+    lowStockThreshold: 1.5,
+    trackingMode: 'MANUAL',
+  },
+  {
+    name: 'Cooking Oil',
+    unit: 'L',
+    currentQty: 15,
+    unitCostPaise: 15500,
+    lowStockThreshold: 4,
+    trackingMode: 'MANUAL',
+  },
 ];
 
-function item(
-  category: string,
-  name: string,
-  shortCode: string,
-  dineInRs: number,
-  options?: {
-    variants?: Array<{ name: string; dineInRs: number }>;
-    addonNames?: string[];
-  },
-): MenuImportItemPayload {
-  const dineInPricePaise = Math.round(dineInRs * 100);
-  const takeawayPricePaise = dineInPricePaise + 1000;
-  const swiggyPricePaise = Math.round(dineInPricePaise * 1.2);
-  const zomatoPricePaise = swiggyPricePaise;
-
-  const variants: MenuImportVariantPayload[] | undefined = options?.variants?.map((v, idx) => {
-    const vDine = Math.round(v.dineInRs * 100);
-    const vTakeaway = vDine + 1000;
-    const vAgg = Math.round(vDine * 1.2);
-    return {
-      name: v.name,
-      dineInPricePaise: vDine,
-      takeawayPricePaise: vTakeaway,
-      swiggyPricePaise: vAgg,
-      zomatoPricePaise: vAgg,
-      sortOrder: idx + 1,
-    };
-  });
-
-  return {
-    category,
-    name,
-    shortCode,
-    dineInPricePaise,
-    takeawayPricePaise,
-    swiggyPricePaise,
-    zomatoPricePaise,
-    variants,
-    addonNames: options?.addonNames,
-  };
-}
-
-export const DEFAULT_RETRO_MENU: MenuImportPayload = {
-  categories: [
-    { name: 'Hot Coffee', sortOrder: 1 },
-    { name: 'Cold Coffee & Frappes', sortOrder: 2 },
-    { name: 'Tea & Infusions', sortOrder: 3 },
-    { name: 'Shakes & Coolers', sortOrder: 4 },
-    { name: 'Cold Drinks & Water', sortOrder: 5 },
-    { name: 'Quick Bites & Fries', sortOrder: 6 },
-    { name: 'Sandwiches', sortOrder: 7 },
-    { name: 'Burgers', sortOrder: 8 },
-    { name: 'Wraps & Rolls', sortOrder: 9 },
-    { name: 'Pasta', sortOrder: 10 },
-    { name: 'Pizza', sortOrder: 11 },
-    { name: 'Maggi & Noodles', sortOrder: 12 },
-    { name: 'Momos & Starters', sortOrder: 13 },
-    { name: 'Combos & Platters', sortOrder: 14 },
-    { name: 'Desserts & Brownies', sortOrder: 15 },
-    { name: 'Waffles & Pancakes', sortOrder: 16 },
-  ],
-  addons: [
-    { name: 'Extra Cheese', pricePaise: 2000, isGlobal: true, sortOrder: 1 },
-    { name: 'Add Ice Cream Scoop', pricePaise: 3500, isGlobal: false, sortOrder: 2 },
-    { name: 'Extra Espresso Shot', pricePaise: 3000, isGlobal: false, sortOrder: 3 },
-    { name: 'Whipped Cream', pricePaise: 2500, isGlobal: false, sortOrder: 4 },
-    { name: 'Peri Peri Dip', pricePaise: 1500, isGlobal: true, sortOrder: 5 },
-    { name: 'Garlic Mayo Dip', pricePaise: 1500, isGlobal: true, sortOrder: 6 },
-  ],
-  items: [
-    // 1. Hot Coffee (7)
-    item('Hot Coffee', 'Espresso Single Shot', 'ESP', 80, { addonNames: ['Extra Espresso Shot'] }),
-    item('Hot Coffee', 'Americano', 'AMR', 100, { addonNames: ['Extra Espresso Shot'] }),
-    item('Hot Coffee', 'Classic Cappuccino', 'CAP', 130, { addonNames: ['Extra Espresso Shot'] }),
-    item('Hot Coffee', 'Cafe Latte', 'LAT', 140, { addonNames: ['Extra Espresso Shot'] }),
-    item('Hot Coffee', 'Retro Cafe Mocha', 'MOC', 155, { addonNames: ['Extra Espresso Shot', 'Whipped Cream'] }),
-    item('Hot Coffee', 'Hazelnut Cappuccino', 'HZC', 160, { addonNames: ['Extra Espresso Shot'] }),
-    item('Hot Coffee', 'Hot Chocolate', 'HTC', 150, { addonNames: ['Whipped Cream'] }),
-
-    // 2. Cold Coffee & Frappes (6)
-    item('Cold Coffee & Frappes', 'Classic Cold Coffee', 'CCF', 140, {
-      variants: [{ name: 'Regular', dineInRs: 140 }, { name: 'Large', dineInRs: 180 }],
-      addonNames: ['Add Ice Cream Scoop', 'Extra Espresso Shot', 'Whipped Cream'],
-    }),
-    item('Cold Coffee & Frappes', 'Iced Americano', 'IAM', 120, { addonNames: ['Extra Espresso Shot'] }),
-    item('Cold Coffee & Frappes', 'Iced Caramel Latte', 'ICL', 170, { addonNames: ['Extra Espresso Shot'] }),
-    item('Cold Coffee & Frappes', 'Mocha Frappe', 'MFR', 180, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Cold Coffee & Frappes', 'Brownie Cold Coffee', 'BCC', 195, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Cold Coffee & Frappes', 'Hazelnut Frappe', 'HFR', 185, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-
-    // 3. Tea & Infusions (5)
-    item('Tea & Infusions', 'Masala Chai', 'MCH', 50),
-    item('Tea & Infusions', 'Ginger Elaichi Chai', 'GEC', 60),
-    item('Tea & Infusions', 'Darjeeling Green Tea', 'GRT', 70),
-    item('Tea & Infusions', 'Lemon Ice Tea', 'LIT', 110),
-    item('Tea & Infusions', 'Peach Ice Tea', 'PIT', 120),
-
-    // 4. Shakes & Coolers (7)
-    item('Shakes & Coolers', 'Belgian Chocolate Shake', 'BCS', 170, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Shakes & Coolers', 'Oreo Crumble Shake', 'OCS', 180, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Shakes & Coolers', 'KitKat Crunch Shake', 'KKS', 185, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Shakes & Coolers', 'Strawberry Thick Shake', 'STS', 165, { addonNames: ['Add Ice Cream Scoop'] }),
-    item('Shakes & Coolers', 'Mango Tango Shake', 'MTS', 170, { addonNames: ['Add Ice Cream Scoop'] }),
-    item('Shakes & Coolers', 'Virgin Mint Mojito', 'VMM', 125),
-    item('Shakes & Coolers', 'Blue Lagoon Cooler', 'BLC', 130),
-
-    // 5. Cold Drinks & Water (5)
-    item('Cold Drinks & Water', 'Mineral Water 1L', 'MW1', 20),
-    item('Cold Drinks & Water', 'Coca-Cola 250ml', 'COK', 40),
-    item('Cold Drinks & Water', 'Sprite 250ml', 'SPR', 40),
-    item('Cold Drinks & Water', 'Diet Coke Can', 'DCK', 60),
-    item('Cold Drinks & Water', 'Fresh Lime Soda', 'FLS', 85),
-
-    // 6. Quick Bites & Fries (7)
-    item('Quick Bites & Fries', 'Classic Salted Fries', 'CSF', 95, { addonNames: ['Extra Cheese', 'Peri Peri Dip', 'Garlic Mayo Dip'] }),
-    item('Quick Bites & Fries', 'Peri Peri Masala Fries', 'PPF', 115, { addonNames: ['Extra Cheese', 'Garlic Mayo Dip'] }),
-    item('Quick Bites & Fries', 'Cheesy Loaded Fries', 'CLF', 150, { addonNames: ['Extra Cheese', 'Peri Peri Dip'] }),
-    item('Quick Bites & Fries', 'Garlic Bread Classic', 'GBC', 110, { addonNames: ['Extra Cheese'] }),
-    item('Quick Bites & Fries', 'Cheese Garlic Bread', 'CGB', 140, { addonNames: ['Extra Cheese'] }),
-    item('Quick Bites & Fries', 'Crispy Onion Rings', 'COR', 120, { addonNames: ['Garlic Mayo Dip'] }),
-    item('Quick Bites & Fries', 'Potato Cheese Shots', 'PCS', 135, { addonNames: ['Peri Peri Dip', 'Garlic Mayo Dip'] }),
-
-    // 7. Sandwiches (6)
-    item('Sandwiches', 'Bombay Masala Grill', 'BMG', 110, { addonNames: ['Extra Cheese'] }),
-    item('Sandwiches', 'Cheese Corn Spinach Sandwich', 'CCS', 135, { addonNames: ['Extra Cheese'] }),
-    item('Sandwiches', 'Paneer Tikka Grill Sandwich', 'PTG', 160, { addonNames: ['Extra Cheese'] }),
-    item('Sandwiches', 'Club Sandwich', 'CSW', 165, {
-      variants: [{ name: 'Veg', dineInRs: 165 }, { name: 'Non-Veg', dineInRs: 195 }],
-      addonNames: ['Extra Cheese', 'Peri Peri Dip'],
-    }),
-    item('Sandwiches', 'Pesto Veg Ciabatta', 'PVC', 175, { addonNames: ['Extra Cheese'] }),
-    item('Sandwiches', 'Smoked Chicken Mayo Sandwich', 'SCM', 185, { addonNames: ['Extra Cheese', 'Garlic Mayo Dip'] }),
-
-    // 8. Burgers (6)
-    item('Burgers', 'Retro Aloo Tikki Burger', 'ATB', 99, { addonNames: ['Extra Cheese', 'Garlic Mayo Dip'] }),
-    item('Burgers', 'Crispy Veg Supreme Burger', 'CVB', 130, { addonNames: ['Extra Cheese', 'Peri Peri Dip'] }),
-    item('Burgers', 'Paneer Makhani Burger', 'PMB', 160, { addonNames: ['Extra Cheese'] }),
-    item('Burgers', 'Retro Smash Burger', 'RSB', 175, {
-      variants: [{ name: 'Veg Patty', dineInRs: 175 }, { name: 'Chicken Patty', dineInRs: 205 }],
-      addonNames: ['Extra Cheese', 'Peri Peri Dip'],
-    }),
-    item('Burgers', 'Crispy Chicken Zinger Burger', 'CZB', 190, { addonNames: ['Extra Cheese', 'Garlic Mayo Dip'] }),
-    item('Burgers', 'Double Cheese Melt Burger', 'DCM', 210, { addonNames: ['Extra Cheese'] }),
-
-    // 9. Wraps & Rolls (5)
-    item('Wraps & Rolls', 'Crispy Veg Tortilla Wrap', 'VTW', 135, { addonNames: ['Extra Cheese', 'Garlic Mayo Dip'] }),
-    item('Wraps & Rolls', 'Paneer Bhurji Kathi Roll', 'PBK', 155, { addonNames: ['Extra Cheese'] }),
-    item('Wraps & Rolls', 'Falafel Hummus Wrap', 'FHW', 165, { addonNames: ['Garlic Mayo Dip'] }),
-    item('Wraps & Rolls', 'Chicken Tikka Roll', 'CTR', 185, { addonNames: ['Extra Cheese', 'Garlic Mayo Dip'] }),
-    item('Wraps & Rolls', 'Peri Peri Chicken Wrap', 'PCW', 190, { addonNames: ['Extra Cheese', 'Peri Peri Dip'] }),
-
-    // 10. Pasta (6)
-    item('Pasta', 'Penne Arrabbiata', 'PAR', 190, {
-      variants: [{ name: 'Veg', dineInRs: 190 }, { name: 'Chicken', dineInRs: 230 }],
-      addonNames: ['Extra Cheese'],
-    }),
-    item('Pasta', 'Penne Alfredo White Sauce', 'PAL', 200, {
-      variants: [{ name: 'Veg', dineInRs: 200 }, { name: 'Chicken', dineInRs: 240 }],
-      addonNames: ['Extra Cheese'],
-    }),
-    item('Pasta', 'Pink Sauce Rose Pasta', 'PRP', 210, { addonNames: ['Extra Cheese'] }),
-    item('Pasta', 'Spaghetti Aglio Olio', 'SAO', 215, { addonNames: ['Extra Cheese'] }),
-    item('Pasta', 'Baked Mac & Cheese', 'BMC', 235, { addonNames: ['Extra Cheese'] }),
-    item('Pasta', 'Pesto Basil Penne', 'PBP', 220, { addonNames: ['Extra Cheese'] }),
-
-    // 11. Pizza (6)
-    item('Pizza', 'Margherita Pizza', 'MGP', 180, {
-      variants: [{ name: 'Regular 8"', dineInRs: 180 }, { name: 'Medium 11"', dineInRs: 270 }],
-      addonNames: ['Extra Cheese'],
-    }),
-    item('Pizza', 'Farmhouse Veggie Pizza', 'FVP', 230, {
-      variants: [{ name: 'Regular 8"', dineInRs: 230 }, { name: 'Medium 11"', dineInRs: 330 }],
-      addonNames: ['Extra Cheese'],
-    }),
-    item('Pizza', 'Tandoori Paneer Pizza', 'TPP', 250, {
-      variants: [{ name: 'Regular 8"', dineInRs: 250 }, { name: 'Medium 11"', dineInRs: 360 }],
-      addonNames: ['Extra Cheese'],
-    }),
-    item('Pizza', 'Peri Peri Corn & Jalapeno Pizza', 'PCJ', 235, { addonNames: ['Extra Cheese'] }),
-    item('Pizza', 'BBQ Chicken Pizza', 'BCP', 275, {
-      variants: [{ name: 'Regular 8"', dineInRs: 275 }, { name: 'Medium 11"', dineInRs: 390 }],
-      addonNames: ['Extra Cheese'],
-    }),
-    item('Pizza', 'Loaded Pepperoni Chicken Pizza', 'LPC', 295, { addonNames: ['Extra Cheese'] }),
-
-    // 12. Maggi & Noodles (5)
-    item('Maggi & Noodles', 'Classic Butter Maggi', 'CBM', 70, { addonNames: ['Extra Cheese'] }),
-    item('Maggi & Noodles', 'Veg Masala Cheese Maggi', 'MCM', 100, { addonNames: ['Extra Cheese'] }),
-    item('Maggi & Noodles', 'Chilli Garlic Hakka Noodles', 'CGN', 155),
-    item('Maggi & Noodles', 'Schezwan Veg Noodles', 'SVN', 165),
-    item('Maggi & Noodles', 'Chicken Hakka Noodles', 'CHN', 190),
-
-    // 13. Momos & Starters (6)
-    item('Momos & Starters', 'Veg Steamed Momos (6 pcs)', 'VSM', 110),
-    item('Momos & Starters', 'Veg Kurkure Momos (6 pcs)', 'VKM', 140, { addonNames: ['Garlic Mayo Dip'] }),
-    item('Momos & Starters', 'Chicken Steamed Momos (6 pcs)', 'CSM', 135),
-    item('Momos & Starters', 'Chilli Paneer Dry', 'CPD', 195),
-    item('Momos & Starters', 'Honey Chilli Potato', 'HCP', 160),
-    item('Momos & Starters', 'Crispy Chicken Popcorn', 'CCP', 175, { addonNames: ['Peri Peri Dip', 'Garlic Mayo Dip'] }),
-
-    // 14. Combos & Platters (6)
-    item('Combos & Platters', 'Burger + Fries + Coke Combo', 'BFC', 219),
-    item('Combos & Platters', 'Grill Sandwich + Cold Coffee Combo', 'SCC', 239),
-    item('Combos & Platters', 'Pasta + Garlic Bread + Ice Tea', 'PGI', 299),
-    item('Combos & Platters', 'Pizza + Fries + Mojito Combo', 'PFM', 349),
-    item('Combos & Platters', 'Retro Veg Snack Platter', 'VSP', 320, { addonNames: ['Peri Peri Dip', 'Garlic Mayo Dip'] }),
-    item('Combos & Platters', 'Retro Non-Veg Grill Platter', 'NVP', 399, { addonNames: ['Peri Peri Dip', 'Garlic Mayo Dip'] }),
-
-    // 15. Desserts & Brownies (6)
-    item('Desserts & Brownies', 'Warm Walnut Brownie', 'WWB', 130, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Desserts & Brownies', 'Hot Chocolate Fudge Brownie', 'HFB', 155, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Desserts & Brownies', 'Sizzling Brownie with Ice Cream', 'SBI', 195, { addonNames: ['Add Ice Cream Scoop'] }),
-    item('Desserts & Brownies', 'Blueberry Cheesecake Slice', 'BCSL', 180),
-    item('Desserts & Brownies', 'Choco Lava Cake', 'CLC', 120, { addonNames: ['Add Ice Cream Scoop'] }),
-    item('Desserts & Brownies', 'Tiramisu Jar', 'TMJ', 190),
-
-    // 16. Waffles & Pancakes (6)
-    item('Waffles & Pancakes', 'Belgian Dark Choco Waffle', 'BDW', 165, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Waffles & Pancakes', 'Triple Chocolate Waffle', 'TCW', 185, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Waffles & Pancakes', 'Nutella Almond Waffle', 'NAW', 195, { addonNames: ['Add Ice Cream Scoop'] }),
-    item('Waffles & Pancakes', 'Maple Butter Pancakes (3 pcs)', 'MBP', 150, { addonNames: ['Add Ice Cream Scoop', 'Whipped Cream'] }),
-    item('Waffles & Pancakes', 'Berry Compote Pancakes', 'BCPK', 175, { addonNames: ['Whipped Cream'] }),
-    item('Waffles & Pancakes', 'Lotus Biscoff Waffle', 'LBW', 205, { addonNames: ['Add Ice Cream Scoop'] }),
-  ],
-};
+export const DEFAULT_RETRO_MENU: MenuImportPayload = normalizeMenuImportPayload(
+  officialMenuJson as unknown as MenuImportPayload,
+);
 
 function nullToUndefined<T>(value: T | null | undefined): T | undefined {
   return value === null ? undefined : value;
@@ -421,6 +196,12 @@ function normalizeMenuImportPayload(raw: MenuImportPayload): MenuImportPayload {
             (e.zomatoPricePaise ?? e.zomato_price_paise) as number | null | undefined,
           ),
           sortOrder: (e.sortOrder ?? e.sort_order) as number | undefined,
+          isAvailable:
+            typeof e.isAvailable === 'boolean'
+              ? e.isAvailable
+              : typeof e.is_available === 'boolean'
+                ? e.is_available
+                : undefined,
           variants,
           addonNames: (e.addonNames ?? e.allowed_addons) as string[] | undefined,
         };
@@ -509,10 +290,20 @@ function validateMenuPayload(payload: MenuImportPayload): void {
   }
 }
 
+export interface ImportMenuOptions {
+  replaceExisting?: boolean;
+}
+
 /**
  * Idempotently imports categories, add-ons, menu items, and variants into SQLite inside one transaction.
+ * When options.replaceExisting is true, unreferenced categories/items/addons omitted from the payload
+ * are deleted and any order-referenced historical ones are deactivated.
  */
-export function importMenuFromJson(db: Database.Database, payload: MenuImportPayload): ImportStats {
+export function importMenuFromJson(
+  db: Database.Database,
+  payload: MenuImportPayload,
+  options?: ImportMenuOptions,
+): ImportStats {
   const normalizedPayload = normalizeMenuImportPayload(payload);
   validateMenuPayload(normalizedPayload);
 
@@ -544,7 +335,7 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
         category_id, name, short_code, has_variants,
         dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
         is_available, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(category_id, name) DO UPDATE SET
         short_code = excluded.short_code,
         has_variants = excluded.has_variants,
@@ -552,7 +343,7 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
         takeaway_price_paise = excluded.takeaway_price_paise,
         swiggy_price_paise = excluded.swiggy_price_paise,
         zomato_price_paise = excluded.zomato_price_paise,
-        is_available = 1,
+        is_available = excluded.is_available,
         sort_order = excluded.sort_order
       RETURNING id
     `);
@@ -609,6 +400,7 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
 
     let itemsCount = 0;
     let variantsCount = 0;
+    const importedItemIds = new Set<number>();
 
     for (let idx = 0; idx < data.items.length; idx += 1) {
       const entry = data.items[idx];
@@ -637,8 +429,10 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
         takeaway,
         swiggy,
         zomato,
+        entry.isAvailable === false ? 0 : 1,
         entry.sortOrder ?? idx + 1,
       ) as { id: number };
+      importedItemIds.add(itemRow.id);
       itemsCount += 1;
 
       // Deactivate omitted variants on re-import; active variants are re-enabled by upsertVariant below.
@@ -679,6 +473,46 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
           insertItemAddon.run(itemRow.id, addonId);
         }
       }
+    }
+
+    if (options?.replaceExisting) {
+      const keepItemIds = importedItemIds.size > 0 ? Array.from(importedItemIds) : [-1];
+      const keepItemPlaceholders = keepItemIds.map(() => '?').join(', ');
+
+      db.prepare(
+        `DELETE FROM menu_items
+         WHERE id NOT IN (${keepItemPlaceholders})
+           AND id NOT IN (SELECT DISTINCT menu_item_id FROM order_items)`,
+      ).run(...keepItemIds);
+      db.prepare(`UPDATE menu_items SET is_available = 0 WHERE id NOT IN (${keepItemPlaceholders})`).run(
+        ...keepItemIds,
+      );
+
+      const keepAddonIds = addonIdByName.size > 0 ? Array.from(addonIdByName.values()) : [-1];
+      const keepAddonPlaceholders = keepAddonIds.map(() => '?').join(', ');
+      db.prepare(
+        `DELETE FROM menu_item_addons
+         WHERE addon_id NOT IN (${keepAddonPlaceholders})`,
+      ).run(...keepAddonIds);
+      db.prepare(
+        `DELETE FROM addons
+         WHERE id NOT IN (${keepAddonPlaceholders})
+           AND id NOT IN (SELECT DISTINCT addon_id FROM order_item_addons)`,
+      ).run(...keepAddonIds);
+      db.prepare(`UPDATE addons SET is_active = 0 WHERE id NOT IN (${keepAddonPlaceholders})`).run(
+        ...keepAddonIds,
+      );
+
+      const keepCatIds = categoryIdByName.size > 0 ? Array.from(categoryIdByName.values()) : [-1];
+      const keepCatPlaceholders = keepCatIds.map(() => '?').join(', ');
+      db.prepare(
+        `DELETE FROM categories
+         WHERE id NOT IN (${keepCatPlaceholders})
+           AND id NOT IN (SELECT DISTINCT category_id FROM menu_items)`,
+      ).run(...keepCatIds);
+      db.prepare(`UPDATE categories SET is_active = 0 WHERE id NOT IN (${keepCatPlaceholders})`).run(
+        ...keepCatIds,
+      );
     }
 
     return {
@@ -871,6 +705,18 @@ export function seedDefaultsIfEmpty(db: Database.Database): void {
     const categoryCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM categories`).get() as { cnt: number }).cnt;
     if (categoryCount === 0) {
       importMenuFromJson(db, DEFAULT_RETRO_MENU);
+    } else {
+      // Auto-upgrade untouched legacy sample menu on existing local DBs when zero orders exist
+      const orderCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM orders`).get() as { cnt: number }).cnt;
+      const hasLegacySample = Boolean(
+        db.prepare(`SELECT 1 FROM menu_items WHERE name = 'Espresso Single Shot'`).get(),
+      );
+      const hasOfficialSig = Boolean(
+        db.prepare(`SELECT 1 FROM categories WHERE name = 'Signatures'`).get(),
+      );
+      if (orderCount === 0 && hasLegacySample && !hasOfficialSig) {
+        importMenuFromJson(db, DEFAULT_RETRO_MENU, { replaceExisting: true });
+      }
     }
 
     const inventoryCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM inventory_items`).get() as { cnt: number }).cnt;

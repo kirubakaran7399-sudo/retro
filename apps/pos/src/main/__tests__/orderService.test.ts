@@ -21,36 +21,54 @@ function setupDb() {
   tempDirs.push(dir);
   const db = openDatabase(path.join(dir, 'pos.sqlite'));
   seedDefaultsIfEmpty(db);
+
+  // Attach AUTO_SALE test inventory items to Coffee and Vanilla for stock-deduction tests
+  const invCoffee = db
+    .prepare(
+      `INSERT INTO inventory_items (name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode)
+       VALUES ('Coffee Beans Pack', 'pcs', 48, 1200, 10, 'AUTO_SALE') RETURNING id`,
+    )
+    .get() as { id: number };
+  db.prepare(`UPDATE menu_items SET stock_item_id = ? WHERE name = 'Coffee'`).run(invCoffee.id);
+
+  const invVanilla = db
+    .prepare(
+      `INSERT INTO inventory_items (name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode)
+       VALUES ('Vanilla Tub Pack', 'pcs', 36, 2200, 10, 'AUTO_SALE') RETURNING id`,
+    )
+    .get() as { id: number };
+  db.prepare(`UPDATE menu_items SET stock_item_id = ? WHERE name = 'Vanilla'`).run(invVanilla.id);
+
   return db;
 }
 
 function getIds(db: ReturnType<typeof setupDb>) {
   const owner = db.prepare(`SELECT id FROM staff_users WHERE role = 'OWNER'`).get() as { id: number };
   const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
-  const water = db.prepare(`SELECT id, stock_item_id FROM menu_items WHERE name = 'Mineral Water 1L'`).get() as {
+  const coffee = db.prepare(`SELECT id, stock_item_id FROM menu_items WHERE name = 'Coffee'`).get() as {
     id: number;
     stock_item_id: number;
   };
-  const coke = db.prepare(`SELECT id, stock_item_id FROM menu_items WHERE name = 'Coca-Cola 250ml'`).get() as {
+  const vanilla = db.prepare(`SELECT id, stock_item_id FROM menu_items WHERE name = 'Vanilla'`).get() as {
     id: number;
     stock_item_id: number;
   };
-  const coldCoffee = db.prepare(`SELECT id FROM menu_items WHERE name = 'Classic Cold Coffee'`).get() as { id: number };
-  const coldCoffeeLarge = db
-    .prepare(`SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND name = 'Large'`)
-    .get(coldCoffee.id) as { id: number };
-  const extraEspresso = db.prepare(`SELECT id FROM addons WHERE name = 'Extra Espresso Shot'`).get() as { id: number };
-  const masalaChai = db.prepare(`SELECT id FROM menu_items WHERE name = 'Masala Chai'`).get() as { id: number };
+  const clubSandwich = db.prepare(`SELECT id FROM menu_items WHERE name = 'Club Sandwich'`).get() as { id: number };
+  const clubNonVeg = db
+    .prepare(`SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND name = 'Non-Veg'`)
+    .get(clubSandwich.id) as { id: number };
+  const extraCheese = db.prepare(`SELECT id FROM addons WHERE name = 'Extra Cheese'`).get() as { id: number };
+  const tea = db.prepare(`SELECT id FROM menu_items WHERE name = 'Tea'`).get() as { id: number };
 
   return {
     ownerId: owner.id,
     cashierId: cashier.id,
-    water,
-    coke,
-    coldCoffeeId: coldCoffee.id,
-    coldCoffeeLargeId: coldCoffeeLarge.id,
-    extraEspressoId: extraEspresso.id,
-    masalaChaiId: masalaChai.id,
+    coffee,
+    vanilla,
+    clubSandwichId: clubSandwich.id,
+    clubNonVegId: clubNonVeg.id,
+    extraCheeseId: extraCheese.id,
+    teaId: tea.id,
   };
 }
 
@@ -106,9 +124,9 @@ describe('orderService lifecycle', () => {
   it('supports TABLE_TAB incremental KOTs, rejects direct qty reduction below kot_printed_qty, and preserves kot_printed_qty on moveOrMergeTable', () => {
     const db = setupDb();
     try {
-      const { cashierId, coldCoffeeId, coldCoffeeLargeId, extraEspressoId, masalaChaiId } = getIds(db);
+      const { cashierId, clubSandwichId, clubNonVegId, extraCheeseId, teaId } = getIds(db);
 
-      // Open T1 with Large Cold Coffee + Extra Espresso Shot (qty 1)
+      // Open T1 with Club Sandwich (Non-Veg) + Extra Cheese (qty 1)
       const t1Initial = saveOpenOrder(db, {
         channel: 'DINE_IN',
         orderMode: 'TABLE_TAB',
@@ -117,11 +135,11 @@ describe('orderService lifecycle', () => {
         now: bizNow,
         items: [
           {
-            menuItemId: coldCoffeeId,
-            variantId: coldCoffeeLargeId,
+            menuItemId: clubSandwichId,
+            variantId: clubNonVegId,
             qty: 1,
-            notes: 'Less ice',
-            addons: [{ addonId: extraEspressoId, qtyPerItem: 1 }],
+            notes: 'Extra crispy',
+            addons: [{ addonId: extraCheeseId, qtyPerItem: 1 }],
           },
         ],
       });
@@ -132,10 +150,10 @@ describe('orderService lifecycle', () => {
       expect(t1Initial.business_date).toBe('2026-06-15');
       expect(t1Initial.fy_code).toBe('26-27');
       expect(t1Initial.items).toHaveLength(1);
-      // Large Cold Coffee dine-in 18000 + Extra Espresso 3000 = 21000
-      expect(t1Initial.items[0].base_unit_price_paise).toBe(18000);
-      expect(t1Initial.items[0].addons_unit_total_paise).toBe(3000);
-      expect(t1Initial.items[0].unit_price_paise).toBe(21000);
+      // Club Sandwich Non-Veg dine-in 13900 + Extra Cheese 2000 = 15900
+      expect(t1Initial.items[0].base_unit_price_paise).toBe(13900);
+      expect(t1Initial.items[0].addons_unit_total_paise).toBe(2000);
+      expect(t1Initial.items[0].unit_price_paise).toBe(15900);
       expect(t1Initial.items[0].kot_printed_qty).toBe(1);
       expect(t1Initial.items[0].addons).toHaveLength(1);
 
@@ -147,7 +165,7 @@ describe('orderService lifecycle', () => {
           tableNumber: 'T1',
           staffId: cashierId,
           now: bizNow,
-          items: [{ menuItemId: masalaChaiId, qty: 1 }],
+          items: [{ menuItemId: teaId, qty: 1 }],
         }),
       ).toThrow();
 
@@ -159,11 +177,11 @@ describe('orderService lifecycle', () => {
           tableNumber: 'T13',
           staffId: cashierId,
           now: bizNow,
-          items: [{ menuItemId: masalaChaiId, qty: 1 }],
+          items: [{ menuItemId: teaId, qty: 1 }],
         }),
       ).toThrow();
 
-      // Incremental KOT: increase Large Cold Coffee to qty 3 (+2) and add Masala Chai (qty 2)
+      // Incremental KOT: increase Club Sandwich to qty 3 (+2) and add Tea (qty 2)
       const t1Updated = saveOpenOrder(db, {
         orderId: t1Initial.id,
         channel: 'DINE_IN',
@@ -174,24 +192,24 @@ describe('orderService lifecycle', () => {
         items: [
           {
             orderItemId: t1Initial.items[0].id,
-            menuItemId: coldCoffeeId,
-            variantId: coldCoffeeLargeId,
+            menuItemId: clubSandwichId,
+            variantId: clubNonVegId,
             qty: 3,
-            notes: 'Less ice',
-            addons: [{ addonId: extraEspressoId, qtyPerItem: 1 }],
+            notes: 'Extra crispy',
+            addons: [{ addonId: extraCheeseId, qtyPerItem: 1 }],
           },
           {
-            menuItemId: masalaChaiId,
+            menuItemId: teaId,
             qty: 2,
           },
         ],
       });
 
       expect(t1Updated.items).toHaveLength(2);
-      const updatedCoffee = t1Updated.items.find((i) => i.menu_item_id === coldCoffeeId)!;
-      const updatedChai = t1Updated.items.find((i) => i.menu_item_id === masalaChaiId)!;
-      expect(updatedCoffee.kot_printed_qty).toBe(3);
-      expect(updatedChai.kot_printed_qty).toBe(2);
+      const updatedSandwich = t1Updated.items.find((i) => i.menu_item_id === clubSandwichId)!;
+      const updatedTea = t1Updated.items.find((i) => i.menu_item_id === teaId)!;
+      expect(updatedSandwich.kot_printed_qty).toBe(3);
+      expect(updatedTea.kot_printed_qty).toBe(2);
 
       const t1Kots = db.prepare(`SELECT * FROM kots WHERE order_id = ? ORDER BY id ASC`).all(t1Initial.id) as Array<{
         kot_number_daily: number;
@@ -202,8 +220,8 @@ describe('orderService lifecycle', () => {
       expect(t1Kots[0].kot_number_daily).toBe(1);
       expect(t1Kots[1].kot_number_daily).toBe(2);
       const secondKotItems = JSON.parse(t1Kots[1].items_json) as Array<{ qty: number; menuItemId: number }>;
-      expect(secondKotItems.find((i) => i.menuItemId === coldCoffeeId)?.qty).toBe(2);
-      expect(secondKotItems.find((i) => i.menuItemId === masalaChaiId)?.qty).toBe(2);
+      expect(secondKotItems.find((i) => i.menuItemId === clubSandwichId)?.qty).toBe(2);
+      expect(secondKotItems.find((i) => i.menuItemId === teaId)?.qty).toBe(2);
 
       // Cannot reduce qty below kot_printed_qty directly via saveOpenOrder
       expect(() =>
@@ -216,16 +234,16 @@ describe('orderService lifecycle', () => {
           now: bizNow,
           items: [
             {
-              orderItemId: updatedCoffee.id,
-              menuItemId: coldCoffeeId,
-              variantId: coldCoffeeLargeId,
+              orderItemId: updatedSandwich.id,
+              menuItemId: clubSandwichId,
+              variantId: clubNonVegId,
               qty: 2,
-              notes: 'Less ice',
-              addons: [{ addonId: extraEspressoId, qtyPerItem: 1 }],
+              notes: 'Extra crispy',
+              addons: [{ addonId: extraCheeseId, qtyPerItem: 1 }],
             },
             {
-              orderItemId: updatedChai.id,
-              menuItemId: masalaChaiId,
+              orderItemId: updatedTea.id,
+              menuItemId: teaId,
               qty: 2,
             },
           ],
@@ -235,16 +253,16 @@ describe('orderService lifecycle', () => {
       // Move T1 to free T4
       const movedToT4 = moveOrMergeTable(db, t1Initial.id, 'T4', cashierId);
       expect(movedToT4.table_number).toBe('T4');
-      expect(movedToT4.items.find((i) => i.menu_item_id === coldCoffeeId)?.kot_printed_qty).toBe(3);
+      expect(movedToT4.items.find((i) => i.menu_item_id === clubSandwichId)?.kot_printed_qty).toBe(3);
 
-      // Open T5 with Masala Chai (qty 1) and merge T4 into T5
+      // Open T5 with Tea (qty 1) and merge T4 into T5
       const t5Order = saveOpenOrder(db, {
         channel: 'DINE_IN',
         orderMode: 'TABLE_TAB',
         tableNumber: 'T5',
         staffId: cashierId,
         now: bizNow,
-        items: [{ menuItemId: masalaChaiId, qty: 1 }],
+        items: [{ menuItemId: teaId, qty: 1 }],
       });
 
       const mergedT5 = moveOrMergeTable(db, movedToT4.id, 'T5', cashierId);
@@ -252,12 +270,12 @@ describe('orderService lifecycle', () => {
       expect(mergedT5.table_number).toBe('T5');
       expect(db.prepare(`SELECT id FROM orders WHERE id = ?`).get(movedToT4.id)).toBeUndefined();
 
-      const mergedCoffee = mergedT5.items.find((i) => i.menu_item_id === coldCoffeeId)!;
-      const mergedChai = mergedT5.items.find((i) => i.menu_item_id === masalaChaiId)!;
-      expect(mergedCoffee.qty).toBe(3);
-      expect(mergedCoffee.kot_printed_qty).toBe(3);
-      expect(mergedChai.qty).toBe(3);
-      expect(mergedChai.kot_printed_qty).toBe(3);
+      const mergedSandwich = mergedT5.items.find((i) => i.menu_item_id === clubSandwichId)!;
+      const mergedTea = mergedT5.items.find((i) => i.menu_item_id === teaId)!;
+      expect(mergedSandwich.qty).toBe(3);
+      expect(mergedSandwich.kot_printed_qty).toBe(3);
+      expect(mergedTea.qty).toBe(3);
+      expect(mergedTea.kot_printed_qty).toBe(3);
 
       const mergedKots = db.prepare(`SELECT id FROM kots WHERE order_id = ?`).all(mergedT5.id);
       expect(mergedKots).toHaveLength(3);
@@ -269,7 +287,7 @@ describe('orderService lifecycle', () => {
   it('supports TAKEAWAY hold-by-token and respects business_day_cutoff_hour', () => {
     const db = setupDb();
     try {
-      const { cashierId, masalaChaiId } = getIds(db);
+      const { cashierId, teaId } = getIds(db);
 
       // 02:30 AM on 2026-06-15 with cutoff hour 4 -> belongs to 2026-06-14
       const afterMidnightBeforeCutoff = new Date(2026, 5, 15, 2, 30, 0);
@@ -278,7 +296,7 @@ describe('orderService lifecycle', () => {
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
         now: afterMidnightBeforeCutoff,
-        items: [{ menuItemId: masalaChaiId, qty: 2 }],
+        items: [{ menuItemId: teaId, qty: 2 }],
       });
 
       expect(held.channel).toBe('TAKEAWAY');
@@ -286,9 +304,9 @@ describe('orderService lifecycle', () => {
       expect(held.table_number).toBeNull();
       expect(held.business_date).toBe('2026-06-14');
       expect(held.daily_token).toBe(1);
-      // Masala Chai takeaway price = 5000 + 1000 = 6000 paise
-      expect(held.items[0].unit_price_paise).toBe(6000);
-      expect(held.subtotal_paise).toBe(12000);
+      // Tea takeaway price falls back to dine-in 1500 paise
+      expect(held.items[0].unit_price_paise).toBe(1500);
+      expect(held.subtotal_paise).toBe(3000);
     } finally {
       db.close();
     }
@@ -297,7 +315,7 @@ describe('orderService lifecycle', () => {
   it('cancelKotItem rejects Cashier PIN, accepts Owner PIN, records CANCEL row in kots, and updates kot_printed_qty', () => {
     const db = setupDb();
     try {
-      const { cashierId, masalaChaiId, coldCoffeeId, coldCoffeeLargeId } = getIds(db);
+      const { cashierId, teaId, clubSandwichId, clubNonVegId } = getIds(db);
 
       const openOrder = saveOpenOrder(db, {
         channel: 'DINE_IN',
@@ -306,42 +324,42 @@ describe('orderService lifecycle', () => {
         staffId: cashierId,
         now: bizNow,
         items: [
-          { menuItemId: masalaChaiId, qty: 3 },
-          { menuItemId: coldCoffeeId, variantId: coldCoffeeLargeId, qty: 1 },
+          { menuItemId: teaId, qty: 3 },
+          { menuItemId: clubSandwichId, variantId: clubNonVegId, qty: 1 },
         ],
       });
 
-      const chaiLine = openOrder.items.find((i) => i.menu_item_id === masalaChaiId)!;
-      const coffeeLine = openOrder.items.find((i) => i.menu_item_id === coldCoffeeId)!;
+      const teaLine = openOrder.items.find((i) => i.menu_item_id === teaId)!;
+      const sandwichLine = openOrder.items.find((i) => i.menu_item_id === clubSandwichId)!;
 
       // Rejects Cashier PIN
       expect(() =>
-        cancelKotItem(db, openOrder.id, chaiLine.id, 1, 'Guest changed mind', '0000'),
+        cancelKotItem(db, openOrder.id, teaLine.id, 1, 'Guest changed mind', '0000'),
       ).toThrow();
 
       // Rejects empty reason
-      expect(() => cancelKotItem(db, openOrder.id, chaiLine.id, 1, '   ', '1234')).toThrow();
+      expect(() => cancelKotItem(db, openOrder.id, teaLine.id, 1, '   ', '1234')).toThrow();
 
       // Rejects newQty >= kot_printed_qty
-      expect(() => cancelKotItem(db, openOrder.id, chaiLine.id, 3, 'No change', '1234')).toThrow();
+      expect(() => cancelKotItem(db, openOrder.id, teaLine.id, 3, 'No change', '1234')).toThrow();
 
       // Partial cancel: 3 -> 1 (cancelled delta 2)
-      const partialRes = cancelKotItem(db, openOrder.id, chaiLine.id, 1, 'Kitchen delay', '1234');
+      const partialRes = cancelKotItem(db, openOrder.id, teaLine.id, 1, 'Kitchen delay', '1234');
       expect(partialRes.cancelKot.kot_type).toBe('CANCEL');
       expect(partialRes.cancelKot.cancel_reason).toBe('Kitchen delay');
       const partialCancelPayload = JSON.parse(partialRes.cancelKot.items_json) as Array<{ cancelledQty: number }>;
       expect(partialCancelPayload[0].cancelledQty).toBe(2);
 
-      const updatedChai = partialRes.order.items.find((i) => i.id === chaiLine.id)!;
-      expect(updatedChai.qty).toBe(1);
-      expect(updatedChai.kot_printed_qty).toBe(1);
-      // Subtotal = 1*5000 + 1*18000 = 23000
-      expect(partialRes.order.subtotal_paise).toBe(23000);
+      const updatedTea = partialRes.order.items.find((i) => i.id === teaLine.id)!;
+      expect(updatedTea.qty).toBe(1);
+      expect(updatedTea.kot_printed_qty).toBe(1);
+      // Subtotal = 1*1500 + 1*13900 = 15400
+      expect(partialRes.order.subtotal_paise).toBe(15400);
 
-      // Full cancel of coffeeLine: 1 -> 0 removes row
-      const fullRes = cancelKotItem(db, openOrder.id, coffeeLine.id, 0, 'Wrong item', '1234');
+      // Full cancel of sandwichLine: 1 -> 0 removes row
+      const fullRes = cancelKotItem(db, openOrder.id, sandwichLine.id, 0, 'Wrong item', '1234');
       expect(fullRes.order.items).toHaveLength(1);
-      expect(fullRes.order.subtotal_paise).toBe(5000);
+      expect(fullRes.order.subtotal_paise).toBe(1500);
     } finally {
       db.close();
     }
@@ -350,7 +368,7 @@ describe('orderService lifecycle', () => {
   it('guards against double-settlement, requires Owner PIN for discounts, splits payments, deducts AUTO_SALE stock, and enqueues WhatsApp outbox', () => {
     const db = setupDb();
     try {
-      const { cashierId, water, coke, coldCoffeeId, coldCoffeeLargeId } = getIds(db);
+      const { cashierId, coffee, vanilla, clubSandwichId, clubNonVegId } = getIds(db);
 
       const openOrder = saveOpenOrder(db, {
         channel: 'DINE_IN',
@@ -359,20 +377,20 @@ describe('orderService lifecycle', () => {
         staffId: cashierId,
         now: bizNow,
         items: [
-          { menuItemId: water.id, qty: 2 }, // 2 * 2000 = 4000
-          { menuItemId: coke.id, qty: 1 }, // 1 * 4000 = 4000
-          { menuItemId: coldCoffeeId, variantId: coldCoffeeLargeId, qty: 1 }, // 18000
+          { menuItemId: coffee.id, qty: 2 }, // 2 * 2000 = 4000
+          { menuItemId: vanilla.id, qty: 1 }, // 1 * 4900 = 4900
+          { menuItemId: clubSandwichId, variantId: clubNonVegId, qty: 1 }, // 13900
         ],
       });
 
-      // Subtotal = 26000; discount = 1000 -> total = 25000
+      // Subtotal = 22800; discount = 800 -> total = 22000
       // Rejects discount without Owner PIN
       expect(() =>
         settleOrder(db, {
           orderId: openOrder.id,
           staffId: cashierId,
-          discountPaise: 1000,
-          payments: [{ method: 'CASH', amountPaise: 25000 }],
+          discountPaise: 800,
+          payments: [{ method: 'CASH', amountPaise: 22000 }],
           now: bizNow,
         }),
       ).toThrow();
@@ -382,7 +400,7 @@ describe('orderService lifecycle', () => {
         settleOrder(db, {
           orderId: openOrder.id,
           staffId: cashierId,
-          discountPaise: 1000,
+          discountPaise: 800,
           ownerPin: '1234',
           payments: [{ method: 'CASH', amountPaise: 20000 }],
           now: bizNow,
@@ -393,11 +411,11 @@ describe('orderService lifecycle', () => {
       const settled = settleOrder(db, {
         orderId: openOrder.id,
         staffId: cashierId,
-        discountPaise: 1000,
+        discountPaise: 800,
         ownerPin: '1234',
         payments: [
           { method: 'CASH', amountPaise: 10000, cashTenderedPaise: 15000 },
-          { method: 'UPI', amountPaise: 15000, reference: 'UPI-REF-99' },
+          { method: 'UPI', amountPaise: 12000, reference: 'UPI-REF-99' },
         ],
         customerPhone: '9876543210',
         customerName: 'Aarav',
@@ -407,7 +425,7 @@ describe('orderService lifecycle', () => {
       expect(settled.order.status).toBe('SETTLED');
       expect(settled.order.gst_liability).toBe('RESTAURANT_5PCT');
       expect(settled.order.invoice_number).toBe('RC/26-27/0001');
-      expect(settled.order.total_paise).toBe(25000);
+      expect(settled.order.total_paise).toBe(22000);
       expect(settled.order.cgst_paise + settled.order.sgst_paise).toBeGreaterThan(0);
       expect(settled.order.payments).toHaveLength(2);
       expect(settled.order.customer?.phone_e164).toBe('+919876543210');
@@ -415,22 +433,22 @@ describe('orderService lifecycle', () => {
       expect(settled.outboxItem?.status).toBe('PENDING');
       expect(settled.outboxItem?.phone_e164).toBe('+919876543210');
 
-      // Stock deducted for Mineral Water (48 -> 46) and Coca-Cola (36 -> 35)
-      const waterInv = db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(water.stock_item_id) as {
+      // Stock deducted for Coffee (48 -> 46) and Vanilla (36 -> 35)
+      const coffeeInv = db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coffee.stock_item_id) as {
         current_qty: number;
       };
-      const cokeInv = db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coke.stock_item_id) as {
+      const vanillaInv = db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(vanilla.stock_item_id) as {
         current_qty: number;
       };
-      expect(waterInv.current_qty).toBe(46);
-      expect(cokeInv.current_qty).toBe(35);
+      expect(coffeeInv.current_qty).toBe(46);
+      expect(vanillaInv.current_qty).toBe(35);
 
       // Double settlement guard
       expect(() =>
         settleOrder(db, {
           orderId: openOrder.id,
           staffId: cashierId,
-          payments: [{ method: 'CASH', amountPaise: 25000 }],
+          payments: [{ method: 'CASH', amountPaise: 22000 }],
           now: bizNow,
         }),
       ).toThrow('ORDER_ALREADY_SETTLED');
@@ -440,10 +458,10 @@ describe('orderService lifecycle', () => {
         last_value: number;
       };
       expect(invCounter.last_value).toBe(1);
-      const waterInvAfter = db
+      const coffeeInvAfter = db
         .prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`)
-        .get(water.stock_item_id) as { current_qty: number };
-      expect(waterInvAfter.current_qty).toBe(46);
+        .get(coffee.stock_item_id) as { current_qty: number };
+      expect(coffeeInvAfter.current_qty).toBe(46);
     } finally {
       db.close();
     }
@@ -452,14 +470,14 @@ describe('orderService lifecycle', () => {
   it('handles SWIGGY aggregator settlement with AGGREGATOR_SEC_9_5, external_aggregator_id, AGG/26-27/0001, and AGGREGATOR_PAYOUT', () => {
     const db = setupDb();
     try {
-      const { cashierId, masalaChaiId, water } = getIds(db);
+      const { cashierId, teaId, coffee } = getIds(db);
 
       // Requires externalAggregatorId
       expect(() =>
         settleOrder(db, {
           channel: 'SWIGGY',
           staffId: cashierId,
-          items: [{ menuItemId: masalaChaiId, qty: 2 }],
+          items: [{ menuItemId: teaId, qty: 2 }],
           now: bizNow,
         }),
       ).toThrow();
@@ -469,8 +487,8 @@ describe('orderService lifecycle', () => {
         externalAggregatorId: '4821',
         staffId: cashierId,
         items: [
-          { menuItemId: masalaChaiId, qty: 2 }, // swiggy price = 6000 -> 12000
-          { menuItemId: water.id, qty: 1 }, // swiggy price = 2400 -> 2400
+          { menuItemId: teaId, qty: 2 }, // 3000
+          { menuItemId: coffee.id, qty: 1 }, // 2000
         ],
         now: bizNow,
       });
@@ -498,24 +516,24 @@ describe('orderService lifecycle', () => {
   it('voidOrderWithCreditNote assigns CN/26-27/0001 and restores stock iff restoreStock = true', () => {
     const db = setupDb();
     try {
-      const { cashierId, water, coke } = getIds(db);
+      const { cashierId, coffee, vanilla } = getIds(db);
 
       // Order 1: settle and void WITH stock restore
       const s1 = settleOrder(db, {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
-        items: [{ menuItemId: water.id, qty: 3 }], // 3 * 3000 = 9000
-        payments: [{ method: 'CASH', amountPaise: 9000 }],
+        items: [{ menuItemId: coffee.id, qty: 3 }], // 3 * 2000 = 6000
+        payments: [{ method: 'CASH', amountPaise: 6000 }],
         now: bizNow,
       });
 
-      const waterQtyAfterS1 = (
-        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(water.stock_item_id) as {
+      const coffeeQtyAfterS1 = (
+        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coffee.stock_item_id) as {
           current_qty: number;
         }
       ).current_qty;
-      expect(waterQtyAfterS1).toBe(45);
+      expect(coffeeQtyAfterS1).toBe(45);
 
       // Rejects Cashier PIN
       expect(() => voidOrderWithCreditNote(db, s1.order.id, 'Mistake', true, '0000', bizNow)).toThrow();
@@ -526,33 +544,33 @@ describe('orderService lifecycle', () => {
       expect(v1.creditNote.original_invoice_number).toBe('RC/26-27/0001');
       expect(v1.creditNote.restore_stock).toBe(true);
 
-      const waterQtyAfterVoid = (
-        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(water.stock_item_id) as {
+      const coffeeQtyAfterVoid = (
+        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coffee.stock_item_id) as {
           current_qty: number;
         }
       ).current_qty;
-      expect(waterQtyAfterVoid).toBe(48);
+      expect(coffeeQtyAfterVoid).toBe(48);
 
       // Order 2: settle and void WITHOUT stock restore
       const s2 = settleOrder(db, {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
-        items: [{ menuItemId: coke.id, qty: 2 }], // 2 * 5000 = 10000
-        payments: [{ method: 'UPI', amountPaise: 10000 }],
+        items: [{ menuItemId: vanilla.id, qty: 2 }], // 2 * 4900 = 9800
+        payments: [{ method: 'UPI', amountPaise: 9800 }],
         now: bizNow,
       });
 
-      const v2 = voidOrderWithCreditNote(db, s2.order.id, 'Customer spilled drink', false, '1234', bizNow);
+      const v2 = voidOrderWithCreditNote(db, s2.order.id, 'Customer spilled ice cream', false, '1234', bizNow);
       expect(v2.creditNote.credit_note_number).toBe('CN/26-27/0002');
       expect(v2.creditNote.restore_stock).toBe(false);
 
-      const cokeQtyAfterVoid = (
-        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coke.stock_item_id) as {
+      const vanillaQtyAfterVoid = (
+        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(vanilla.stock_item_id) as {
           current_qty: number;
         }
       ).current_qty;
-      expect(cokeQtyAfterVoid).toBe(34);
+      expect(vanillaQtyAfterVoid).toBe(34);
     } finally {
       db.close();
     }
@@ -561,7 +579,7 @@ describe('orderService lifecycle', () => {
   it('voidOrderWithCreditNote assigns Credit Note business_date and FY from void timestamp on cross-FY voids', () => {
     const db = setupDb();
     try {
-      const { cashierId, water } = getIds(db);
+      const { cashierId, coffee } = getIds(db);
       const mar31 = new Date(2027, 2, 31, 14, 0, 0); // 2027-03-31 -> FY 26-27
       const apr01 = new Date(2027, 3, 1, 10, 0, 0); // 2027-04-01 10:00 -> FY 27-28
 
@@ -569,8 +587,8 @@ describe('orderService lifecycle', () => {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
-        items: [{ menuItemId: water.id, qty: 1 }],
-        payments: [{ method: 'CASH', amountPaise: 3000 }],
+        items: [{ menuItemId: coffee.id, qty: 1 }],
+        payments: [{ method: 'CASH', amountPaise: 2000 }],
         now: mar31,
       });
       expect(settled.order.business_date).toBe('2027-03-31');
@@ -589,8 +607,8 @@ describe('orderService lifecycle', () => {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
-        items: [{ menuItemId: water.id, qty: 1 }],
-        payments: [{ method: 'CASH', amountPaise: 3000 }],
+        items: [{ menuItemId: coffee.id, qty: 1 }],
+        payments: [{ method: 'CASH', amountPaise: 2000 }],
         now: mar31,
       });
       vi.useFakeTimers();
@@ -617,24 +635,24 @@ describe('orderService lifecycle', () => {
   it('resetTestOrdersForLaunchDay clears orders/KOTs/payments/credit_notes/outbox/counters while preserving menu, settings, staff, and inventory current_qty', () => {
     const db = setupDb();
     try {
-      const { ownerId, cashierId, water, masalaChaiId } = getIds(db);
+      const { ownerId, cashierId, coffee, teaId } = getIds(db);
 
       // Add a manual purchase movement (reference_order_id = null) that should be preserved
       db.prepare(
         `INSERT INTO stock_movements (inventory_item_id, movement_type, qty_delta, unit_cost_paise, reference_order_id, note, staff_id)
          VALUES (?, 'PURCHASE', 2, 1200, NULL, 'Opening top-up', ?)`,
-      ).run(water.stock_item_id, ownerId);
-      db.prepare(`UPDATE inventory_items SET current_qty = current_qty + 2 WHERE id = ?`).run(water.stock_item_id);
+      ).run(coffee.stock_item_id, ownerId);
+      db.prepare(`UPDATE inventory_items SET current_qty = current_qty + 2 WHERE id = ?`).run(coffee.stock_item_id);
 
       const s1 = settleOrder(db, {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
         items: [
-          { menuItemId: water.id, qty: 5 },
-          { menuItemId: masalaChaiId, qty: 1 },
+          { menuItemId: coffee.id, qty: 5 }, // 10000
+          { menuItemId: teaId, qty: 1 }, // 1500
         ],
-        payments: [{ method: 'CASH', amountPaise: 21000 }],
+        payments: [{ method: 'CASH', amountPaise: 11500 }],
         customerPhone: '9876543210',
         now: bizNow,
       });
@@ -642,7 +660,7 @@ describe('orderService lifecycle', () => {
 
       // Inventory should now be 48 + 2 - 5 = 45
       const qtyBeforeReset = (
-        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(water.stock_item_id) as {
+        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coffee.stock_item_id) as {
           current_qty: number;
         }
       ).current_qty;
@@ -682,11 +700,11 @@ describe('orderService lifecycle', () => {
       expect(manualMovements).toBe(1);
 
       // Menu, settings, staff, and inventory current_qty preserved
-      expect((db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items`).get() as { cnt: number }).cnt).toBe(95);
+      expect((db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items`).get() as { cnt: number }).cnt).toBe(98);
       expect((db.prepare(`SELECT COUNT(*) AS cnt FROM settings`).get() as { cnt: number }).cnt).toBeGreaterThan(0);
       expect((db.prepare(`SELECT COUNT(*) AS cnt FROM staff_users`).get() as { cnt: number }).cnt).toBe(2);
       const qtyAfterReset = (
-        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(water.stock_item_id) as {
+        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coffee.stock_item_id) as {
           current_qty: number;
         }
       ).current_qty;
@@ -699,62 +717,62 @@ describe('orderService lifecycle', () => {
   it('deducts AUTO_SALE stock for variant.stock_item_id and addon.stock_item_id, and supports immediate COUNTER_PAY and ZOMATO', () => {
     const db = setupDb();
     try {
-      const { cashierId, coldCoffeeId, coldCoffeeLargeId, extraEspressoId, masalaChaiId } = getIds(db);
+      const { cashierId, clubSandwichId, clubNonVegId, extraCheeseId, teaId } = getIds(db);
 
-      // Link AUTO_SALE inventory items to Large Cold Coffee variant and Extra Espresso Shot addon
+      // Link AUTO_SALE inventory items to Club Sandwich Non-Veg variant and Extra Cheese addon
       const invVariant = db
         .prepare(
           `INSERT INTO inventory_items (name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode)
-           VALUES ('Large Cup', 'pcs', 20, 500, 5, 'AUTO_SALE') RETURNING id`,
+           VALUES ('Chicken Club Pack', 'pcs', 20, 500, 5, 'AUTO_SALE') RETURNING id`,
         )
         .get() as { id: number };
       const invAddon = db
         .prepare(
           `INSERT INTO inventory_items (name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode)
-           VALUES ('Espresso Pod', 'pcs', 30, 1000, 5, 'AUTO_SALE') RETURNING id`,
+           VALUES ('Cheese Slice', 'pcs', 30, 1000, 5, 'AUTO_SALE') RETURNING id`,
         )
         .get() as { id: number };
 
-      db.prepare(`UPDATE menu_item_variants SET stock_item_id = ? WHERE id = ?`).run(invVariant.id, coldCoffeeLargeId);
-      db.prepare(`UPDATE addons SET stock_item_id = ? WHERE id = ?`).run(invAddon.id, extraEspressoId);
+      db.prepare(`UPDATE menu_item_variants SET stock_item_id = ? WHERE id = ?`).run(invVariant.id, clubNonVegId);
+      db.prepare(`UPDATE addons SET stock_item_id = ? WHERE id = ?`).run(invAddon.id, extraCheeseId);
 
-      // Immediate COUNTER_PAY checkout: 2 Large Cold Coffee (takeaway 19000) + 2*Extra Espresso (3000) = 44000
+      // Immediate COUNTER_PAY checkout: 2 Club Sandwich Non-Veg (13900) + 2*Extra Cheese (2000) = 35800
       const counterPaid = settleOrder(db, {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
         items: [
           {
-            menuItemId: coldCoffeeId,
-            variantId: coldCoffeeLargeId,
+            menuItemId: clubSandwichId,
+            variantId: clubNonVegId,
             qty: 2,
-            addons: [{ addonId: extraEspressoId, qtyPerItem: 2 }],
+            addons: [{ addonId: extraCheeseId, qtyPerItem: 2 }],
           },
         ],
-        payments: [{ method: 'CASH', amountPaise: 50000, cashTenderedPaise: 50000 }],
+        payments: [{ method: 'CASH', amountPaise: 35800, cashTenderedPaise: 40000 }],
         now: bizNow,
       });
 
       expect(counterPaid.order.invoice_number).toBe('RC/26-27/0001');
       expect(counterPaid.order.daily_token).toBe(1);
-      expect(counterPaid.order.total_paise).toBe(50000);
+      expect(counterPaid.order.total_paise).toBe(35800);
       expect(counterPaid.kots).toHaveLength(1);
 
-      const cupAfter = (
+      const packAfter = (
         db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(invVariant.id) as { current_qty: number }
       ).current_qty;
-      const podAfter = (
+      const sliceAfter = (
         db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(invAddon.id) as { current_qty: number }
       ).current_qty;
-      expect(cupAfter).toBe(18); // 20 - 2
-      expect(podAfter).toBe(26); // 30 - (2 * 2)
+      expect(packAfter).toBe(18); // 20 - 2
+      expect(sliceAfter).toBe(26); // 30 - (2 * 2)
 
       // ZOMATO order increments AGG_26-27 independently
       const zomato = settleOrder(db, {
         channel: 'ZOMATO',
         externalAggregatorId: '9102',
         staffId: cashierId,
-        items: [{ menuItemId: masalaChaiId, qty: 1 }],
+        items: [{ menuItemId: teaId, qty: 1 }],
         now: bizNow,
       });
       expect(zomato.order.gst_liability).toBe('AGGREGATOR_SEC_9_5');
@@ -768,7 +786,7 @@ describe('orderService lifecycle', () => {
   it('rejects mismatched item/variant/addons on orderItemId, cross-channel transitions, and non-4-digit aggregator codes', () => {
     const db = setupDb();
     try {
-      const { cashierId, coldCoffeeId, coldCoffeeLargeId, extraEspressoId, masalaChaiId } = getIds(db);
+      const { cashierId, clubSandwichId, clubNonVegId, extraCheeseId, teaId } = getIds(db);
 
       const t1 = saveOpenOrder(db, {
         channel: 'DINE_IN',
@@ -778,10 +796,10 @@ describe('orderService lifecycle', () => {
         now: bizNow,
         items: [
           {
-            menuItemId: coldCoffeeId,
-            variantId: coldCoffeeLargeId,
+            menuItemId: clubSandwichId,
+            variantId: clubNonVegId,
             qty: 1,
-            addons: [{ addonId: extraEspressoId, qtyPerItem: 1 }],
+            addons: [{ addonId: extraCheeseId, qtyPerItem: 1 }],
           },
         ],
       });
@@ -796,14 +814,14 @@ describe('orderService lifecycle', () => {
           tableNumber: 'T1',
           staffId: cashierId,
           now: bizNow,
-          items: [{ orderItemId: existingLine.id, menuItemId: masalaChaiId, qty: 1 }],
+          items: [{ orderItemId: existingLine.id, menuItemId: teaId, qty: 1 }],
         }),
       ).toThrow('ORDER_ITEM_MISMATCH');
 
       // 1b. Rejects mismatched variantId for existing orderItemId
-      const coldCoffeeRegular = db
-        .prepare(`SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND name = 'Regular'`)
-        .get(coldCoffeeId) as { id: number };
+      const clubVeg = db
+        .prepare(`SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND name = 'Veg'`)
+        .get(clubSandwichId) as { id: number };
       expect(() =>
         saveOpenOrder(db, {
           orderId: t1.id,
@@ -815,10 +833,10 @@ describe('orderService lifecycle', () => {
           items: [
             {
               orderItemId: existingLine.id,
-              menuItemId: coldCoffeeId,
-              variantId: coldCoffeeRegular.id,
+              menuItemId: clubSandwichId,
+              variantId: clubVeg.id,
               qty: 1,
-              addons: [{ addonId: extraEspressoId, qtyPerItem: 1 }],
+              addons: [{ addonId: extraCheeseId, qtyPerItem: 1 }],
             },
           ],
         }),
@@ -836,8 +854,8 @@ describe('orderService lifecycle', () => {
           items: [
             {
               orderItemId: existingLine.id,
-              menuItemId: coldCoffeeId,
-              variantId: coldCoffeeLargeId,
+              menuItemId: clubSandwichId,
+              variantId: clubNonVegId,
               qty: 1,
               addons: [],
             },
@@ -851,7 +869,7 @@ describe('orderService lifecycle', () => {
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
         now: bizNow,
-        items: [{ menuItemId: masalaChaiId, qty: 1 }],
+        items: [{ menuItemId: teaId, qty: 1 }],
       });
       expect(() => moveOrMergeTable(db, takeawayHold.id, 'T6', cashierId)).toThrow('MOVE_TABLE_REQUIRES_DINE_IN');
 
@@ -873,7 +891,7 @@ describe('orderService lifecycle', () => {
           tableNumber: 'T7',
           externalAggregatorId: '4821',
           staffId: cashierId,
-          items: [{ menuItemId: masalaChaiId, qty: 1 }],
+          items: [{ menuItemId: teaId, qty: 1 }],
           now: bizNow,
         }),
       ).toThrow('AGGREGATOR_CANNOT_HAVE_TABLE');
@@ -885,7 +903,7 @@ describe('orderService lifecycle', () => {
             channel: 'ZOMATO',
             externalAggregatorId: badCode,
             staffId: cashierId,
-            items: [{ menuItemId: masalaChaiId, qty: 1 }],
+            items: [{ menuItemId: teaId, qty: 1 }],
             now: bizNow,
           }),
         ).toThrow('INVALID_AGGREGATOR_ID');
