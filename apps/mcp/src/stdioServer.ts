@@ -28,13 +28,19 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26']);
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 const CHARACTER_LIMIT = 120_000;
 
 const ERROR_HINTS: Array<[RegExp, string]> = [
   [/INVALID_OWNER_PIN/, 'Incorrect Owner PIN. Ask the owner for their 4-8 digit Owner PIN and retry.'],
   [/INVALID_PIN/, 'Incorrect staff PIN. Verify the 4-8 digit PIN or call pos_list_staff with Owner PIN.'],
   [/ORDER_NOT_FOUND/, 'Order ID not found. Call pos_get_open_orders or pos_list_orders to inspect valid order IDs.'],
+  [/ORDER_NOT_INVOICED/, 'Order is still open and has no GST invoice yet. Call pos_print_proforma for a draft bill or pos_settle_order to settle it first.'],
+  [/CREDIT_NOTE_NOT_FOUND/, 'No Credit Note found for this order. Only voided invoiced orders have a Credit Note; call pos_void_order first if needed.'],
+  [/INVALID_OPEN_ORDER_CHANNEL/, 'Open tabs only support DINE_IN or TAKEAWAY. For SWIGGY/ZOMATO aggregator orders, call pos_settle_order directly.'],
+  [/INVALID_AGGREGATOR_ID/, 'Swiggy and Zomato orders require a 4-digit externalAggregatorId (e.g. "1234").'],
+  [/OUTBOX_ITEM_NOT_FOUND/, 'WhatsApp outbox ID not found. Call pos_list_whatsapp_outbox to check valid IDs.'],
+  [/INVALID_SETTING_KEY/, 'Unknown setting key in patch. Call pos_get_settings first to inspect valid RestaurantSettings keys.'],
   [/KOT_NOT_FOUND/, 'KOT ID not found for that order. Call pos_get_order or check pos_list_orders first.'],
   [/MENU_ITEM_NOT_FOUND/, 'Menu item ID not found. Call pos_get_catalog to list valid menu item IDs.'],
   [/ORDER_ALREADY_SETTLED/, 'This order is already settled. Use pos_void_order to issue a Credit Note instead.'],
@@ -146,13 +152,16 @@ export class RetroMcpServer {
             : typeof result === 'string'
               ? result
               : JSON.stringify(result, null, 2);
-        if (text.length > CHARACTER_LIMIT) {
+        const wasTruncated = text.length > CHARACTER_LIMIT;
+        if (wasTruncated) {
           text = `${text.slice(0, CHARACTER_LIMIT)}\n\n[Truncated at ${CHARACTER_LIMIT} chars — pass limit, offset, or filter arguments to narrow results.]`;
         }
         return formatResponse(id, {
           content: [{ type: 'text', text }],
           structuredContent:
-            result && typeof result === 'object' && !Array.isArray(result) ? result : undefined,
+            !wasTruncated && result && typeof result === 'object' && !Array.isArray(result)
+              ? result
+              : undefined,
         });
       } catch (err) {
         return formatResponse(id, {
@@ -167,7 +176,7 @@ export class RetroMcpServer {
   }
 }
 
-export function startStdioMcpServer(server: RetroMcpServer): void {
+export function startStdioMcpServer(server: RetroMcpServer, onClose?: () => void): void {
   const rl = readline.createInterface({
     input: process.stdin,
     crlfDelay: Infinity,
@@ -189,7 +198,11 @@ export function startStdioMcpServer(server: RetroMcpServer): void {
 
   rl.on('close', () => {
     void queue.finally(() => {
-      process.exit(0);
+      try {
+        onClose?.();
+      } finally {
+        process.exit(0);
+      }
     });
   });
 }

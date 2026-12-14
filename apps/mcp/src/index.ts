@@ -64,7 +64,7 @@ function main(): void {
     process.exit(0);
   });
 
-  startStdioMcpServer(server);
+  startStdioMcpServer(server, () => db.close());
 }
 
 main();

@@ -476,8 +476,32 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
           throw new Error('INVALID_ARGUMENT: "patch" must be an object.');
         }
+        const allowedSettingKeys = new Set([
+          'restaurant_name',
+          'address',
+          'phone',
+          'gstin',
+          'fssai_license',
+          'sac_code',
+          'place_of_supply',
+          'invoice_prefix',
+          'credit_note_prefix',
+          'aggregator_prefix',
+          'business_day_cutoff_hour',
+          'printer_name',
+          'currency_symbol',
+          'logo_path',
+          'backup_dir',
+          'backup_retention_days',
+          'relay_url',
+          'relay_secret',
+          'whatsapp_template_name',
+        ]);
         const patch: Partial<Record<keyof RestaurantSettings, string>> = {};
         for (const [k, v] of Object.entries(rawPatch as Record<string, unknown>)) {
+          if (!allowedSettingKeys.has(k)) {
+            throw new Error(`INVALID_SETTING_KEY: ${k}`);
+          }
           if (v !== undefined && v !== null) {
             patch[k as keyof RestaurantSettings] = String(v);
           }
@@ -668,12 +692,10 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           takeawayPricePaise: { type: ['number', 'null'] },
           swiggyPricePaise: { type: ['number', 'null'] },
           zomatoPricePaise: { type: ['number', 'null'] },
-          hasVariants: { type: 'boolean' },
           isVeg: { type: 'boolean' },
           isAvailable: { type: 'boolean' },
           stockItemId: { type: ['number', 'null'] },
           addonIds: { type: 'array', items: { type: 'number' } },
-          sortOrder: { type: 'number' },
           ownerPin: { type: 'string' },
         },
         required: ['categoryId', 'name', 'dineInPricePaise', 'ownerPin'],
@@ -939,8 +961,8 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           orderId: { type: 'number' },
-          channel: { type: 'string', enum: ['DINE_IN', 'TAKEAWAY', 'SWIGGY', 'ZOMATO'] },
-          orderMode: { type: 'string', enum: ['COUNTER_PAY', 'TABLE_TAB', 'AGGREGATOR'] },
+          channel: { type: 'string', enum: ['DINE_IN', 'TAKEAWAY'] },
+          orderMode: { type: 'string', enum: ['COUNTER_PAY', 'TABLE_TAB'] },
           tableNumber: { type: ['string', 'null'] },
           staffId: { type: 'number' },
           items: { type: 'array', items: { type: 'object' } },
@@ -1062,8 +1084,8 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           orderId: { type: 'number' },
-          channel: { type: 'string', enum: ['DINE_IN', 'TAKEAWAY', 'SWIGGY', 'ZOMATO'] },
-          orderMode: { type: 'string', enum: ['COUNTER_PAY', 'TABLE_TAB', 'AGGREGATOR'] },
+          channel: { type: 'string', enum: ['DINE_IN', 'TAKEAWAY'] },
+          orderMode: { type: 'string', enum: ['COUNTER_PAY', 'TABLE_TAB'] },
           tableNumber: { type: ['string', 'null'] },
           externalAggregatorId: { type: ['string', 'null'] },
           staffId: { type: 'number' },

@@ -385,4 +385,80 @@ describe('@retro/mcp POS server', () => {
       db.close();
     }
   });
+
+  it('enforces 2025-06-18 negotiation, truncation safety, strict schemas, setting key validation, and recovery hints', async () => {
+    const { server, db } = createTestServer();
+    try {
+      const initReply = JSON.parse(
+        (await server.handleMessage(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 10,
+            method: 'initialize',
+            params: { protocolVersion: '2025-06-18' },
+          }),
+        ))!,
+      );
+      expect(initReply.result.protocolVersion).toBe('2025-06-18');
+
+      // Truncated responses must not leak untruncated structuredContent
+      const bigServer = new RetroMcpServer(
+        { name: 'retro-pos-mcp-server', version: '0.1.0' },
+        [
+          {
+            name: 'big_tool',
+            title: 'Big Tool',
+            description: 'Returns oversized payload',
+            annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+            inputSchema: { type: 'object', properties: {} },
+            handler: () => ({ blob: 'a'.repeat(130_000) }),
+          },
+        ],
+      );
+      const bigReply = JSON.parse(
+        (await bigServer.handleMessage(
+          JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'big_tool', arguments: {} } }),
+        ))!,
+      );
+      expect(bigReply.result.content[0].text).toContain('[Truncated at');
+      expect(bigReply.result.structuredContent).toBeUndefined();
+
+      // Schema accuracy for open orders and menu item fields
+      const listReply = JSON.parse(
+        (await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/list' })))!,
+      );
+      const byName = new Map(
+        (listReply.result.tools as Array<{ name: string; inputSchema: { properties: Record<string, any> } }>).map(
+          (t) => [t.name, t.inputSchema.properties],
+        ),
+      );
+      expect(byName.get('pos_save_open_order')?.channel.enum).toEqual(['DINE_IN', 'TAKEAWAY']);
+      expect(byName.get('pos_save_open_order')?.orderMode.enum).toEqual(['COUNTER_PAY', 'TABLE_TAB']);
+      expect(byName.get('pos_upsert_menu_item')?.hasVariants).toBeUndefined();
+      expect(byName.get('pos_upsert_menu_item')?.sortOrder).toBeUndefined();
+
+      // Unknown setting key must fail cleanly rather than silently succeeding
+      const badSetting = await callTool(server, 'pos_update_settings', {
+        ownerPin: '1234',
+        patch: { bogus_setting_key: 'xyz' },
+      });
+      expect(badSetting.isError).toBe(true);
+      expect(badSetting.rawText).toContain('INVALID_SETTING_KEY');
+
+      // Open order reprint must include actionable guidance
+      const catalog = await callTool(server, 'pos_get_catalog', {});
+      const openOrder = await callTool(server, 'pos_save_open_order', {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T2',
+        staffId: 1,
+        items: [{ menuItemId: catalog.data.items[0].id, qty: 1 }],
+      });
+      const badReprint = await callTool(server, 'pos_reprint_bill', { orderId: openOrder.data.order.id });
+      expect(badReprint.isError).toBe(true);
+      expect(badReprint.rawText).toContain('pos_print_proforma');
+    } finally {
+      db.close();
+    }
+  });
 });
