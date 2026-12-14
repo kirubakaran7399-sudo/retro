@@ -341,6 +341,99 @@ export const DEFAULT_RETRO_MENU: MenuImportPayload = {
   ],
 };
 
+function nullToUndefined<T>(value: T | null | undefined): T | undefined {
+  return value === null ? undefined : value;
+}
+
+/**
+ * Normalizes snake_case JSON menu import payloads (with nullable optional prices)
+ * into the canonical camelCase MenuImportPayload shape.
+ */
+function normalizeMenuImportPayload(raw: MenuImportPayload): MenuImportPayload {
+  if (!raw || typeof raw !== 'object') {
+    return raw;
+  }
+
+  const record = raw as unknown as Record<string, unknown>;
+
+  const categories = Array.isArray(record.categories)
+    ? record.categories.map((cat) => {
+        if (!cat || typeof cat !== 'object') return cat;
+        const c = cat as Record<string, unknown>;
+        return {
+          name: c.name as string,
+          sortOrder: (c.sortOrder ?? c.sort_order) as number | undefined,
+        };
+      })
+    : (record.categories as MenuImportPayload['categories']);
+
+  const addons = Array.isArray(record.addons)
+    ? record.addons.map((addon) => {
+        if (!addon || typeof addon !== 'object') return addon;
+        const a = addon as Record<string, unknown>;
+        return {
+          name: a.name as string,
+          pricePaise: (a.pricePaise ?? a.price_paise) as number,
+          isGlobal: (a.isGlobal ?? a.is_global) as boolean | undefined,
+          sortOrder: (a.sortOrder ?? a.sort_order) as number | undefined,
+        };
+      })
+    : (record.addons as MenuImportPayload['addons']);
+
+  const items = Array.isArray(record.items)
+    ? record.items.map((itemEntry) => {
+        if (!itemEntry || typeof itemEntry !== 'object') return itemEntry;
+        const e = itemEntry as Record<string, unknown>;
+        const rawVariants = e.variants;
+        const variants = Array.isArray(rawVariants)
+          ? rawVariants.map((variant) => {
+              if (!variant || typeof variant !== 'object') return variant;
+              const v = variant as Record<string, unknown>;
+              return {
+                name: v.name as string,
+                dineInPricePaise: (v.dineInPricePaise ?? v.dine_in_price_paise) as number,
+                takeawayPricePaise: nullToUndefined(
+                  (v.takeawayPricePaise ?? v.takeaway_price_paise) as number | null | undefined,
+                ),
+                swiggyPricePaise: nullToUndefined(
+                  (v.swiggyPricePaise ?? v.swiggy_price_paise) as number | null | undefined,
+                ),
+                zomatoPricePaise: nullToUndefined(
+                  (v.zomatoPricePaise ?? v.zomato_price_paise) as number | null | undefined,
+                ),
+                sortOrder: (v.sortOrder ?? v.sort_order) as number | undefined,
+              };
+            })
+          : (rawVariants as MenuImportVariantPayload[] | undefined);
+
+        return {
+          category: e.category as string,
+          name: e.name as string,
+          shortCode: (e.shortCode ?? e.short_code) as string | null | undefined,
+          dineInPricePaise: (e.dineInPricePaise ?? e.dine_in_price_paise) as number,
+          takeawayPricePaise: nullToUndefined(
+            (e.takeawayPricePaise ?? e.takeaway_price_paise) as number | null | undefined,
+          ),
+          swiggyPricePaise: nullToUndefined(
+            (e.swiggyPricePaise ?? e.swiggy_price_paise) as number | null | undefined,
+          ),
+          zomatoPricePaise: nullToUndefined(
+            (e.zomatoPricePaise ?? e.zomato_price_paise) as number | null | undefined,
+          ),
+          sortOrder: (e.sortOrder ?? e.sort_order) as number | undefined,
+          variants,
+          addonNames: (e.addonNames ?? e.allowed_addons) as string[] | undefined,
+        };
+      })
+    : (record.items as MenuImportPayload['items']);
+
+  return {
+    categories,
+    addons,
+    items,
+  };
+}
+
 function assertNonNegativeInt(value: number | undefined, fieldLabel: string): void {
   if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
     throw new Error(`INVALID_PAISE_PRICE: ${fieldLabel} must be a non-negative integer`);
@@ -420,7 +513,8 @@ function validateMenuPayload(payload: MenuImportPayload): void {
  * Idempotently imports categories, add-ons, menu items, and variants into SQLite inside one transaction.
  */
 export function importMenuFromJson(db: Database.Database, payload: MenuImportPayload): ImportStats {
-  validateMenuPayload(payload);
+  const normalizedPayload = normalizeMenuImportPayload(payload);
+  validateMenuPayload(normalizedPayload);
 
   const tx = db.transaction((data: MenuImportPayload): ImportStats => {
     const upsertCategory = db.prepare(`
@@ -595,7 +689,7 @@ export function importMenuFromJson(db: Database.Database, payload: MenuImportPay
     };
   });
 
-  return tx(payload);
+  return tx(normalizedPayload);
 }
 
 function parseCsvRows(csvText: string): string[][] {

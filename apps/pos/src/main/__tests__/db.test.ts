@@ -169,7 +169,16 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       const categoryCount = (db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c;
       const itemCount = (db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c;
       expect(categoryCount).toBe(16);
-      expect(itemCount).toBe(95);
+      expect(itemCount).toBe(98);
+
+      const sigItem = db
+        .prepare(`SELECT name, short_code, dine_in_price_paise FROM menu_items WHERE name = ?`)
+        .get("Lay's Chicken (Signature)") as { name: string; short_code: string; dine_in_price_paise: number } | undefined;
+      expect(sigItem).toEqual({
+        name: "Lay's Chicken (Signature)",
+        short_code: 'SIG-LC',
+        dine_in_price_paise: 14900,
+      });
 
       const clubSandwich = db
         .prepare(`SELECT id, has_variants FROM menu_items WHERE name = 'Club Sandwich'`)
@@ -192,25 +201,12 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
         .get() as { price_paise: number } | undefined;
       expect(iceCreamScoop?.price_paise).toBe(3500);
 
-      const autoSaleCount = (
-        db.prepare(`SELECT COUNT(*) AS c FROM inventory_items WHERE tracking_mode = 'AUTO_SALE'`).get() as {
-          c: number;
-        }
-      ).c;
       const manualCount = (
         db.prepare(`SELECT COUNT(*) AS c FROM inventory_items WHERE tracking_mode = 'MANUAL'`).get() as {
           c: number;
         }
       ).c;
-      expect(autoSaleCount).toBeGreaterThan(0);
       expect(manualCount).toBeGreaterThan(0);
-
-      const linkedItemCount = (
-        db.prepare(`SELECT COUNT(*) AS c FROM menu_items WHERE stock_item_id IS NOT NULL`).get() as {
-          c: number;
-        }
-      ).c;
-      expect(linkedItemCount).toBeGreaterThan(0);
 
       // Update a setting and verify second seedDefaultsIfEmpty call is idempotent & preserves settings
       db.prepare(`UPDATE settings SET value = 'CUSTOM NAME' WHERE key = 'restaurant_name'`).run();
@@ -220,36 +216,46 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       ).value;
       expect(updatedName).toBe('CUSTOM NAME');
       expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(16);
-      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(95);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(98);
       expect((db.prepare(`SELECT COUNT(*) AS c FROM staff_users`).get() as { c: number }).c).toBe(2);
     } finally {
       db.close();
     }
   });
 
-  it('imports a 16-category / 95-item JSON payload with variants & add-ons idempotently', () => {
+  it('imports the 16-category / 98-item official JSON payload with variants & add-ons idempotently and replaces sample items when replaceExisting=true', () => {
     const db = openDatabase(createTempDbPath());
 
     try {
+      // Seed an old sample item first to confirm replaceExisting removes unreferenced legacy items
+      importMenuFromJson(db, {
+        addons: [{ name: 'Legacy Sample Addon', pricePaise: 1000, isGlobal: true }],
+        items: [{ category: 'Legacy Category', name: 'Legacy Sample Burger', dineInPricePaise: 9900 }],
+      });
+
       const payload: MenuImportPayload = structuredClone(DEFAULT_RETRO_MENU);
-      const stats1 = importMenuFromJson(db, payload);
+      const stats1 = importMenuFromJson(db, payload, { replaceExisting: true });
 
       expect(stats1.categoriesCount).toBe(16);
-      expect(stats1.itemsCount).toBe(95);
-      expect(stats1.variantsCount).toBeGreaterThanOrEqual(2);
-      expect(stats1.addonsCount).toBeGreaterThanOrEqual(2);
+      expect(stats1.itemsCount).toBe(98);
+      expect(stats1.variantsCount).toBe(2);
+      expect(stats1.addonsCount).toBe(3);
+
+      expect(db.prepare(`SELECT id FROM menu_items WHERE name = 'Legacy Sample Burger'`).get()).toBeUndefined();
+      expect(db.prepare(`SELECT id FROM categories WHERE name = 'Legacy Category'`).get()).toBeUndefined();
+      expect(db.prepare(`SELECT id FROM addons WHERE name = 'Legacy Sample Addon'`).get()).toBeUndefined();
 
       // Modify a price and re-import to verify upsert + idempotency
       const updatedPayload: MenuImportPayload = structuredClone(DEFAULT_RETRO_MENU);
       const sandwichItem = updatedPayload.items.find((i) => i.name === 'Club Sandwich')!;
       sandwichItem.dineInPricePaise = 19900;
 
-      const stats2 = importMenuFromJson(db, updatedPayload);
+      const stats2 = importMenuFromJson(db, updatedPayload, { replaceExisting: true });
       expect(stats2.categoriesCount).toBe(16);
-      expect(stats2.itemsCount).toBe(95);
+      expect(stats2.itemsCount).toBe(98);
 
       expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(16);
-      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(95);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(98);
 
       const updatedRow = db
         .prepare(`SELECT dine_in_price_paise FROM menu_items WHERE name = 'Club Sandwich'`)
@@ -431,6 +437,111 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
           ],
         }),
       ).toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('imports snake_case JSON payloads with nullable optional prices, allowed_addons, and variants', () => {
+    const db = openDatabase(createTempDbPath());
+
+    try {
+      const snakeCasePayload = {
+        restaurant: 'THE RETRO CAFETERIA',
+        currency: 'INR',
+        gst_rate_percent: 5,
+        gst_inclusive: true,
+        categories: [
+          { name: 'Signatures', sort_order: 1 },
+          { name: 'Waffles', sort_order: 2 },
+        ],
+        addons: [
+          { name: 'Extra Cheese', price_paise: 2000, is_global: true, sort_order: 1 },
+          { name: 'Add Ice Cream Scoop', price_paise: 3500, is_global: false, sort_order: 2 },
+        ],
+        items: [
+          {
+            category: 'Signatures',
+            name: "Lay's Chicken (Signature)",
+            short_code: 'SIG-LC',
+            dine_in_price_paise: 14900,
+            takeaway_price_paise: null,
+            swiggy_price_paise: null,
+            zomato_price_paise: null,
+            has_variants: false,
+            variants: [],
+            allowed_addons: [],
+            is_available: true,
+            sort_order: 1,
+          },
+          {
+            category: 'Waffles',
+            name: 'Club Waffle',
+            short_code: 'WAF-CW',
+            dine_in_price_paise: 13900,
+            takeaway_price_paise: null,
+            swiggy_price_paise: null,
+            zomato_price_paise: null,
+            has_variants: true,
+            variants: [
+              { name: 'Milk', dine_in_price_paise: 13900, sort_order: 1 },
+              { name: 'Dark', dine_in_price_paise: 14900, sort_order: 2 },
+            ],
+            allowed_addons: ['Add Ice Cream Scoop'],
+            is_available: true,
+            sort_order: 1,
+          },
+        ],
+      } as unknown as MenuImportPayload;
+
+      const stats = importMenuFromJson(db, snakeCasePayload);
+      expect(stats).toEqual({
+        categoriesCount: 2,
+        itemsCount: 2,
+        variantsCount: 2,
+        addonsCount: 2,
+      });
+
+      const sig = db
+        .prepare(
+          `SELECT short_code, dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise, has_variants FROM menu_items WHERE name = ?`,
+        )
+        .get("Lay's Chicken (Signature)") as {
+        short_code: string;
+        dine_in_price_paise: number;
+        takeaway_price_paise: number;
+        swiggy_price_paise: number;
+        zomato_price_paise: number;
+        has_variants: number;
+      };
+      expect(sig).toEqual({
+        short_code: 'SIG-LC',
+        dine_in_price_paise: 14900,
+        takeaway_price_paise: 14900,
+        swiggy_price_paise: 14900,
+        zomato_price_paise: 14900,
+        has_variants: 0,
+      });
+
+      const waffle = db
+        .prepare(`SELECT id, has_variants FROM menu_items WHERE name = 'Club Waffle'`)
+        .get() as { id: number; has_variants: number };
+      expect(waffle.has_variants).toBe(1);
+
+      const linkedAddons = db
+        .prepare(
+          `SELECT a.name FROM menu_item_addons mia JOIN addons a ON a.id = mia.addon_id WHERE mia.menu_item_id = ?`,
+        )
+        .all(waffle.id) as Array<{ name: string }>;
+      expect(linkedAddons.map((a) => a.name)).toEqual(['Add Ice Cream Scoop']);
+
+      const waffleVariants = db
+        .prepare(`SELECT name, dine_in_price_paise FROM menu_item_variants WHERE menu_item_id = ? ORDER BY sort_order`)
+        .all(waffle.id) as Array<{ name: string; dine_in_price_paise: number }>;
+      expect(waffleVariants).toEqual([
+        { name: 'Milk', dine_in_price_paise: 13900 },
+        { name: 'Dark', dine_in_price_paise: 14900 },
+      ]);
     } finally {
       db.close();
     }

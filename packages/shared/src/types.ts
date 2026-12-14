@@ -307,6 +307,7 @@ export interface MenuImportItemPayload {
   swiggyPricePaise?: number;
   zomatoPricePaise?: number;
   sortOrder?: number;
+  isAvailable?: boolean;
   variants?: MenuImportVariantPayload[];
   addonNames?: string[];
 }
