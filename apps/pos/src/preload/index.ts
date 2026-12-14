@@ -6,11 +6,13 @@ const posApi: PosApi = {
   verifyOwnerPin: (pin) => ipcRenderer.invoke('auth:verifyOwnerPin', pin),
   updateStaffPin: (targetStaffId, newPin, ownerPin) =>
     ipcRenderer.invoke('auth:updateStaffPin', targetStaffId, newPin, ownerPin),
-  listStaff: () => ipcRenderer.invoke('staff:list'),
+  listStaff: (ownerPin) => ipcRenderer.invoke('staff:list', ownerPin),
 
   getCatalog: () => ipcRenderer.invoke('menu:getCatalog'),
   upsertCategory: (input) => ipcRenderer.invoke('menu:upsertCategory', input),
   upsertMenuItem: (input) => ipcRenderer.invoke('menu:upsertMenuItem', input),
+  upsertMenuItemVariant: (input) => ipcRenderer.invoke('menu:upsertVariant', input),
+  upsertAddon: (input) => ipcRenderer.invoke('menu:upsertAddon', input),
   toggleMenuItemAvailability: (menuItemId, isAvailable, ownerPin) =>
     ipcRenderer.invoke('menu:toggleAvailability', menuItemId, isAvailable, ownerPin),
   importMenuFromJson: (payload, ownerPin) =>
@@ -35,23 +37,25 @@ const posApi: PosApi = {
 
   lookupCustomerByPhone: (phone) => ipcRenderer.invoke('customers:lookupByPhone', phone),
   getSettings: () => ipcRenderer.invoke('settings:get'),
+  getOwnerSettings: (ownerPin) => ipcRenderer.invoke('settings:getOwner', ownerPin),
   updateSettings: (patch, ownerPin) => ipcRenderer.invoke('settings:update', patch, ownerPin),
 
-  getInventorySummary: () => ipcRenderer.invoke('inventory:getSummary'),
+  getInventorySummary: (ownerPin) => ipcRenderer.invoke('inventory:getSummary', ownerPin),
   recordStockMovement: (input) => ipcRenderer.invoke('inventory:recordMovement', input),
   upsertInventoryItem: (input) => ipcRenderer.invoke('inventory:upsertItem', input),
 
-  getDailyReport: (businessDate) => ipcRenderer.invoke('reports:getDaily', businessDate),
-  getMonthlyReport: (yearMonth) => ipcRenderer.invoke('reports:getMonthly', yearMonth),
-  exportReportCsv: (periodType, periodValue, saveWithDialog) =>
-    ipcRenderer.invoke('reports:exportCsv', periodType, periodValue, saveWithDialog),
+  getDailyReport: (businessDate, ownerPin) => ipcRenderer.invoke('reports:getDaily', businessDate, ownerPin),
+  getMonthlyReport: (yearMonth, ownerPin) => ipcRenderer.invoke('reports:getMonthly', yearMonth, ownerPin),
+  exportReportCsv: (periodType, periodValue, ownerPin, saveWithDialog) =>
+    ipcRenderer.invoke('reports:exportCsv', periodType, periodValue, ownerPin, saveWithDialog),
 
-  runBackupNow: (backupDir, retentionDays) =>
-    ipcRenderer.invoke('backup:runNow', backupDir, retentionDays),
+  runBackupNow: (ownerPin, backupDir, retentionDays) =>
+    ipcRenderer.invoke('backup:runNow', ownerPin, backupDir, retentionDays),
 
   printProforma: (orderId) => ipcRenderer.invoke('print:proforma', orderId),
   reprintBill: (orderId) => ipcRenderer.invoke('print:reprintBill', orderId),
   reprintKot: (orderId, kotId) => ipcRenderer.invoke('print:reprintKot', orderId, kotId),
+  reprintCreditNote: (orderId) => ipcRenderer.invoke('print:reprintCreditNote', orderId),
   testPrint: () => ipcRenderer.invoke('print:testPrint'),
   retryPrint: (rawBase64, label) => ipcRenderer.invoke('print:retry', rawBase64, label),
 

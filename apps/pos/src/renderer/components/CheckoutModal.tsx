@@ -22,6 +22,7 @@ export interface CheckoutConfirmPayload {
 }
 
 interface CheckoutModalProps {
+  isOpen?: boolean;
   channel: Channel;
   currencySymbol: string;
   subtotalPaise: number;
@@ -32,6 +33,7 @@ interface CheckoutModalProps {
   tableNumber: string | null;
   onCancel: () => void;
   onConfirmSettle: (payload: CheckoutConfirmPayload) => Promise<void>;
+  onSubmittingChange?: (submitting: boolean) => void;
 }
 
 const CASH_DENOMINATIONS = [100, 200, 500, 1000, 2000] as const;
@@ -49,6 +51,7 @@ function formatPaiseToInput(paise: number): string {
 }
 
 export function CheckoutModal({
+  isOpen = true,
   channel,
   currencySymbol,
   subtotalPaise,
@@ -59,6 +62,7 @@ export function CheckoutModal({
   tableNumber,
   onCancel,
   onConfirmSettle,
+  onSubmittingChange,
 }: CheckoutModalProps) {
   const isAggregator = channel === 'SWIGGY' || channel === 'ZOMATO';
   const gstLiability: GstLiability = isAggregator ? 'AGGREGATOR_SEC_9_5' : 'RESTAURANT_5PCT';
@@ -102,12 +106,25 @@ export function CheckoutModal({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
+  const cashEditedRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const needsOwnerPinForDiscount =
     discountPaise > 0 && (discountPaise !== initialDiscountPaise || !existingDiscountApproved);
 
   const cashTenderedPaise = parseRupeesToPaise(cashTenderedRupees);
   const changeDuePaise = Math.max(0, cashTenderedPaise - totals.totalPaise);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    cashEditedRef.current = false;
+    dialogRef.current?.focus();
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || cashEditedRef.current) return;
+    setCashTenderedRupees(formatPaiseToInput(totals.totalPaise));
+  }, [isOpen, totals.totalPaise]);
 
   useEffect(() => {
     const currentCashP = parseRupeesToPaise(splitCashRupees);
@@ -156,6 +173,11 @@ export function CheckoutModal({
     setSplitCashRupees(formatPaiseToInput(remP));
   }
 
+  function handleClose() {
+    if (isSubmittingRef.current || submitting) return;
+    onCancel();
+  }
+
   async function handleConfirmSettle() {
     if (isSubmittingRef.current) {
       return;
@@ -175,6 +197,7 @@ export function CheckoutModal({
       }
       isSubmittingRef.current = true;
       setSubmitting(true);
+      onSubmittingChange?.(true);
       try {
         await onConfirmSettle({
           packagingPaise,
@@ -195,6 +218,7 @@ export function CheckoutModal({
         setError(err instanceof Error ? err.message : 'Settlement failed');
         isSubmittingRef.current = false;
         setSubmitting(false);
+        onSubmittingChange?.(false);
       }
       return;
     }
@@ -243,6 +267,7 @@ export function CheckoutModal({
 
     isSubmittingRef.current = true;
     setSubmitting(true);
+    onSubmittingChange?.(true);
     try {
       await onConfirmSettle({
         packagingPaise,
@@ -257,29 +282,58 @@ export function CheckoutModal({
       setError(err instanceof Error ? err.message : 'Settlement failed');
       isSubmittingRef.current = false;
       setSubmitting(false);
+      onSubmittingChange?.(false);
     }
   }
+
+  const handleConfirmSettleRef = useRef(handleConfirmSettle);
+  handleConfirmSettleRef.current = handleConfirmSettle;
+
+  const handleCloseRef = useRef(handleClose);
+  handleCloseRef.current = handleClose;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const insideThisDialog = Boolean(target && dialogRef.current?.contains(target));
+      const insideOtherDialog = Boolean(
+        target?.closest?.('[role="dialog"]') && !insideThisDialog,
+      );
+      if (insideOtherDialog) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        handleCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Enter') return;
+      if (
+        target instanceof HTMLButtonElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLAnchorElement ||
+        Boolean(target?.closest?.('button, textarea, a'))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      void handleConfirmSettleRef.current();
+    };
+    window.addEventListener('keydown', handleWindowKeyDown);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Checkout"
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            if (
-              e.target instanceof HTMLButtonElement ||
-              e.target instanceof HTMLTextAreaElement ||
-              Boolean((e.target as Element | null)?.closest?.('button, textarea'))
-            ) {
-              return;
-            }
-            e.preventDefault();
-            void handleConfirmSettle();
-          }
-        }}
-        className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl max-h-[92vh] overflow-y-auto"
+        className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl max-h-[92vh] overflow-y-auto focus:outline-none"
       >
         <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
           <div>
@@ -295,8 +349,9 @@ export function CheckoutModal({
           <button
             type="button"
             aria-label="Close checkout"
-            onClick={onCancel}
-            className="text-slate-400 hover:text-white p-1"
+            disabled={submitting}
+            onClick={handleClose}
+            className="text-slate-400 hover:text-white p-1 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-5 h-5" />
           </button>
@@ -509,7 +564,10 @@ export function CheckoutModal({
                         min="0"
                         step="1"
                         value={cashTenderedRupees}
-                        onChange={(e) => setCashTenderedRupees(e.target.value)}
+                        onChange={(e) => {
+                          cashEditedRef.current = true;
+                          setCashTenderedRupees(e.target.value);
+                        }}
                         className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-base font-bold text-white"
                       />
                     </div>
@@ -517,7 +575,10 @@ export function CheckoutModal({
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setCashTenderedRupees(formatPaiseToInput(totals.totalPaise))}
+                        onClick={() => {
+                          cashEditedRef.current = false;
+                          setCashTenderedRupees(formatPaiseToInput(totals.totalPaise));
+                        }}
                         className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200"
                       >
                         Exact
@@ -526,7 +587,10 @@ export function CheckoutModal({
                         <button
                           key={denom}
                           type="button"
-                          onClick={() => setCashTenderedRupees(String(denom))}
+                          onClick={() => {
+                            cashEditedRef.current = true;
+                            setCashTenderedRupees(String(denom));
+                          }}
                           className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200"
                         >
                           ₹{denom}
@@ -646,9 +710,9 @@ export function CheckoutModal({
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={onCancel}
+                onClick={handleClose}
                 disabled={submitting}
-                className="px-4 py-2.5 rounded-xl border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                className="px-4 py-2.5 rounded-xl border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Cancel (Esc)
               </button>

@@ -146,7 +146,32 @@ export interface UpsertMenuItemInputDto {
   takeawayPricePaise: number;
   swiggyPricePaise: number;
   zomatoPricePaise: number;
+  stockItemId?: number | null;
+  addonIds?: number[];
   isAvailable: boolean;
+  ownerPin: string;
+}
+
+export interface UpsertVariantInputDto {
+  id?: number;
+  menuItemId: number;
+  name: string;
+  dineInPricePaise: number;
+  takeawayPricePaise?: number;
+  swiggyPricePaise?: number;
+  zomatoPricePaise?: number;
+  stockItemId?: number | null;
+  isActive?: boolean;
+  ownerPin: string;
+}
+
+export interface UpsertAddonInputDto {
+  id?: number;
+  name: string;
+  pricePaise: number;
+  stockItemId?: number | null;
+  isGlobal: boolean;
+  isActive?: boolean;
   ownerPin: string;
 }
 
@@ -154,11 +179,13 @@ export interface PosApi {
   verifyPin(pin: string): Promise<StaffSession | null>;
   verifyOwnerPin(pin: string): Promise<StaffUser | null>;
   updateStaffPin(targetStaffId: number, newPin: string, ownerPin: string): Promise<void>;
-  listStaff(): Promise<StaffUser[]>;
+  listStaff(ownerPin: string): Promise<StaffUser[]>;
 
   getCatalog(): Promise<CatalogData>;
   upsertCategory(input: { id?: number; name: string; sortOrder?: number; ownerPin: string }): Promise<Category>;
   upsertMenuItem(input: UpsertMenuItemInputDto): Promise<MenuItem>;
+  upsertMenuItemVariant(input: UpsertVariantInputDto): Promise<MenuItemVariant>;
+  upsertAddon(input: UpsertAddonInputDto): Promise<Addon>;
   toggleMenuItemAvailability(menuItemId: number, isAvailable: boolean, ownerPin: string): Promise<void>;
   importMenuFromJson(payload: MenuImportPayload, ownerPin: string): Promise<ImportStats>;
   importMenuFromCsv(csvText: string, ownerPin: string): Promise<ImportStats>;
@@ -187,9 +214,10 @@ export interface PosApi {
 
   lookupCustomerByPhone(phone: string): Promise<Customer | null>;
   getSettings(): Promise<RestaurantSettings>;
+  getOwnerSettings(ownerPin: string): Promise<RestaurantSettings>;
   updateSettings(patch: Partial<Record<keyof RestaurantSettings, string>>, ownerPin: string): Promise<RestaurantSettings>;
 
-  getInventorySummary(): Promise<InventorySummaryDto>;
+  getInventorySummary(ownerPin: string): Promise<InventorySummaryDto>;
   recordStockMovement(input: {
     inventoryItemId: number;
     movementType: 'PURCHASE' | 'WASTAGE' | 'ADJUSTMENT';
@@ -209,19 +237,21 @@ export interface PosApi {
     ownerPin: string;
   }): Promise<InventoryItem>;
 
-  getDailyReport(businessDate: string): Promise<SalesReportDto>;
-  getMonthlyReport(yearMonth: string): Promise<SalesReportDto>;
+  getDailyReport(businessDate: string, ownerPin: string): Promise<SalesReportDto>;
+  getMonthlyReport(yearMonth: string, ownerPin: string): Promise<SalesReportDto>;
   exportReportCsv(
     periodType: 'DAILY' | 'MONTHLY',
     periodValue: string,
+    ownerPin: string,
     saveWithDialog?: boolean,
   ): Promise<{ csv: string; savedPath?: string }>;
 
-  runBackupNow(backupDir?: string, retentionDays?: number): Promise<string>;
+  runBackupNow(ownerPin: string, backupDir?: string, retentionDays?: number): Promise<string>;
 
   printProforma(orderId: number): Promise<PrintJobOutcome[]>;
   reprintBill(orderId: number): Promise<PrintJobOutcome[]>;
   reprintKot(orderId: number, kotId: number): Promise<PrintJobOutcome[]>;
+  reprintCreditNote(orderId: number): Promise<PrintJobOutcome[]>;
   testPrint(): Promise<PrintJobOutcome[]>;
   retryPrint(rawBase64: string, label: string): Promise<PrintJobOutcome>;
 

@@ -21,7 +21,9 @@ import type {
   CatalogData,
   MenuItemWithDetails,
   OrderHistoryEntry,
+  UpsertAddonInputDto,
   UpsertMenuItemInputDto,
+  UpsertVariantInputDto,
 } from '../../shared/posApi';
 import { DEFAULT_SETTINGS } from '../db/seed';
 import { verifyOwnerPin } from './authService';
@@ -123,6 +125,25 @@ export function updateRestaurantSettings(
 ): RestaurantSettings {
   const tx = db.transaction(() => {
     requireOwner(db, ownerPin);
+    if (patch.restaurant_name !== undefined && !patch.restaurant_name.trim()) {
+      throw new Error('RESTAURANT_NAME_REQUIRED');
+    }
+    if (patch.printer_name !== undefined && !patch.printer_name.trim()) {
+      throw new Error('PRINTER_NAME_REQUIRED');
+    }
+    if (patch.business_day_cutoff_hour !== undefined) {
+      const cutoff = Number(patch.business_day_cutoff_hour);
+      if (!Number.isInteger(cutoff) || cutoff < 0 || cutoff > 23) {
+        throw new Error('INVALID_CUTOFF_HOUR');
+      }
+    }
+    if (patch.backup_retention_days !== undefined) {
+      const retention = Number(patch.backup_retention_days);
+      if (!Number.isInteger(retention) || retention < 1) {
+        throw new Error('INVALID_BACKUP_RETENTION');
+      }
+    }
+
     const allowedKeys = new Set(Object.keys(DEFAULT_SETTINGS));
     const upsert = db.prepare(
       `INSERT INTO settings (key, value) VALUES (?, ?)
@@ -145,6 +166,7 @@ export function listActiveStaff(db: Database.Database): StaffUser[] {
     .prepare(
       `SELECT id, name, role, is_active, created_at
        FROM staff_users
+       WHERE is_active = 1
        ORDER BY id ASC`,
     )
     .all() as Array<{ id: number; name: string; role: StaffRole; is_active: number; created_at: string }>;
@@ -278,6 +300,13 @@ export function upsertCategory(
   return tx();
 }
 
+function assertValidPaise(value: number, label: string): number {
+  if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value)) {
+    throw new Error(`INVALID_PAISE_PRICE: ${label}`);
+  }
+  return value;
+}
+
 export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInputDto): MenuItem {
   const tx = db.transaction(() => {
     requireOwner(db, input.ownerPin);
@@ -286,8 +315,22 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
       throw new Error('MENU_ITEM_NAME_REQUIRED');
     }
 
+    const dineIn = assertValidPaise(input.dineInPricePaise, 'dineInPricePaise');
+    const takeaway = assertValidPaise(input.takeawayPricePaise, 'takeawayPricePaise');
+    const swiggy = assertValidPaise(input.swiggyPricePaise, 'swiggyPricePaise');
+    const zomato = assertValidPaise(input.zomatoPricePaise, 'zomatoPricePaise');
     const shortCode = input.shortCode?.trim() ? input.shortCode.trim().toUpperCase() : null;
+    const stockItemId = input.stockItemId ?? null;
     const isAvailable = input.isAvailable ? 1 : 0;
+
+    if (shortCode) {
+      const clash = db
+        .prepare(`SELECT id FROM menu_items WHERE UPPER(short_code) = ? AND id != ?`)
+        .get(shortCode, input.id ?? -1) as { id: number } | undefined;
+      if (clash) {
+        throw new Error(`SHORT_CODE_ALREADY_EXISTS: ${shortCode}`);
+      }
+    }
 
     let row: MenuItemRow | undefined;
     if (input.id !== undefined) {
@@ -297,7 +340,7 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
            SET category_id = ?, name = ?, short_code = ?,
                dine_in_price_paise = ?, takeaway_price_paise = ?,
                swiggy_price_paise = ?, zomato_price_paise = ?,
-               is_available = ?
+               stock_item_id = ?, is_available = ?
            WHERE id = ?
            RETURNING *`,
         )
@@ -305,10 +348,11 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
           input.categoryId,
           name,
           shortCode,
-          Math.round(input.dineInPricePaise),
-          Math.round(input.takeawayPricePaise),
-          Math.round(input.swiggyPricePaise),
-          Math.round(input.zomatoPricePaise),
+          dineIn,
+          takeaway,
+          swiggy,
+          zomato,
+          stockItemId,
           isAvailable,
           input.id,
         ) as MenuItemRow | undefined;
@@ -321,14 +365,15 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
           `INSERT INTO menu_items (
              category_id, name, short_code, has_variants,
              dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
-             is_available, sort_order
-           ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, 99)
+             stock_item_id, is_available, sort_order
+           ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 99)
            ON CONFLICT(category_id, name) DO UPDATE SET
              short_code = excluded.short_code,
              dine_in_price_paise = excluded.dine_in_price_paise,
              takeaway_price_paise = excluded.takeaway_price_paise,
              swiggy_price_paise = excluded.swiggy_price_paise,
              zomato_price_paise = excluded.zomato_price_paise,
+             stock_item_id = excluded.stock_item_id,
              is_available = excluded.is_available
            RETURNING *`,
         )
@@ -336,18 +381,143 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
           input.categoryId,
           name,
           shortCode,
-          Math.round(input.dineInPricePaise),
-          Math.round(input.takeawayPricePaise),
-          Math.round(input.swiggyPricePaise),
-          Math.round(input.zomatoPricePaise),
+          dineIn,
+          takeaway,
+          swiggy,
+          zomato,
+          stockItemId,
           isAvailable,
         ) as MenuItemRow;
+    }
+
+    if (input.addonIds !== undefined) {
+      db.prepare(`DELETE FROM menu_item_addons WHERE menu_item_id = ?`).run(row.id);
+      const insertLink = db.prepare(`INSERT OR IGNORE INTO menu_item_addons (menu_item_id, addon_id) VALUES (?, ?)`);
+      for (const addonId of input.addonIds) {
+        insertLink.run(row.id, addonId);
+      }
     }
 
     return {
       ...row,
       has_variants: row.has_variants === 1,
       is_available: row.is_available === 1,
+    };
+  });
+
+  return tx();
+}
+
+export function upsertMenuItemVariant(db: Database.Database, input: UpsertVariantInputDto): MenuItemVariant {
+  const tx = db.transaction(() => {
+    requireOwner(db, input.ownerPin);
+    const name = input.name.trim();
+    if (!name) {
+      throw new Error('VARIANT_NAME_REQUIRED');
+    }
+
+    const dineIn = assertValidPaise(input.dineInPricePaise, 'dineInPricePaise');
+    const takeaway = assertValidPaise(input.takeawayPricePaise ?? dineIn, 'takeawayPricePaise');
+    const swiggy = assertValidPaise(input.swiggyPricePaise ?? takeaway, 'swiggyPricePaise');
+    const zomato = assertValidPaise(input.zomatoPricePaise ?? swiggy, 'zomatoPricePaise');
+    const stockItemId = input.stockItemId ?? null;
+    const isActive = input.isActive === false ? 0 : 1;
+
+    let row: VariantRow | undefined;
+    if (input.id !== undefined) {
+      row = db
+        .prepare(
+          `UPDATE menu_item_variants
+           SET name = ?, dine_in_price_paise = ?, takeaway_price_paise = ?,
+               swiggy_price_paise = ?, zomato_price_paise = ?, stock_item_id = ?, is_active = ?
+           WHERE id = ? AND menu_item_id = ?
+           RETURNING *`,
+        )
+        .get(name, dineIn, takeaway, swiggy, zomato, stockItemId, isActive, input.id, input.menuItemId) as
+        | VariantRow
+        | undefined;
+      if (!row) {
+        throw new Error(`VARIANT_NOT_FOUND: ${input.id}`);
+      }
+    } else {
+      row = db
+        .prepare(
+          `INSERT INTO menu_item_variants (
+             menu_item_id, name, dine_in_price_paise, takeaway_price_paise,
+             swiggy_price_paise, zomato_price_paise, stock_item_id, sort_order, is_active
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 99, ?)
+           ON CONFLICT(menu_item_id, name) DO UPDATE SET
+             dine_in_price_paise = excluded.dine_in_price_paise,
+             takeaway_price_paise = excluded.takeaway_price_paise,
+             swiggy_price_paise = excluded.swiggy_price_paise,
+             zomato_price_paise = excluded.zomato_price_paise,
+             stock_item_id = excluded.stock_item_id,
+             is_active = excluded.is_active
+           RETURNING *`,
+        )
+        .get(input.menuItemId, name, dineIn, takeaway, swiggy, zomato, stockItemId, isActive) as VariantRow;
+    }
+
+    const activeCount = (
+      db
+        .prepare(`SELECT COUNT(*) AS cnt FROM menu_item_variants WHERE menu_item_id = ? AND is_active = 1`)
+        .get(input.menuItemId) as { cnt: number }
+    ).cnt;
+    db.prepare(`UPDATE menu_items SET has_variants = ? WHERE id = ?`).run(activeCount > 0 ? 1 : 0, input.menuItemId);
+
+    return {
+      ...row,
+      is_active: row.is_active === 1,
+    };
+  });
+
+  return tx();
+}
+
+export function upsertAddon(db: Database.Database, input: UpsertAddonInputDto): Addon {
+  const tx = db.transaction(() => {
+    requireOwner(db, input.ownerPin);
+    const name = input.name.trim();
+    if (!name) {
+      throw new Error('ADDON_NAME_REQUIRED');
+    }
+    const pricePaise = assertValidPaise(input.pricePaise, 'pricePaise');
+    const stockItemId = input.stockItemId ?? null;
+    const isGlobal = input.isGlobal ? 1 : 0;
+    const isActive = input.isActive === false ? 0 : 1;
+
+    let row: AddonRow | undefined;
+    if (input.id !== undefined) {
+      row = db
+        .prepare(
+          `UPDATE addons
+           SET name = ?, price_paise = ?, stock_item_id = ?, is_global = ?, is_active = ?
+           WHERE id = ?
+           RETURNING *`,
+        )
+        .get(name, pricePaise, stockItemId, isGlobal, isActive, input.id) as AddonRow | undefined;
+      if (!row) {
+        throw new Error(`ADDON_NOT_FOUND: ${input.id}`);
+      }
+    } else {
+      row = db
+        .prepare(
+          `INSERT INTO addons (name, price_paise, stock_item_id, is_global, is_active, sort_order)
+           VALUES (?, ?, ?, ?, ?, 99)
+           ON CONFLICT(name) DO UPDATE SET
+             price_paise = excluded.price_paise,
+             stock_item_id = excluded.stock_item_id,
+             is_global = excluded.is_global,
+             is_active = excluded.is_active
+           RETURNING *`,
+        )
+        .get(name, pricePaise, stockItemId, isGlobal, isActive) as AddonRow;
+    }
+
+    return {
+      ...row,
+      is_global: row.is_global === 1,
+      is_active: row.is_active === 1,
     };
   });
 

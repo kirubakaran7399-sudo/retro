@@ -448,6 +448,9 @@ export function formatCustomerBillEscPos(
   if (options.isDuplicate) {
     b.bold(true).centerWrapped('*** DUPLICATE ***').bold(false);
   }
+  if (order.status === 'VOIDED') {
+    b.bold(true).centerWrapped('*** VOIDED / CANCELLED ***').bold(false);
+  }
 
   b.divider('=');
 

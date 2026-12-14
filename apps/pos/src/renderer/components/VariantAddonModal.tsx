@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { formatCurrency, type Addon, type Channel, type MenuItemVariant } from '@retro/shared';
 import type { MenuItemWithDetails } from '../../shared/posApi';
@@ -45,6 +45,11 @@ export function VariantAddonModal({
 }: VariantAddonModalProps) {
   const isKotLocked = kotPrintedQty > 0;
   const minQty = Math.max(1, kotPrintedQty);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    dialogRef.current?.focus();
+  }, []);
 
   const activeVariants = useMemo(
     () => item.variants.filter((v) => v.is_active),
@@ -93,6 +98,7 @@ export function VariantAddonModal({
   }
 
   function toggleQuickNote(chip: string) {
+    if (isKotLocked) return;
     setNotes((prev) => {
       const parts = prev
         .split(',')
@@ -110,7 +116,7 @@ export function VariantAddonModal({
     onConfirm({
       variant: selectedVariant,
       addons: selectedAddons,
-      notes: notes.trim() ? notes.trim() : null,
+      notes: isKotLocked ? initialNotes : notes.trim() ? notes.trim() : null,
       qty,
     });
   }
@@ -118,10 +124,12 @@ export function VariantAddonModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={`Customize ${item.name}`}
-        className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl max-h-[90vh] overflow-y-auto"
+        className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl max-h-[90vh] overflow-y-auto focus:outline-none"
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div>
@@ -214,6 +222,11 @@ export function VariantAddonModal({
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
             Kitchen Notes
           </p>
+          {isKotLocked && (
+            <p className="mb-2 text-[11px] text-amber-300">
+              Notes locked after KOT print — use Split Line for new items
+            </p>
+          )}
           <div className="flex flex-wrap gap-1.5 mb-2">
             {QUICK_KITCHEN_NOTES.map((chip) => {
               const active = notes
@@ -223,12 +236,13 @@ export function VariantAddonModal({
                 <button
                   key={chip}
                   type="button"
+                  disabled={isKotLocked}
                   onClick={() => toggleQuickNote(chip)}
                   className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
                     active
                       ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                       : 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-500'
-                  }`}
+                  } ${isKotLocked ? 'opacity-60 cursor-not-allowed' : ''}`}
                 >
                   {chip}
                 </button>
@@ -238,10 +252,11 @@ export function VariantAddonModal({
           <input
             type="text"
             aria-label="Custom kitchen note"
+            disabled={isKotLocked}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="Optional custom kitchen instruction..."
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none"
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
           />
         </div>
 

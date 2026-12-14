@@ -1,19 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import type { StaffSession } from '@retro/shared';
 
 interface PinLockProps {
   restaurantName: string;
-  onUnlock: (session: StaffSession) => void;
+  onUnlock: (session: StaffSession, enteredPin: string) => void;
 }
 
 export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   async function submitPin(candidate: string) {
-    if (!candidate || submitting) return;
+    if (!candidate || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -22,11 +24,12 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
         setError('Invalid PIN. Please try again.');
         setPin('');
       } else {
-        onUnlock(session);
+        onUnlock(session, candidate);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }

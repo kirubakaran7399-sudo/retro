@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRightLeft, Printer, X } from 'lucide-react';
 import { formatCurrency, type OrderWithItems } from '@retro/shared';
 import { TABLE_NUMBERS } from '../types';
@@ -8,7 +8,7 @@ interface TableGridModalProps {
   selectedTable: string | null;
   activeOpenOrder: OrderWithItems | null;
   currencySymbol: string;
-  onSelectTable: (tableNumber: string, existingOrder: OrderWithItems | null) => void;
+  onSelectTable: (tableNumber: string, existingOrder: OrderWithItems | null) => boolean | void;
   onMoveOrMerge: (fromOrderId: number, targetTable: string) => Promise<void>;
   onPrintProforma: (orderId: number) => Promise<void>;
   onClose: () => void;
@@ -27,6 +27,11 @@ export function TableGridModal({
   const [moveSourceOrder, setMoveSourceOrder] = useState<OrderWithItems | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    dialogRef.current?.focus();
+  }, []);
 
   const openByTable = new Map<string, OrderWithItems>();
   const takeawayHeldOrders: OrderWithItems[] = [];
@@ -58,8 +63,9 @@ export function TableGridModal({
       return;
     }
 
-    onSelectTable(tableNum, existing);
-    onClose();
+    if (onSelectTable(tableNum, existing) !== false) {
+      onClose();
+    }
   }
 
   async function handleProformaClick(orderId: number) {
@@ -77,10 +83,12 @@ export function TableGridModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Dine-In Tables T1 to T12"
-        className="w-full max-w-3xl rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl max-h-[90vh] overflow-y-auto"
+        className="w-full max-w-3xl rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl max-h-[90vh] overflow-y-auto focus:outline-none"
       >
         <div className="flex items-center justify-between mb-4">
           <div>
@@ -239,8 +247,9 @@ export function TableGridModal({
                   key={held.id}
                   type="button"
                   onClick={() => {
-                    onSelectTable('TAKEAWAY', held);
-                    onClose();
+                    if (onSelectTable('TAKEAWAY', held) !== false) {
+                      onClose();
+                    }
                   }}
                   className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:border-amber-500"
                 >

@@ -43,6 +43,7 @@ interface PosBillingProps {
   settings: RestaurantSettings;
   openOrders: OrderWithItems[];
   externalModalOpen?: boolean;
+  isActiveTab?: boolean;
   onRefreshOpenOrders: () => Promise<void>;
   onPrintResults: (results: PrintJobOutcome[]) => void;
   onStatusMessage: (msg: string) => void;
@@ -83,12 +84,68 @@ function hydrateCartFromOrder(order: OrderWithItems): CartLine[] {
   }));
 }
 
+function isItemSellable(item: MenuItemWithDetails): boolean {
+  return item.is_available && (!item.has_variants || item.variants.some((v) => v.is_active));
+}
+
+function buildAddonSignature(addons: Array<{ addonId: number; qtyPerItem: number }>): string {
+  return addons
+    .map((a) => `${a.addonId}:${a.qtyPerItem}`)
+    .sort()
+    .join(',');
+}
+
+function hasUnsavedOrderEdits(cart: CartLine[], activeOpenOrder: OrderWithItems | null): boolean {
+  if (!activeOpenOrder) {
+    return cart.length > 0;
+  }
+  if (cart.some((l) => !l.orderItemId)) {
+    return true;
+  }
+  if (cart.length !== activeOpenOrder.items.length) {
+    return true;
+  }
+  const serverById = new Map(activeOpenOrder.items.map((item) => [item.id, item]));
+  for (const line of cart) {
+    const serverItem = line.orderItemId ? serverById.get(line.orderItemId) : undefined;
+    if (!serverItem) return true;
+    if (line.qty !== serverItem.qty) return true;
+    if (line.variantId !== serverItem.variant_id) return true;
+    if ((line.notes ?? '').trim() !== (serverItem.notes ?? '').trim()) return true;
+    const serverAddonSig = buildAddonSignature(
+      (serverItem.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
+    );
+    if (buildAddonSignature(line.addons) !== serverAddonSig) return true;
+  }
+  return false;
+}
+
+function repriceCartLines(
+  lines: CartLine[],
+  nextChannel: Channel,
+  itemById: Map<number, MenuItemWithDetails>,
+): CartLine[] {
+  return lines.map((line) => {
+    const item = itemById.get(line.menuItemId);
+    if (!item) return line;
+    const variant =
+      line.variantId !== null
+        ? item.variants.find((v) => v.id === line.variantId) ?? null
+        : null;
+    const nextPrice = variant
+      ? getChannelPricePaise(variant, nextChannel)
+      : getChannelPricePaise(item, nextChannel);
+    return { ...line, baseUnitPricePaise: nextPrice };
+  });
+}
+
 export function PosBilling({
   session,
   catalog,
   settings,
   openOrders,
   externalModalOpen = false,
+  isActiveTab = true,
   onRefreshOpenOrders,
   onPrintResults,
   onStatusMessage,
@@ -113,10 +170,11 @@ export function PosBilling({
     kotPrintedQty?: number;
   } | null>(null);
 
-  const [splitNoteTargetId, setSplitNoteTargetId] = useState<string | null>(null);
+  const [splitTargetLine, setSplitTargetLine] = useState<CartLine | null>(null);
   const [splitNoteDraft, setSplitNoteDraft] = useState('');
   const [showTableModal, setShowTableModal] = useState(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
+  const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
 
   const [cancelKotTarget, setCancelKotTarget] = useState<{
     line: CartLine;
@@ -124,9 +182,24 @@ export function PosBilling({
   } | null>(null);
 
   const [holdingOrder, setHoldingOrder] = useState(false);
+  const holdingRef = useRef(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const anyModalOpen = Boolean(
+    externalModalOpen ||
+      cancelKotTarget ||
+      showCheckoutModal ||
+      splitTargetLine ||
+      variantModalState ||
+      showTableModal,
+  );
+
+  const takeawayHeldCount = useMemo(
+    () => openOrders.filter((o) => o.channel === 'TAKEAWAY').length,
+    [openOrders],
+  );
 
   const itemById = useMemo(
     () => new Map(catalog.items.map((item) => [item.id, item])),
@@ -178,11 +251,28 @@ export function PosBilling({
     [subtotalPaise, packagingPaise, discountPaise, gstLiability],
   );
 
+  function openCheckoutModal() {
+    if (cart.length === 0 || holdingRef.current || holdingOrder) return;
+    searchInputRef.current?.blur();
+    setCheckoutSubmitting(false);
+    setShowCheckoutModal(true);
+  }
+
+  function openTableModal() {
+    searchInputRef.current?.blur();
+    setShowTableModal(true);
+  }
+
   function switchChannel(nextChannel: Channel) {
     if (nextChannel === channel) return;
     setErrorBanner(null);
 
     if (activeOpenOrder && activeOpenOrder.channel !== nextChannel) {
+      if (hasUnsavedOrderEdits(cart, activeOpenOrder)) {
+        if (!window.confirm('Discard unsaved cart items/changes and switch channel?')) {
+          return;
+        }
+      }
       setActiveOpenOrder(null);
       setSelectedTable(null);
       setCart([]);
@@ -190,36 +280,26 @@ export function PosBilling({
       if (nextChannel !== 'DINE_IN') {
         setSelectedTable(null);
       }
-      setCart((prev) =>
-        prev.map((line) => {
-          const item = itemById.get(line.menuItemId);
-          if (!item) return line;
-          const variant =
-            line.variantId !== null
-              ? item.variants.find((v) => v.id === line.variantId) ?? null
-              : null;
-          const nextPrice = variant
-            ? getChannelPricePaise(variant, nextChannel)
-            : getChannelPricePaise(item, nextChannel);
-          return { ...line, baseUnitPricePaise: nextPrice };
-        }),
-      );
+      setCart((prev) => repriceCartLines(prev, nextChannel, itemById));
     }
 
+    setRiderCode('');
+    setAggregatorPackagingRupees('0');
     setChannel(nextChannel);
   }
 
   useEffect(() => {
-    const anyModalOpen = Boolean(
-      externalModalOpen ||
-        cancelKotTarget ||
-        showCheckoutModal ||
-        splitNoteTargetId ||
-        variantModalState ||
-        showTableModal,
-    );
+    if (anyModalOpen) {
+      searchInputRef.current?.blur();
+    }
+  }, [anyModalOpen]);
+
+  useEffect(() => {
+    if (!isActiveTab) return;
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (!isActiveTab) return;
+
       if (e.key === 'Escape') {
         if (externalModalOpen) {
           return;
@@ -229,10 +309,12 @@ export function PosBilling({
           setCancelKotTarget(null);
         } else if (showCheckoutModal) {
           e.preventDefault();
-          setShowCheckoutModal(false);
-        } else if (splitNoteTargetId) {
+          if (!checkoutSubmitting) {
+            setShowCheckoutModal(false);
+          }
+        } else if (splitTargetLine) {
           e.preventDefault();
-          setSplitNoteTargetId(null);
+          setSplitTargetLine(null);
         } else if (variantModalState) {
           e.preventDefault();
           setVariantModalState(null);
@@ -268,9 +350,7 @@ export function PosBilling({
         switchChannel('ZOMATO');
       } else if (e.key === 'F9') {
         e.preventDefault();
-        if (cart.length > 0) {
-          setShowCheckoutModal(true);
-        }
+        openCheckoutModal();
       }
     };
 
@@ -318,12 +398,13 @@ export function PosBilling({
   }
 
   function handleMenuItemClick(item: MenuItemWithDetails) {
-    if (!item.is_available) return;
+    if (!isItemSellable(item)) return;
     setErrorBanner(null);
     const hasCustomOptions =
       item.variants.some((v) => v.is_active) || item.addonIds.length > 0;
 
     if (hasCustomOptions) {
+      searchInputRef.current?.blur();
       setVariantModalState({ item });
       return;
     }
@@ -340,28 +421,15 @@ export function PosBilling({
   }
 
   function handleSplitLine(line: CartLine) {
-    const newId = createLocalId();
-    const clonedLine: CartLine = {
-      ...line,
-      localId: newId,
-      orderItemId: undefined,
-      kotPrintedQty: 0,
-      qty: 1,
-    };
-    setCart((prev) => {
-      const idx = prev.findIndex((l) => l.localId === line.localId);
-      if (idx < 0) return [...prev, clonedLine];
-      const next = [...prev];
-      next.splice(idx + 1, 0, clonedLine);
-      return next;
-    });
+    searchInputRef.current?.blur();
     setSplitNoteDraft(line.notes ?? '');
-    setSplitNoteTargetId(newId);
+    setSplitTargetLine(line);
   }
 
   function updateLineQty(line: CartLine, delta: number) {
     const nextQty = line.qty + delta;
     if (line.orderItemId && line.kotPrintedQty > 0 && nextQty < line.kotPrintedQty) {
+      searchInputRef.current?.blur();
       setCancelKotTarget({ line, newQty: Math.max(0, nextQty) });
       return;
     }
@@ -389,7 +457,7 @@ export function PosBilling({
   }
 
   async function handleHoldOpenOrder() {
-    if (holdingOrder || cart.length === 0) return;
+    if (holdingRef.current || holdingOrder || cart.length === 0) return;
     setErrorBanner(null);
 
     if (channel !== 'DINE_IN' && channel !== 'TAKEAWAY') {
@@ -397,12 +465,15 @@ export function PosBilling({
       return;
     }
     if (channel === 'DINE_IN' && !selectedTable) {
-      setShowTableModal(true);
+      openTableModal();
       return;
     }
 
+    holdingRef.current = true;
     setHoldingOrder(true);
     try {
+      const savedChannel = channel;
+      const savedTable = selectedTable;
       const res = await window.posApi.saveOpenOrder({
         orderId: activeOpenOrder?.id,
         channel,
@@ -413,17 +484,22 @@ export function PosBilling({
         packagingPaise,
         discountPaise,
       });
+      clearOrderState();
       onPrintResults(res.printResults);
-      await onRefreshOpenOrders();
       onStatusMessage(
-        channel === 'DINE_IN'
-          ? `Saved ${selectedTable} tab & sent KOT`
+        savedChannel === 'DINE_IN'
+          ? `Saved ${savedTable} tab & sent KOT`
           : `Held Takeaway Token #${res.order.daily_token ?? res.order.id}`,
       );
-      clearOrderState();
+      try {
+        await onRefreshOpenOrders();
+      } catch {
+        // Non-blocking: saved order is already cleared from active cart
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to save open order');
     } finally {
+      holdingRef.current = false;
       setHoldingOrder(false);
     }
   }
@@ -450,42 +526,81 @@ export function PosBilling({
       customerName: payload.customerName,
     });
 
-    onPrintResults(res.printResults);
-    await onRefreshOpenOrders();
     setShowCheckoutModal(false);
+    setCheckoutSubmitting(false);
     clearOrderState();
+    onPrintResults(res.printResults);
     onStatusMessage(`Settled ${res.result.order.invoice_number ?? 'Order'}`);
+    try {
+      await onRefreshOpenOrders();
+    } catch {
+      // Non-blocking: settled order is already cleared from active cart
+    }
   }
 
-  function handleSelectTableOrHeld(tableOrTakeaway: string, existingOrder: OrderWithItems | null) {
+  function handleSelectTableOrHeld(
+    tableOrTakeaway: string,
+    existingOrder: OrderWithItems | null,
+  ): boolean {
     setErrorBanner(null);
     if (existingOrder) {
+      if (hasUnsavedOrderEdits(cart, activeOpenOrder)) {
+        if (!window.confirm('Discard unsaved cart items/changes and load this order?')) {
+          return false;
+        }
+      }
       setChannel(existingOrder.channel);
       setActiveOpenOrder(existingOrder);
       setSelectedTable(existingOrder.table_number);
       setCart(hydrateCartFromOrder(existingOrder));
-      return;
+      setRiderCode('');
+      setAggregatorPackagingRupees('0');
+      return true;
     }
 
     if (activeOpenOrder) {
+      if (hasUnsavedOrderEdits(cart, activeOpenOrder)) {
+        if (
+          !window.confirm(
+            'Discard unsaved items/changes on the current tab and start a new table order?',
+          )
+        ) {
+          return false;
+        }
+      }
       setActiveOpenOrder(null);
       setCart([]);
+    } else if (channel !== 'DINE_IN') {
+      setCart((prev) => repriceCartLines(prev, 'DINE_IN', itemById));
+      setRiderCode('');
+      setAggregatorPackagingRupees('0');
     }
     setChannel('DINE_IN');
     setSelectedTable(tableOrTakeaway);
+    return true;
   }
 
   async function handleMoveOrMerge(fromOrderId: number, targetTable: string) {
     setErrorBanner(null);
     try {
       const updated = await window.posApi.moveOrMergeTable(fromOrderId, targetTable, session.staffId);
-      await onRefreshOpenOrders();
-      if (activeOpenOrder?.id === fromOrderId || activeOpenOrder?.table_number === targetTable) {
+      if (!activeOpenOrder && selectedTable === targetTable) {
+        setSelectedTable(null);
+      } else if (
+        activeOpenOrder?.id === fromOrderId ||
+        activeOpenOrder?.table_number === targetTable
+      ) {
+        const unsavedLines = cart.filter((l) => !l.orderItemId);
         setActiveOpenOrder(updated);
         setSelectedTable(updated.table_number);
-        setCart(hydrateCartFromOrder(updated));
+        setCart([...hydrateCartFromOrder(updated), ...unsavedLines]);
       }
       onStatusMessage(`Moved/Merged tab to ${targetTable}`);
+      try {
+        await onRefreshOpenOrders();
+      } catch {
+        // Non-blocking: move/merge state already applied
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to move or merge table');
       throw err;
@@ -539,18 +654,24 @@ export function PosBilling({
             })}
           </div>
 
-          {channel === 'DINE_IN' && (
+          {(channel === 'DINE_IN' || channel === 'TAKEAWAY') && (
             <button
               type="button"
-              onClick={() => setShowTableModal(true)}
+              onClick={openTableModal}
               className="px-3 py-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-xs font-bold text-emerald-300 flex items-center gap-1.5"
             >
               <Grid3X3 className="w-4 h-4" />
-              {selectedTable ? `Table ${selectedTable}` : 'Tables (T1–T12)'}
-              {openOrders.length > 0 && (
-                <span className="ml-1 rounded-full bg-emerald-500 text-slate-950 px-1.5 text-[10px]">
-                  {openOrders.length}
-                </span>
+              {channel === 'DINE_IN' ? (
+                <>
+                  {selectedTable ? `Table ${selectedTable}` : 'Tables (T1–T12)'}
+                  {openOrders.length > 0 && (
+                    <span className="ml-1 rounded-full bg-emerald-500 text-slate-950 px-1.5 text-[10px]">
+                      {openOrders.length}
+                    </span>
+                  )}
+                </>
+              ) : (
+                `Held Orders (${takeawayHeldCount})`
               )}
             </button>
           )}
@@ -564,6 +685,7 @@ export function PosBilling({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
+                if (anyModalOpen) return;
                 if (e.key === 'Enter' && filteredItems.length > 0) {
                   e.preventDefault();
                   handleMenuItemClick(filteredItems[0]);
@@ -619,14 +741,15 @@ export function PosBilling({
           {filteredItems.map((item) => {
             const price = getChannelPricePaise(item, channel);
             const hasVariants = item.variants.some((v) => v.is_active);
+            const sellable = isItemSellable(item);
             return (
               <button
                 key={item.id}
                 type="button"
-                disabled={!item.is_available}
+                disabled={!sellable}
                 onClick={() => handleMenuItemClick(item)}
                 className={`rounded-xl border p-3 text-left transition flex flex-col justify-between min-h-[88px] ${
-                  item.is_available
+                  sellable
                     ? 'border-slate-800 bg-slate-900 hover:border-amber-500/60 hover:bg-slate-800/80 active:scale-[0.99]'
                     : 'border-slate-800/50 bg-slate-900/40 opacity-45 cursor-not-allowed'
                 }`}
@@ -649,6 +772,8 @@ export function PosBilling({
                   </span>
                   {!item.is_available ? (
                     <span className="text-[10px] text-rose-400">Out of stock</span>
+                  ) : !sellable ? (
+                    <span className="text-[10px] text-rose-400">Unavailable</span>
                   ) : hasVariants ? (
                     <span className="text-[10px] text-slate-400">Variants</span>
                   ) : null}
@@ -805,7 +930,8 @@ export function PosBilling({
                       {itemDef && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            searchInputRef.current?.blur();
                             setVariantModalState({
                               item: itemDef,
                               editingLocalId: line.localId,
@@ -814,8 +940,8 @@ export function PosBilling({
                               initialNotes: line.notes,
                               initialQty: line.qty,
                               kotPrintedQty: line.kotPrintedQty,
-                            })
-                          }
+                            });
+                          }}
                           className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
                         >
                           Customize
@@ -866,6 +992,12 @@ export function PosBilling({
               <span>{formatCurrency(packagingPaise, currencySymbol)}</span>
             </div>
           )}
+          {discountPaise > 0 && (
+            <div className="flex justify-between text-emerald-300">
+              <span>Discount</span>
+              <span>-{formatCurrency(discountPaise, currencySymbol)}</span>
+            </div>
+          )}
           {!isAggregator ? (
             <div className="flex justify-between text-slate-400">
               <span>GST (5% incl.)</span>
@@ -897,8 +1029,8 @@ export function PosBilling({
 
             <button
               type="button"
-              disabled={cart.length === 0}
-              onClick={() => setShowCheckoutModal(true)}
+              disabled={cart.length === 0 || holdingOrder}
+              onClick={openCheckoutModal}
               className={`py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-xs font-bold text-slate-950 flex items-center justify-center gap-1.5 ${
                 isAggregator ? 'col-span-2' : ''
               }`}
@@ -950,7 +1082,6 @@ export function PosBilling({
                   if (l.kotPrintedQty > 0) {
                     return {
                       ...l,
-                      notes,
                       qty: Math.max(l.kotPrintedQty, qty),
                     };
                   }
@@ -994,7 +1125,7 @@ export function PosBilling({
         />
       )}
 
-      {splitNoteTargetId && (
+      {splitTargetLine && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div
             role="dialog"
@@ -1038,7 +1169,7 @@ export function PosBilling({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setSplitNoteTargetId(null)}
+                onClick={() => setSplitTargetLine(null)}
                 className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300"
               >
                 Cancel
@@ -1047,12 +1178,23 @@ export function PosBilling({
                 type="button"
                 onClick={() => {
                   const trimmed = splitNoteDraft.trim() || null;
-                  setCart((prev) =>
-                    prev.map((l) =>
-                      l.localId === splitNoteTargetId ? { ...l, notes: trimmed } : l,
-                    ),
-                  );
-                  setSplitNoteTargetId(null);
+                  const source = splitTargetLine;
+                  const clonedLine: CartLine = {
+                    ...source,
+                    localId: createLocalId(),
+                    orderItemId: undefined,
+                    kotPrintedQty: 0,
+                    qty: 1,
+                    notes: trimmed,
+                  };
+                  setCart((prev) => {
+                    const idx = prev.findIndex((l) => l.localId === source.localId);
+                    if (idx < 0) return [...prev, clonedLine];
+                    const next = [...prev];
+                    next.splice(idx + 1, 0, clonedLine);
+                    return next;
+                  });
+                  setSplitTargetLine(null);
                 }}
                 className="px-4 py-1.5 rounded-lg bg-amber-500 text-xs font-bold text-slate-950"
               >
@@ -1086,8 +1228,13 @@ export function PosBilling({
           existingDiscountApproved={Boolean(activeOpenOrder?.discount_approved_by_staff_id)}
           initialRiderCode={riderCode}
           tableNumber={selectedTable}
-          onCancel={() => setShowCheckoutModal(false)}
+          onCancel={() => {
+            if (!checkoutSubmitting) {
+              setShowCheckoutModal(false);
+            }
+          }}
           onConfirmSettle={handleSettleConfirm}
+          onSubmittingChange={setCheckoutSubmitting}
         />
       )}
 
@@ -1100,19 +1247,38 @@ export function PosBilling({
           confirmLabel="Approve & Print Cancel KOT"
           onCancel={() => setCancelKotTarget(null)}
           onConfirm={async (ownerPin, reason) => {
+            const cancelledOrderItemId = cancelKotTarget.line.orderItemId!;
             const res = await window.posApi.cancelKotItem(
               activeOpenOrder.id,
-              cancelKotTarget.line.orderItemId!,
+              cancelledOrderItemId,
               cancelKotTarget.newQty,
               reason,
               ownerPin,
             );
             onPrintResults(res.printResults);
-            await onRefreshOpenOrders();
+            const updatedServerLine = res.order.items.find(
+              (item) => item.id === cancelledOrderItemId,
+            );
             setActiveOpenOrder(res.order);
-            setCart(hydrateCartFromOrder(res.order));
+            setCart((prev) => {
+              if (!updatedServerLine) {
+                return prev.filter((l) => l.orderItemId !== cancelledOrderItemId);
+              }
+              const hydrated = hydrateCartFromOrder({
+                ...res.order,
+                items: [updatedServerLine],
+              })[0];
+              return prev.map((l) =>
+                l.orderItemId === cancelledOrderItemId ? { ...hydrated, localId: l.localId } : l,
+              );
+            });
             setCancelKotTarget(null);
             onStatusMessage(`Cancelled KOT item (${reason})`);
+            try {
+              await onRefreshOpenOrders();
+            } catch {
+              // Non-blocking: cart and activeOpenOrder already reflect res.order
+            }
           }}
         />
       )}

@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ShieldAlert, X } from 'lucide-react';
 
 interface OwnerPinModalProps {
+  isOpen?: boolean;
   title: string;
   description?: string;
   requireReason?: boolean;
@@ -12,6 +13,7 @@ interface OwnerPinModalProps {
 }
 
 export function OwnerPinModal({
+  isOpen = true,
   title,
   description,
   requireReason = false,
@@ -24,6 +26,20 @@ export function OwnerPinModal({
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, submitting, onCancel]);
+
+  if (!isOpen) return null;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

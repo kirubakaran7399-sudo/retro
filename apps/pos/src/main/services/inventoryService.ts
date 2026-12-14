@@ -271,17 +271,11 @@ export function upsertInventoryItem(
     }
 
     const existingByName = db
-      .prepare(`SELECT id FROM inventory_items WHERE name = ?`)
+      .prepare(`SELECT id FROM inventory_items WHERE LOWER(TRIM(name)) = LOWER(?)`)
       .get(trimmedName) as { id: number } | undefined;
 
     if (existingByName) {
-      return updateExistingInventoryItem(db, existingByName.id, {
-        name: trimmedName,
-        unit: input.unit,
-        unitCostPaise,
-        lowStockThreshold,
-        trackingMode: input.trackingMode,
-      });
+      throw new Error(`INVENTORY_ITEM_ALREADY_EXISTS: ${trimmedName}`);
     }
 
     const initialQty = input.currentQty !== undefined ? roundQty(input.currentQty) : 0;

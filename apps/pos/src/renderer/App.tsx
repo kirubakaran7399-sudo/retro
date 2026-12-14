@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -54,7 +54,7 @@ const DEFAULT_FALLBACK_SETTINGS: RestaurantSettings = {
 
 export default function App() {
   const [session, setSession] = useState<StaffSession | null>(null);
-  const [ownerUnlocked, setOwnerUnlocked] = useState(false);
+  const [ownerPin, setOwnerPin] = useState<string | null>(null);
   const [pendingOwnerTab, setPendingOwnerTab] = useState<AppTab | null>(null);
 
   const [activeTab, setActiveTab] = useState<AppTab>('billing');
@@ -66,7 +66,14 @@ export default function App() {
   });
   const [openOrders, setOpenOrders] = useState<OrderWithItems[]>([]);
   const [failedPrints, setFailedPrints] = useState<FailedPrintToast[]>([]);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<{ id: number; text: string } | null>(null);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const statusIdRef = useRef(0);
+
+  const showStatusMessage = useCallback((text: string) => {
+    statusIdRef.current += 1;
+    setStatusMessage({ id: statusIdRef.current, text });
+  }, []);
 
   const refreshCatalog = useCallback(async () => {
     const data = await window.posApi.getCatalog();
@@ -86,12 +93,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!session) return;
+    if (!session) {
+      setBootstrapError(null);
+      return;
+    }
+    setBootstrapError(null);
     void Promise.all([
       window.posApi.getSettings().then(setSettings),
       refreshCatalog(),
       refreshOpenOrders(),
-    ]);
+    ]).catch((err) => {
+      setBootstrapError(
+        err instanceof Error ? err.message : 'Failed to load POS startup data',
+      );
+    });
   }, [session, refreshCatalog, refreshOpenOrders]);
 
   useEffect(() => {
@@ -125,7 +140,7 @@ export default function App() {
       const outcome = await window.posApi.retryPrint(toast.rawBase64, toast.label);
       if (outcome.ok) {
         setFailedPrints((prev) => prev.filter((t) => t.id !== toast.id));
-        setStatusMessage(`Reprinted ${toast.label}`);
+        showStatusMessage(`Reprinted ${toast.label}`);
       } else {
         setFailedPrints((prev) =>
           prev.map((t) =>
@@ -156,17 +171,22 @@ export default function App() {
 
   function handleSelectTab(tab: AppTab) {
     const ownerOnly = tab === 'inventory' || tab === 'reports' || tab === 'settings';
-    if (ownerOnly && session?.role !== 'OWNER' && !ownerUnlocked) {
+    if (ownerOnly && session?.role !== 'OWNER' && !ownerPin) {
       setPendingOwnerTab(tab);
       return;
+    }
+    if (!ownerOnly && session?.role !== 'OWNER') {
+      setOwnerPin(null);
     }
     setActiveTab(tab);
   }
 
   function handleLock() {
     setSession(null);
-    setOwnerUnlocked(false);
+    setOwnerPin(null);
     setPendingOwnerTab(null);
+    setBootstrapError(null);
+    setStatusMessage(null);
     setActiveTab('billing');
   }
 
@@ -174,9 +194,9 @@ export default function App() {
     return (
       <PinLock
         restaurantName={settings.restaurant_name}
-        onUnlock={(unlocked) => {
+        onUnlock={(unlocked, enteredPin) => {
           setSession(unlocked);
-          setOwnerUnlocked(unlocked.role === 'OWNER');
+          setOwnerPin(unlocked.role === 'OWNER' ? enteredPin : null);
         }}
       />
     );
@@ -235,52 +255,77 @@ export default function App() {
         </button>
       </header>
 
+      {bootstrapError && (
+        <div
+          role="alert"
+          className="shrink-0 mx-4 mt-3 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>Failed to load POS data: {bootstrapError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBootstrapError(null)}
+            aria-label="Dismiss error"
+            className="text-rose-300 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        {activeTab === 'billing' && (
+        <div className={activeTab === 'billing' ? 'flex-1 min-h-0 flex' : 'hidden'}>
           <PosBilling
             session={session}
             catalog={catalog}
             settings={settings}
             openOrders={openOrders}
+            isActiveTab={activeTab === 'billing'}
             externalModalOpen={Boolean(pendingOwnerTab)}
             onRefreshOpenOrders={refreshOpenOrders}
             onPrintResults={handlePrintResults}
-            onStatusMessage={setStatusMessage}
+            onStatusMessage={showStatusMessage}
           />
-        )}
+        </div>
 
         {activeTab === 'orders' && (
           <OrdersHistory
             currencySymbol={currencySymbol}
             onPrintResults={handlePrintResults}
-            onStatusMessage={setStatusMessage}
+            onStatusMessage={showStatusMessage}
           />
         )}
 
-        {activeTab === 'inventory' && (
+        {activeTab === 'inventory' && ownerPin !== null && (
           <InventoryView
+            ownerPin={ownerPin}
             currencySymbol={currencySymbol}
-            onStatusMessage={setStatusMessage}
+            onStatusMessage={showStatusMessage}
           />
         )}
 
-        {activeTab === 'reports' && (
+        {activeTab === 'reports' && ownerPin !== null && (
           <ReportsView
+            ownerPin={ownerPin}
             currencySymbol={currencySymbol}
-            onStatusMessage={setStatusMessage}
+            businessDayCutoffHour={settings.business_day_cutoff_hour}
+            onStatusMessage={showStatusMessage}
           />
         )}
 
-        {activeTab === 'settings' && (
+        {activeTab === 'settings' && ownerPin !== null && (
           <SettingsAndMenuView
+            ownerPin={ownerPin}
             settings={settings}
             catalog={catalog}
             onSettingsUpdated={setSettings}
             onCatalogUpdated={refreshCatalog}
             onOpenOrdersUpdated={refreshOpenOrders}
             onPrintResults={handlePrintResults}
-            onStatusMessage={setStatusMessage}
+            onStatusMessage={showStatusMessage}
           />
         )}
       </main>
@@ -289,7 +334,7 @@ export default function App() {
       <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
         {statusMessage && (
           <div className="rounded-xl border border-emerald-500/40 bg-slate-900/95 px-4 py-2.5 text-xs font-medium text-emerald-300 shadow-xl">
-            {statusMessage}
+            {statusMessage.text}
           </div>
         )}
 
@@ -331,6 +376,7 @@ export default function App() {
 
       {pendingOwnerTab && (
         <OwnerPinModal
+          isOpen={Boolean(pendingOwnerTab)}
           title="Owner Authorization Required"
           description="Enter Owner PIN to access Inventory, Reports, and Settings."
           confirmLabel="Unlock Owner Views"
@@ -340,7 +386,7 @@ export default function App() {
             if (!owner) {
               throw new Error('Invalid Owner PIN');
             }
-            setOwnerUnlocked(true);
+            setOwnerPin(pin);
             setActiveTab(pendingOwnerTab);
             setPendingOwnerTab(null);
           }}

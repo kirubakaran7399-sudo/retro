@@ -6,7 +6,9 @@ import type {
   PrintJobOutcome,
   SaveOpenOrderInputDto,
   SettleOrderInputDto,
+  UpsertAddonInputDto,
   UpsertMenuItemInputDto,
+  UpsertVariantInputDto,
 } from '../../shared/posApi';
 import { importMenuFromCsv, importMenuFromJson } from '../db/seed';
 import {
@@ -43,8 +45,10 @@ import {
   lookupCustomerByPhone,
   toggleMenuItemAvailability,
   updateRestaurantSettings,
+  upsertAddon,
   upsertCategory,
   upsertMenuItem,
+  upsertMenuItemVariant,
 } from '../services/posQueryService';
 import { exportReportCsv, getDailyReport, getMonthlyReport } from '../services/reportService';
 
@@ -63,6 +67,8 @@ const REGISTERED_CHANNELS = [
   'menu:getCatalog',
   'menu:upsertCategory',
   'menu:upsertMenuItem',
+  'menu:upsertVariant',
+  'menu:upsertAddon',
   'menu:toggleAvailability',
   'menu:importJson',
   'menu:importCsv',
@@ -77,6 +83,7 @@ const REGISTERED_CHANNELS = [
   'orders:resetForLaunchDay',
   'customers:lookupByPhone',
   'settings:get',
+  'settings:getOwner',
   'settings:update',
   'inventory:getSummary',
   'inventory:recordMovement',
@@ -88,6 +95,7 @@ const REGISTERED_CHANNELS = [
   'print:proforma',
   'print:reprintBill',
   'print:reprintKot',
+  'print:reprintCreditNote',
   'print:testPrint',
   'print:retry',
   'dialog:selectFolder',
@@ -126,6 +134,13 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     return settings.logo_path ? logoCache.getLogoRaster(settings.logo_path) : undefined;
   }
 
+  function requireOwnerAuth(ownerPin: string): void {
+    const owner = verifyOwnerPin(db, ownerPin ?? '');
+    if (!owner) {
+      throw new Error('INVALID_OWNER_PIN');
+    }
+  }
+
   // Auth & Staff
   ipcMain.handle('auth:verifyPin', (_event, pin: string) => verifyPin(db, pin));
   ipcMain.handle('auth:verifyOwnerPin', (_event, pin: string) => verifyOwnerPin(db, pin));
@@ -135,7 +150,10 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       updateStaffPin(db, targetStaffId, newPin, ownerPin);
     },
   );
-  ipcMain.handle('staff:list', () => listActiveStaff(db));
+  ipcMain.handle('staff:list', (_event, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    return listActiveStaff(db);
+  });
 
   // Catalog & Menu CRUD
   ipcMain.handle('menu:getCatalog', () => getCatalog(db));
@@ -146,6 +164,12 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   );
   ipcMain.handle('menu:upsertMenuItem', (_event, input: UpsertMenuItemInputDto) =>
     upsertMenuItem(db, input),
+  );
+  ipcMain.handle('menu:upsertVariant', (_event, input: UpsertVariantInputDto) =>
+    upsertMenuItemVariant(db, input),
+  );
+  ipcMain.handle('menu:upsertAddon', (_event, input: UpsertAddonInputDto) =>
+    upsertAddon(db, input),
   );
   ipcMain.handle(
     'menu:toggleAvailability',
@@ -283,7 +307,14 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   ipcMain.handle('customers:lookupByPhone', (_event, phone: string) =>
     lookupCustomerByPhone(db, phone),
   );
-  ipcMain.handle('settings:get', () => getRestaurantSettings(db));
+  ipcMain.handle('settings:get', () => ({
+    ...getRestaurantSettings(db),
+    relay_secret: '',
+  }));
+  ipcMain.handle('settings:getOwner', (_event, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    return getRestaurantSettings(db);
+  });
   ipcMain.handle(
     'settings:update',
     (_event, patch: Partial<Record<keyof RestaurantSettings, string>>, ownerPin: string) => {
@@ -294,7 +325,10 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   );
 
   // Inventory
-  ipcMain.handle('inventory:getSummary', () => getInventorySummary(db));
+  ipcMain.handle('inventory:getSummary', (_event, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    return getInventorySummary(db);
+  });
   ipcMain.handle('inventory:recordMovement', (_event, input: RecordStockMovementInput) =>
     recordStockMovement(db, input),
   );
@@ -303,15 +337,24 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   );
 
   // Reports & Backup
-  ipcMain.handle('reports:getDaily', (_event, businessDate: string) =>
-    getDailyReport(db, businessDate),
-  );
-  ipcMain.handle('reports:getMonthly', (_event, yearMonth: string) =>
-    getMonthlyReport(db, yearMonth),
-  );
+  ipcMain.handle('reports:getDaily', (_event, businessDate: string, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    return getDailyReport(db, businessDate);
+  });
+  ipcMain.handle('reports:getMonthly', (_event, yearMonth: string, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    return getMonthlyReport(db, yearMonth);
+  });
   ipcMain.handle(
     'reports:exportCsv',
-    async (_event, periodType: 'DAILY' | 'MONTHLY', periodValue: string, saveWithDialog = true) => {
+    async (
+      _event,
+      periodType: 'DAILY' | 'MONTHLY',
+      periodValue: string,
+      ownerPin: string,
+      saveWithDialog = true,
+    ) => {
+      requireOwnerAuth(ownerPin);
       const report =
         periodType === 'DAILY'
           ? getDailyReport(db, periodValue)
@@ -338,12 +381,16 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     },
   );
 
-  ipcMain.handle('backup:runNow', async (_event, backupDir?: string, retentionDays?: number) => {
-    const settings = getRestaurantSettings(db);
-    const targetDir = (backupDir ?? settings.backup_dir) || options.defaultBackupDir || '';
-    const retention = retentionDays ?? settings.backup_retention_days;
-    return runBackupNow(db, targetDir, retention);
-  });
+  ipcMain.handle(
+    'backup:runNow',
+    async (_event, ownerPin: string, backupDir?: string, retentionDays?: number) => {
+      requireOwnerAuth(ownerPin);
+      const settings = getRestaurantSettings(db);
+      const targetDir = (backupDir ?? settings.backup_dir) || options.defaultBackupDir || '';
+      const retention = retentionDays ?? settings.backup_retention_days;
+      return runBackupNow(db, targetDir, retention);
+    },
+  );
 
   // Printing utilities
   ipcMain.handle('print:proforma', async (_event, orderId: number) => {
@@ -378,6 +425,22 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     const settings = getRestaurantSettings(db);
     const buf = formatKotEscPos(kot, order, settings, { isDuplicate: true });
     return [await enqueueEscPos(settings, `Duplicate KOT #${kot.kot_number_daily}`, buf)];
+  });
+
+  ipcMain.handle('print:reprintCreditNote', async (_event, orderId: number) => {
+    const order = getOrderById(db, orderId);
+    if (!order) throw new Error(`ORDER_NOT_FOUND: ${orderId}`);
+    const cnRow = db
+      .prepare(`SELECT * FROM credit_notes WHERE original_order_id = ?`)
+      .get(orderId) as (Omit<import('@retro/shared').CreditNote, 'restore_stock'> & { restore_stock: number }) | undefined;
+    if (!cnRow) throw new Error(`CREDIT_NOTE_NOT_FOUND: ${orderId}`);
+    const settings = getRestaurantSettings(db);
+    const buf = formatCreditNoteEscPos(
+      { ...cnRow, restore_stock: cnRow.restore_stock === 1 },
+      order,
+      settings,
+    );
+    return [await enqueueEscPos(settings, `Credit Note ${cnRow.credit_note_number}`, buf)];
   });
 
   ipcMain.handle('print:testPrint', async () => {
@@ -415,14 +478,14 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
           order_id: 0,
           menu_item_id: 1,
           variant_id: null,
-          item_name_snapshot: 'Classic Cold Coffee (Large)',
+          item_name_snapshot: 'Club Sandwich (Non-Veg)',
           qty: 1,
           base_unit_price_paise: 18000,
           addons_unit_total_paise: 0,
           unit_price_paise: 18000,
           line_total_paise: 18000,
           kot_printed_qty: 1,
-          notes: 'Less Ice',
+          notes: 'Extra Crispy',
           addons: [],
         },
         {
@@ -430,7 +493,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
           order_id: 0,
           menu_item_id: 2,
           variant_id: null,
-          item_name_snapshot: 'Masala Chai',
+          item_name_snapshot: 'Tea',
           qty: 1,
           base_unit_price_paise: 6000,
           addons_unit_total_paise: 0,
@@ -468,16 +531,16 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
           orderItemId: 1,
           menuItemId: 1,
           variantId: null,
-          itemNameSnapshot: 'Classic Cold Coffee (Large)',
+          itemNameSnapshot: 'Club Sandwich (Non-Veg)',
           qty: 1,
-          notes: 'Less Ice',
+          notes: 'Extra Crispy',
           addons: [],
         },
         {
           orderItemId: 2,
           menuItemId: 2,
           variantId: null,
-          itemNameSnapshot: 'Masala Chai',
+          itemNameSnapshot: 'Tea',
           qty: 1,
           notes: null,
           addons: [],
