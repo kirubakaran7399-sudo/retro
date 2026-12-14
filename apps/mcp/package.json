@@ -1,0 +1,15 @@
+{
+  "name": "@retro/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node dist/index.cjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@retro/shared": "*"
+  }
+}

@@ -1,0 +1,370 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { openDatabase } from '../../../pos/src/main/db/connection';
+import { seedDefaultsIfEmpty } from '../../../pos/src/main/db/seed';
+import { LogoRasterCache } from '../../../pos/src/main/printing/escposFormatter';
+import { PrintQueue, VirtualPreviewTransport } from '../../../pos/src/main/printing/windowsSpooler';
+import { createPosTools } from '../posTools';
+import { RetroMcpServer } from '../stdioServer';
+
+const tempDirs: string[] = [];
+
+function createTestServer() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-mcp-test-'));
+  tempDirs.push(tmpDir);
+
+  const dbPath = path.join(tmpDir, 'retro-pos.sqlite');
+  const defaultBackupDir = path.join(tmpDir, 'backups');
+  const receiptsDir = path.join(tmpDir, 'receipts');
+  const menuPhotosDir = path.join(tmpDir, 'menu-photos');
+  const printPreviewDir = path.join(tmpDir, 'virtual-print');
+
+  const db = openDatabase(dbPath);
+  seedDefaultsIfEmpty(db);
+
+  const transport = new VirtualPreviewTransport(printPreviewDir);
+  const tools = createPosTools({
+    db,
+    defaultBackupDir,
+    receiptsDir,
+    menuPhotosDir,
+    logoCache: new LogoRasterCache(),
+    printQueue: new PrintQueue(transport),
+    virtualPreview: true,
+  });
+
+  const server = new RetroMcpServer(
+    { name: 'retro-cafeteria-pos', version: '0.1.0' },
+    tools,
+  );
+
+  return { server, db, transport, printPreviewDir, tmpDir };
+}
+
+async function callTool(
+  server: RetroMcpServer,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ isError?: boolean; data: any; rawText: string }> {
+  const replyRaw = await server.handleMessage(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  );
+  const parsed = JSON.parse(replyRaw!);
+  expect(parsed.error).toBeUndefined();
+  const rawText = parsed.result.content[0].text as string;
+  let data: unknown = rawText;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    // plain error string when isError is true
+  }
+  return { isError: parsed.result.isError, data, rawText };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('@retro/mcp POS server', () => {
+  it('handles JSON-RPC initialize, ping, tools/list, and unknown tool/method errors', async () => {
+    const { server, db } = createTestServer();
+    try {
+      const initReply = JSON.parse(
+        (await server.handleMessage(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { protocolVersion: '2024-11-05' },
+          }),
+        ))!,
+      );
+      expect(initReply.result.protocolVersion).toBe('2024-11-05');
+      expect(initReply.result.serverInfo.name).toBe('retro-cafeteria-pos');
+
+      const pingReply = JSON.parse(
+        (await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })))!,
+      );
+      expect(pingReply.result).toEqual({});
+
+      const notif = await server.handleMessage(
+        JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      );
+      expect(notif).toBeNull();
+
+      const listReply = JSON.parse(
+        (await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' })))!,
+      );
+      const toolNames = (listReply.result.tools as Array<{ name: string }>).map((t) => t.name);
+      expect(toolNames.length).toBeGreaterThanOrEqual(40);
+      expect(toolNames).toContain('pos_update_settings');
+      expect(toolNames).toContain('pos_reset_launch_day');
+      expect(toolNames).toContain('pos_settle_order');
+      expect(toolNames).toContain('pos_upload_menu_photo');
+
+      const unknownTool = JSON.parse(
+        (await server.handleMessage(
+          JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'nope' } }),
+        ))!,
+      );
+      expect(unknownTool.error.code).toBe(-32602);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('controls the entire Settings page (Cafe/GST, Printer, Backups, WhatsApp, Staff PINs, Menu CRUD, Photos, Importers, Launch Reset)', async () => {
+    const { server, db, printPreviewDir } = createTestServer();
+    try {
+      // Tab 1, 3, 4: Settings & secret masking
+      const pubBefore = await callTool(server, 'pos_get_settings');
+      expect(pubBefore.data.restaurant_name).toBe('THE RETRO CAFETERIA');
+      expect(pubBefore.data.relay_secret).toBe('');
+
+      const unauthOwnerSettings = await callTool(server, 'pos_get_owner_settings', { ownerPin: '0000' });
+      expect(unauthOwnerSettings.isError).toBe(true);
+      expect(unauthOwnerSettings.rawText).toContain('INVALID_OWNER_PIN');
+
+      const updatedSettings = await callTool(server, 'pos_update_settings', {
+        ownerPin: '1234',
+        patch: {
+          restaurant_name: 'RETRO ROASTERS',
+          gstin: '29ABCDE1234F1Z5',
+          printer_name: 'ATPOS HL-300',
+          backup_retention_days: '14',
+          relay_url: 'https://relay.example.com',
+          relay_secret: 'super-secret-token',
+        },
+      });
+      expect(updatedSettings.data.restaurant_name).toBe('RETRO ROASTERS');
+      expect(updatedSettings.data.relay_secret).toBe('');
+
+      const ownerSettings = await callTool(server, 'pos_get_owner_settings', { ownerPin: '1234' });
+      expect(ownerSettings.data.relay_secret).toBe('super-secret-token');
+      expect(ownerSettings.data.backup_retention_days).toBe(14);
+
+      // Tab 3: Printer status & Test print (default no-print preview vs print=true)
+      const printerStatus = await callTool(server, 'pos_get_printer_status');
+      expect(printerStatus.data.status).toBe('VIRTUAL_PREVIEW');
+
+      const testPreview = await callTool(server, 'pos_test_print');
+      expect(testPreview.data.outcomes).toHaveLength(2);
+      expect(testPreview.data.outcomes[0].printed).toBe(false);
+      expect(testPreview.data.outcomes[0].previewText).toContain('RETRO ROASTERS');
+      expect(fs.existsSync(printPreviewDir)).toBe(false);
+
+      const testPhysical = await callTool(server, 'pos_test_print', { print: true });
+      expect(testPhysical.data.outcomes[0].printed).toBe(true);
+      expect(fs.readdirSync(printPreviewDir).filter((f) => f.endsWith('.bin'))).toHaveLength(2);
+
+      // Tab 4: Backups
+      const backupRes = await callTool(server, 'pos_run_backup_now', { ownerPin: '1234' });
+      expect(fs.existsSync(backupRes.data.backupPath)).toBe(true);
+      const backupStatus = await callTool(server, 'pos_get_backup_status', { ownerPin: '1234' });
+      expect(backupStatus.data.count).toBe(1);
+
+      // Tab 5: Staff list + PIN change
+      const staffList = await callTool(server, 'pos_list_staff', { ownerPin: '1234' });
+      const cashier = (staffList.data.staff as Array<{ id: number; role: string }>).find(
+        (s) => s.role === 'CASHIER',
+      )!;
+      expect(cashier).toBeDefined();
+      await callTool(server, 'pos_update_staff_pin', {
+        targetStaffId: cashier.id,
+        newPin: '2468',
+        ownerPin: '1234',
+      });
+      const verifiedNewCashier = await callTool(server, 'pos_verify_pin', { pin: '2468' });
+      expect(verifiedNewCashier.data.role).toBe('CASHIER');
+
+      // Tab 2: Category, Item, Variant, Addon CRUD, Availability, Photo crop upload/read/remove, CSV/JSON import
+      const catRes = await callTool(server, 'pos_upsert_category', {
+        name: 'Specialty Brews',
+        ownerPin: '1234',
+      });
+      const itemRes = await callTool(server, 'pos_upsert_menu_item', {
+        categoryId: catRes.data.id,
+        name: 'V60 Pour Over',
+        dineInPricePaise: 18000,
+        isVeg: true,
+        hasVariants: true,
+        ownerPin: '1234',
+      });
+      const variantRes = await callTool(server, 'pos_upsert_menu_variant', {
+        menuItemId: itemRes.data.id,
+        name: 'Large',
+        dineInPricePaise: 22000,
+        ownerPin: '1234',
+      });
+      expect(variantRes.data.name).toBe('Large');
+      const addonRes = await callTool(server, 'pos_upsert_addon', {
+        name: 'Oat Milk',
+        pricePaise: 4000,
+        isGlobal: true,
+        ownerPin: '1234',
+      });
+      expect(addonRes.data.name).toBe('Oat Milk');
+
+      const availRes = await callTool(server, 'pos_toggle_menu_availability', {
+        menuItemId: itemRes.data.id,
+        isAvailable: false,
+        staffId: cashier.id,
+      });
+      expect(availRes.data.isAvailable).toBe(false);
+
+      const photoRes = await callTool(server, 'pos_upload_menu_photo', {
+        menuItemId: itemRes.data.id,
+        sourcePathOrDataUrl:
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        ownerPin: '1234',
+      });
+      expect(photoRes.data.photo_path).toMatch(/^retro-media:\/\/menu-photos\//);
+      const photoData = await callTool(server, 'pos_get_menu_photo', {
+        photoPath: photoRes.data.photo_path,
+      });
+      expect(photoData.data.dataUrl).toMatch(/^data:image\/png;base64,/);
+      const removedPhoto = await callTool(server, 'pos_remove_menu_photo', {
+        menuItemId: itemRes.data.id,
+        ownerPin: '1234',
+      });
+      expect(removedPhoto.data.photo_path).toBeNull();
+
+      const importCsv = await callTool(server, 'pos_import_menu_csv', {
+        csvText: 'category,name,dine_in_price_paise,is_veg\nSpecialty Brews,Chemex,21000,1\n',
+        ownerPin: '1234',
+      });
+      expect(importCsv.isError).toBeUndefined();
+      expect(importCsv.data.itemsCount).toBe(1);
+
+      const importJson = await callTool(server, 'pos_import_menu_json', {
+        payload: {
+          items: [{ category: 'Specialty Brews', name: 'AeroPress', dineInPricePaise: 19000 }],
+        },
+        ownerPin: '1234',
+      });
+      expect(importJson.data.itemsCount).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('executes full billing, tables, checkout, inventory, GST reports, WhatsApp outbox, void & launch-reset flows', async () => {
+    const { server, db, printPreviewDir } = createTestServer();
+    try {
+      const catalog = await callTool(server, 'pos_get_catalog');
+      const simpleItem = (catalog.data.items as Array<{ id: number; has_variants: boolean; dine_in_price_paise: number }>).find(
+        (i) => !i.has_variants && i.dine_in_price_paise > 0,
+      )!;
+
+      // Save open Dine-In table order on T1 without wasting paper
+      const held = await callTool(server, 'pos_save_open_order', {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T1',
+        staffId: 1,
+        items: [{ menuItemId: simpleItem.id, qty: 2 }],
+      });
+      expect(held.data.order.table_number).toBe('T1');
+      expect(held.data.printResults[0].printed).toBe(false);
+      expect(fs.existsSync(printPreviewDir)).toBe(false);
+
+      // Proforma preview & Move T1 -> T2
+      const proforma = await callTool(server, 'pos_print_proforma', { orderId: held.data.order.id });
+      expect(proforma.data.printed).toBe(false);
+      expect(proforma.data.previewText).toContain('T1');
+
+      const moved = await callTool(server, 'pos_move_or_merge_table', {
+        fromOrderId: held.data.order.id,
+        targetTableNumber: 'T2',
+        staffId: 1,
+      });
+      expect(moved.data.table_number).toBe('T2');
+
+      // Settle T2 with Customer Phone (generates A5 PDF + whatsapp_outbox)
+      const settled = await callTool(server, 'pos_settle_order', {
+        orderId: held.data.order.id,
+        staffId: 1,
+        customerPhone: '9876543210',
+        customerName: 'Asha',
+        payments: [{ method: 'CASH', amountPaise: held.data.order.total_paise }],
+      });
+      expect(settled.data.result.order.status).toBe('SETTLED');
+      expect(settled.data.result.outboxItem).toBeTruthy();
+      expect(fs.existsSync(settled.data.result.outboxItem.pdf_path)).toBe(true);
+
+      const outboxList = await callTool(server, 'pos_list_whatsapp_outbox', { ownerPin: '1234' });
+      expect(outboxList.data.items).toHaveLength(1);
+      const retryWa = await callTool(server, 'pos_retry_whatsapp', {
+        outboxId: outboxList.data.items[0].id,
+      });
+      expect(retryWa.data.item.status).toBe('PENDING');
+
+      // Daily report & CSV export
+      const businessDate = settled.data.result.order.business_date as string;
+      const dailyReport = await callTool(server, 'pos_get_daily_report', {
+        businessDate,
+        ownerPin: '1234',
+      });
+      expect(dailyReport.data.directOrderCount).toBe(1);
+      const csvRes = await callTool(server, 'pos_export_report_csv', {
+        periodType: 'DAILY',
+        periodValue: businessDate,
+        ownerPin: '1234',
+      });
+      expect(csvRes.data.csv).toContain('Direct Invoiced Orders,1');
+
+      // Stock CRUD & movement
+      const stockItem = await callTool(server, 'pos_upsert_inventory_item', {
+        name: 'Arabica Beans',
+        unit: 'kg',
+        currentQty: 5,
+        unitCostPaise: 85000,
+        lowStockThreshold: 2,
+        trackingMode: 'MANUAL',
+        ownerPin: '1234',
+      });
+      const movedStock = await callTool(server, 'pos_record_stock_movement', {
+        inventoryItemId: stockItem.data.id,
+        movementType: 'PURCHASE',
+        qty: 3,
+        ownerPin: '1234',
+      });
+      expect(movedStock.data.item.current_qty).toBe(8);
+
+      // Void order + Credit Note
+      const voidRes = await callTool(server, 'pos_void_order', {
+        orderId: held.data.order.id,
+        reason: 'MCP test void',
+        restoreStock: false,
+        ownerPin: '1234',
+      });
+      expect(voidRes.data.creditNote.credit_note_number).toMatch(/^CN\//);
+
+      // Launch Day Reset requires exact confirmation word
+      const rejectedReset = await callTool(server, 'pos_reset_launch_day', {
+        ownerPin: '1234',
+        confirm: 'reset',
+      });
+      expect(rejectedReset.isError).toBe(true);
+      const okReset = await callTool(server, 'pos_reset_launch_day', {
+        ownerPin: '1234',
+        confirm: 'CONFIRM_RESET',
+      });
+      expect(okReset.data.reset).toBe(true);
+      const ordersAfterReset = await callTool(server, 'pos_list_orders', {});
+      expect(ordersAfterReset.data.orders).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+});

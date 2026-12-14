@@ -401,7 +401,7 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
 /**
  * Strips ESC/POS control sequences and raster blocks for human-readable `.txt` preview output.
  */
-function stripEscPosToReadableText(buf: Buffer): string {
+export function stripEscPosToReadableText(buf: Buffer): string {
   const bytes: number[] = [];
   let i = 0;
   while (i < buf.length) {
