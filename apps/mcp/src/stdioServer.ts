@@ -41,6 +41,8 @@ const ERROR_HINTS: Array<[RegExp, string]> = [
   [/INVALID_AGGREGATOR_ID/, 'Swiggy and Zomato orders require a 4-digit externalAggregatorId (e.g. "1234").'],
   [/OUTBOX_ITEM_NOT_FOUND/, 'WhatsApp outbox ID not found. Call pos_list_whatsapp_outbox to check valid IDs.'],
   [/INVALID_SETTING_KEY/, 'Unknown setting key in patch. Call pos_get_settings first to inspect valid RestaurantSettings keys.'],
+  [/INVALID_ARGUMENT/, 'Invalid argument type or value. Inspect tool inputSchema and retry.'],
+  [/TABLE_ALREADY_OCCUPIED/, 'Target table already has an open order. Call pos_get_open_orders or pass merge target.'],
   [/KOT_NOT_FOUND/, 'KOT ID not found for that order. Call pos_get_order or check pos_list_orders first.'],
   [/MENU_ITEM_NOT_FOUND/, 'Menu item ID not found. Call pos_get_catalog to list valid menu item IDs.'],
   [/ORDER_ALREADY_SETTLED/, 'This order is already settled. Use pos_void_order to issue a Credit Note instead.'],
@@ -90,15 +92,20 @@ export class RetroMcpServer {
     const trimmed = rawLine.trim();
     if (!trimmed) return null;
 
-    let msg: JsonRpcRequest;
+    let parsed: unknown;
     try {
-      msg = JSON.parse(trimmed) as JsonRpcRequest;
+      parsed = JSON.parse(trimmed);
     } catch {
       return formatError(null, -32700, 'Parse error');
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return formatError(null, -32600, 'Invalid Request');
+    }
 
-    const id = msg.id !== undefined ? msg.id : null;
+    const msg = parsed as JsonRpcRequest;
     const isNotification = msg.id === undefined;
+    const id = isNotification ? null : (msg.id as string | number | null);
+    const reply = (payload: string) => (isNotification ? null : payload);
 
     if (msg.method === 'notifications/initialized' || msg.method === 'notifications/cancelled') {
       return null;
@@ -110,27 +117,31 @@ export class RetroMcpServer {
       const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requested)
         ? requested
         : '2024-11-05';
-      return formatResponse(id, {
-        protocolVersion,
-        capabilities: { tools: {} },
-        serverInfo: this.serverInfo,
-      });
+      return reply(
+        formatResponse(id, {
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: this.serverInfo,
+        }),
+      );
     }
 
     if (msg.method === 'ping') {
-      return formatResponse(id, {});
+      return reply(formatResponse(id, {}));
     }
 
     if (msg.method === 'tools/list') {
-      return formatResponse(id, {
-        tools: Array.from(this.toolsByName.values()).map((t) => ({
-          name: t.name,
-          title: t.title,
-          description: t.description,
-          annotations: t.annotations,
-          inputSchema: t.inputSchema,
-        })),
-      });
+      return reply(
+        formatResponse(id, {
+          tools: Array.from(this.toolsByName.values()).map((t) => ({
+            name: t.name,
+            title: t.title,
+            description: t.description,
+            annotations: t.annotations,
+            inputSchema: t.inputSchema,
+          })),
+        }),
+      );
     }
 
     if (msg.method === 'tools/call') {
@@ -138,12 +149,15 @@ export class RetroMcpServer {
       const toolName = typeof params.name === 'string' ? params.name : '';
       const tool = this.toolsByName.get(toolName);
       if (!tool) {
-        return formatError(id, -32602, `Unknown tool: ${toolName}`);
+        return reply(formatError(id, -32602, `Unknown tool: ${toolName}`));
       }
-      const args =
-        params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
-          ? (params.arguments as Record<string, unknown>)
-          : {};
+      if (
+        params.arguments !== undefined &&
+        (typeof params.arguments !== 'object' || params.arguments === null || Array.isArray(params.arguments))
+      ) {
+        return reply(formatError(id, -32602, 'INVALID_ARGUMENT: "arguments" must be an object.'));
+      }
+      const args = (params.arguments as Record<string, unknown> | undefined) ?? {};
       try {
         const result = await tool.handler(args);
         let text =
@@ -156,18 +170,22 @@ export class RetroMcpServer {
         if (wasTruncated) {
           text = `${text.slice(0, CHARACTER_LIMIT)}\n\n[Truncated at ${CHARACTER_LIMIT} chars — pass limit, offset, or filter arguments to narrow results.]`;
         }
-        return formatResponse(id, {
-          content: [{ type: 'text', text }],
-          structuredContent:
-            !wasTruncated && result && typeof result === 'object' && !Array.isArray(result)
-              ? result
-              : undefined,
-        });
+        return reply(
+          formatResponse(id, {
+            content: [{ type: 'text', text }],
+            structuredContent:
+              !wasTruncated && result && typeof result === 'object' && !Array.isArray(result)
+                ? result
+                : undefined,
+          }),
+        );
       } catch (err) {
-        return formatResponse(id, {
-          isError: true,
-          content: [{ type: 'text', text: enrichMcpError(err) }],
-        });
+        return reply(
+          formatResponse(id, {
+            isError: true,
+            content: [{ type: 'text', text: enrichMcpError(err) }],
+          }),
+        );
       }
     }
 

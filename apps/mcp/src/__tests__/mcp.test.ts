@@ -211,7 +211,6 @@ describe('@retro/mcp POS server', () => {
         name: 'V60 Pour Over',
         dineInPricePaise: 18000,
         isVeg: true,
-        hasVariants: true,
         ownerPin: '1234',
       });
       const variantRes = await callTool(server, 'pos_upsert_menu_variant', {
@@ -457,6 +456,82 @@ describe('@retro/mcp POS server', () => {
       const badReprint = await callTool(server, 'pos_reprint_bill', { orderId: openOrder.data.order.id });
       expect(badReprint.isError).toBe(true);
       expect(badReprint.rawText).toContain('pos_print_proforma');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('supports Swiggy/Zomato settlement schema, suppresses notification replies, rejects malformed JSON-RPC/args, and validates periodType', async () => {
+    const { server, db } = createTestServer();
+    try {
+      // 1. JSON-RPC notification (no id) must return null even for ping/tools/list
+      expect(await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', method: 'ping' }))).toBeNull();
+      expect(await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', method: 'tools/list' }))).toBeNull();
+
+      // Non-object / batch payload -> -32600; non-object tool arguments -> -32602
+      const batchReply = JSON.parse((await server.handleMessage('[]'))!);
+      expect(batchReply.error.code).toBe(-32600);
+      const badArgs = JSON.parse(
+        (await server.handleMessage(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 21,
+            method: 'tools/call',
+            params: { name: 'pos_get_catalog', arguments: [1, 2, 3] },
+          }),
+        ))!,
+      );
+      expect(badArgs.error.code).toBe(-32602);
+
+      // 2. pos_settle_order schema must include SWIGGY, ZOMATO, AGGREGATOR and work end-to-end
+      const listReply = JSON.parse(
+        (await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'tools/list' })))!,
+      );
+      const settleSchema = (
+        listReply.result.tools as Array<{ name: string; inputSchema: { properties: Record<string, any> } }>
+      ).find((t) => t.name === 'pos_settle_order')!.inputSchema;
+      expect(settleSchema.properties.channel.enum).toEqual(['DINE_IN', 'TAKEAWAY', 'SWIGGY', 'ZOMATO']);
+      expect(settleSchema.properties.orderMode.enum).toEqual(['COUNTER_PAY', 'TABLE_TAB', 'AGGREGATOR']);
+
+      const catalog = await callTool(server, 'pos_get_catalog', { limit: 50 });
+      const item = (catalog.data.items as Array<{ id: number; has_variants: boolean; swiggy_price_paise: number }>).find(
+        (i) => !i.has_variants && i.swiggy_price_paise > 0,
+      )!;
+      const swiggyOrder = await callTool(server, 'pos_settle_order', {
+        channel: 'SWIGGY',
+        externalAggregatorId: '4321',
+        staffId: 1,
+        items: [{ menuItemId: item.id, qty: 1 }],
+      });
+      expect(swiggyOrder.isError).toBeUndefined();
+      expect(swiggyOrder.data.result.order.gst_liability).toBe('AGGREGATOR_SEC_9_5');
+      expect(swiggyOrder.data.result.order.invoice_number).toMatch(/^AGG\//);
+
+      // 3. Nested array/type validation & periodType validation
+      const badItems = await callTool(server, 'pos_save_open_order', {
+        channel: 'DINE_IN',
+        staffId: 1,
+        items: 'not-an-array',
+      });
+      expect(badItems.isError).toBe(true);
+      expect(badItems.rawText).toContain('INVALID_ARGUMENT');
+
+      const badTable = await callTool(server, 'pos_save_open_order', {
+        channel: 'DINE_IN',
+        tableNumber: 1,
+        staffId: 1,
+        items: [{ menuItemId: item.id, qty: 1 }],
+      });
+      expect(badTable.isError).toBe(true);
+      expect(badTable.rawText).toContain('INVALID_ARGUMENT');
+
+      const badPeriod = await callTool(server, 'pos_export_report_csv', {
+        periodType: 'WEEKLY',
+        periodValue: '2026-12-14',
+        ownerPin: '1234',
+      });
+      expect(badPeriod.isError).toBe(true);
+      expect(badPeriod.rawText).toContain('INVALID_ARGUMENT');
     } finally {
       db.close();
     }

@@ -965,7 +965,29 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           orderMode: { type: 'string', enum: ['COUNTER_PAY', 'TABLE_TAB'] },
           tableNumber: { type: ['string', 'null'] },
           staffId: { type: 'number' },
-          items: { type: 'array', items: { type: 'object' } },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                orderItemId: { type: 'number' },
+                menuItemId: { type: 'number' },
+                variantId: { type: ['number', 'null'] },
+                qty: { type: 'number' },
+                discountPaise: { type: 'number' },
+                notes: { type: ['string', 'null'] },
+                addons: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { addonId: { type: 'number' }, qtyPerItem: { type: 'number' } },
+                    required: ['addonId'],
+                  },
+                },
+              },
+              required: ['menuItemId', 'qty'],
+            },
+          },
           packagingPaise: { type: 'number' },
           discountPaise: { type: 'number' },
           ownerPin: { type: 'string' },
@@ -975,6 +997,10 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         required: ['staffId', 'items'],
       },
       handler: async (args) => {
+        if (!Array.isArray(args.items)) {
+          throw new Error('INVALID_ARGUMENT: "items" must be an array.');
+        }
+        const tableNumber = args.tableNumber === null ? null : asOptionalString(args, 'tableNumber');
         const orderId = asOptionalNumber(args, 'orderId');
         const beforeMaxKotId = orderId
           ? ((
@@ -990,7 +1016,7 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           orderId,
           channel,
           orderMode,
-          tableNumber: (args.tableNumber as string | null | undefined) ?? undefined,
+          tableNumber,
           staffId: asNumber(args, 'staffId'),
           items: args.items as Parameters<typeof saveOpenOrder>[1]['items'],
           packagingPaise: asOptionalNumber(args, 'packagingPaise'),
@@ -1084,12 +1110,34 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           orderId: { type: 'number' },
-          channel: { type: 'string', enum: ['DINE_IN', 'TAKEAWAY'] },
-          orderMode: { type: 'string', enum: ['COUNTER_PAY', 'TABLE_TAB'] },
+          channel: { type: 'string', enum: ['DINE_IN', 'TAKEAWAY', 'SWIGGY', 'ZOMATO'] },
+          orderMode: { type: 'string', enum: ['COUNTER_PAY', 'TABLE_TAB', 'AGGREGATOR'] },
           tableNumber: { type: ['string', 'null'] },
           externalAggregatorId: { type: ['string', 'null'] },
           staffId: { type: 'number' },
-          items: { type: 'array', items: { type: 'object' } },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                orderItemId: { type: 'number' },
+                menuItemId: { type: 'number' },
+                variantId: { type: ['number', 'null'] },
+                qty: { type: 'number' },
+                discountPaise: { type: 'number' },
+                notes: { type: ['string', 'null'] },
+                addons: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { addonId: { type: 'number' }, qtyPerItem: { type: 'number' } },
+                    required: ['addonId'],
+                  },
+                },
+              },
+              required: ['menuItemId', 'qty'],
+            },
+          },
           packagingPaise: { type: 'number' },
           discountPaise: { type: 'number' },
           ownerPin: { type: 'string' },
@@ -1110,9 +1158,18 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           customerName: { type: 'string' },
           print: { type: 'boolean', description: 'Default false; set true to send KOT/Bill to thermal printer' },
         },
-        required: ['staffId', 'payments'],
+        required: ['staffId'],
       },
       handler: async (args) => {
+        if (args.items !== undefined && !Array.isArray(args.items)) {
+          throw new Error('INVALID_ARGUMENT: "items" must be an array.');
+        }
+        if (args.payments !== undefined && !Array.isArray(args.payments)) {
+          throw new Error('INVALID_ARGUMENT: "payments" must be an array.');
+        }
+        const tableNumber = args.tableNumber === null ? null : asOptionalString(args, 'tableNumber');
+        const externalAggregatorId =
+          args.externalAggregatorId === null ? null : asOptionalString(args, 'externalAggregatorId');
         const orderId = asOptionalNumber(args, 'orderId');
         const beforeMaxKotId = orderId
           ? ((
@@ -1125,16 +1182,14 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           orderId,
           channel: asOptionalString(args, 'channel') as 'DINE_IN' | 'TAKEAWAY' | 'SWIGGY' | 'ZOMATO' | undefined,
           orderMode: asOptionalString(args, 'orderMode') as 'COUNTER_PAY' | 'TABLE_TAB' | 'AGGREGATOR' | undefined,
-          tableNumber: (args.tableNumber as string | null | undefined) ?? undefined,
-          externalAggregatorId: (args.externalAggregatorId as string | null | undefined) ?? undefined,
+          tableNumber,
+          externalAggregatorId,
           staffId: asNumber(args, 'staffId'),
-          items: Array.isArray(args.items)
-            ? (args.items as Parameters<typeof settleOrder>[1]['items'])
-            : undefined,
+          items: args.items as Parameters<typeof settleOrder>[1]['items'],
           packagingPaise: asOptionalNumber(args, 'packagingPaise'),
           discountPaise: asOptionalNumber(args, 'discountPaise'),
           ownerPin: asOptionalString(args, 'ownerPin'),
-          payments: args.payments as Array<{
+          payments: (args.payments ?? []) as Array<{
             method: PaymentMethod;
             amountPaise: number;
             cashTenderedPaise?: number;
@@ -1365,7 +1420,10 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       },
       handler: (args) => {
         requireOwnerAuth(db, args.ownerPin);
-        const periodType = asString(args, 'periodType') as 'DAILY' | 'MONTHLY';
+        const periodType = asString(args, 'periodType');
+        if (periodType !== 'DAILY' && periodType !== 'MONTHLY') {
+          throw new Error('INVALID_ARGUMENT: "periodType" must be DAILY or MONTHLY.');
+        }
         const periodValue = asString(args, 'periodValue');
         const report =
           periodType === 'DAILY'

@@ -55,16 +55,23 @@ function main(): void {
     tools,
   );
 
-  process.on('SIGINT', () => {
+  let closed = false;
+  const closeOnce = () => {
+    if (closed) return;
+    closed = true;
     db.close();
+  };
+
+  process.on('SIGINT', () => {
+    closeOnce();
     process.exit(0);
   });
   process.on('SIGTERM', () => {
-    db.close();
+    closeOnce();
     process.exit(0);
   });
 
-  startStdioMcpServer(server, () => db.close());
+  startStdioMcpServer(server, closeOnce);
 }
 
 main();
