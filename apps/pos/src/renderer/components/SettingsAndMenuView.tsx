@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Crop,
   DatabaseBackup,
   Eye,
   EyeOff,
@@ -35,6 +36,7 @@ import type {
   PrintJobOutcome,
 } from '../../shared/posApi';
 import { OwnerPinModal } from './OwnerPinModal';
+import { ImageCropModal } from './ImageCropModal';
 import { humanizePosError } from '../utils/posUi';
 
 export interface SettingsAndMenuViewProps {
@@ -182,6 +184,12 @@ export function SettingsAndMenuView({
   const [photoUrlsByPath, setPhotoUrlsByPath] = useState<Record<string, string>>({});
   const [photoBusyItemId, setPhotoBusyItemId] = useState<number | null>(null);
   const photoLockRef = useRef(false);
+  const [pendingCrop, setPendingCrop] = useState<{
+    item: MenuItemWithDetails;
+    imageSrc: string | null;
+    originalPath?: string;
+    outputMime: 'image/png' | 'image/jpeg';
+  } | null>(null);
 
   // Variant management modal state
   const [variantTargetItemId, setVariantTargetItemId] = useState<number | null>(null);
@@ -789,10 +797,33 @@ export function SettingsAndMenuView({
     });
   }
 
+  async function submitItemPhoto(
+    item: MenuItemWithDetails,
+    sourcePathOrDataUrl: string,
+    statusText: string,
+  ): Promise<boolean> {
+    if (photoLockRef.current) return false;
+    setErrorBanner(null);
+    photoLockRef.current = true;
+    setPhotoBusyItemId(item.id);
+    try {
+      await window.posApi.uploadMenuPhoto(item.id, sourcePathOrDataUrl, ownerPin);
+      await onCatalogUpdated();
+      onStatusMessage(statusText);
+      return true;
+    } catch (err) {
+      setErrorBanner(humanizePosError(err, 'Failed to upload item photo'));
+      return false;
+    } finally {
+      photoLockRef.current = false;
+      setPhotoBusyItemId(null);
+    }
+  }
+
   async function handleUploadItemPhoto(item: MenuItemWithDetails) {
     if (photoLockRef.current) return;
     setErrorBanner(null);
-    let picked: { path: string; contentText?: string } | null = null;
+    let picked: { path: string; contentText?: string; imageDataUrl?: string } | null = null;
     try {
       picked = await window.posApi.selectFile([
         { name: 'Food Photo', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] },
@@ -803,18 +834,41 @@ export function SettingsAndMenuView({
     }
     if (!picked) return;
 
-    photoLockRef.current = true;
-    setPhotoBusyItemId(item.id);
-    try {
-      await window.posApi.uploadMenuPhoto(item.id, picked.path, ownerPin);
-      await onCatalogUpdated();
-      onStatusMessage(`Photo uploaded for "${item.name}"`);
-    } catch (err) {
-      setErrorBanner(humanizePosError(err, 'Failed to upload item photo'));
-    } finally {
-      photoLockRef.current = false;
-      setPhotoBusyItemId(null);
+    const lowerPath = picked.path.toLowerCase();
+    const outputMime =
+      lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg') ? 'image/jpeg' : 'image/png';
+    setPendingCrop({
+      item,
+      imageSrc: picked.imageDataUrl ?? null,
+      originalPath: picked.path,
+      outputMime,
+    });
+  }
+
+  async function handleRecropItemPhoto(item: MenuItemWithDetails) {
+    if (photoLockRef.current || !item.photo_path) return;
+    setErrorBanner(null);
+    let imageSrc: string | null = photoUrlsByPath[item.photo_path] ?? null;
+    if (!imageSrc && typeof window.posApi.getMenuPhotoDataUrl === 'function') {
+      try {
+        imageSrc = await window.posApi.getMenuPhotoDataUrl(item.photo_path);
+      } catch (err) {
+        setErrorBanner(humanizePosError(err, 'Failed to load photo for cropping'));
+        return;
+      }
     }
+    if (!imageSrc) {
+      setErrorBanner('Existing photo preview could not be loaded for cropping.');
+      return;
+    }
+    const lowerPath = item.photo_path.toLowerCase();
+    const outputMime =
+      lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg') ? 'image/jpeg' : 'image/png';
+    setPendingCrop({
+      item,
+      imageSrc,
+      outputMime,
+    });
   }
 
   async function handleRemoveItemPhoto(item: MenuItemWithDetails) {
@@ -1820,6 +1874,16 @@ export function SettingsAndMenuView({
                                 <button
                                   type="button"
                                   disabled={isPhotoBusy}
+                                  onClick={() => void handleRecropItemPhoto(item)}
+                                  className="px-1.5 py-0.5 rounded border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-[10px] font-semibold text-[#2B1E16] inline-flex items-center gap-0.5 disabled:opacity-50"
+                                >
+                                  <Crop className="w-2.5 h-2.5" /> Crop
+                                </button>
+                              )}
+                              {item.photo_path && (
+                                <button
+                                  type="button"
+                                  disabled={isPhotoBusy}
                                   onClick={() => void handleRemoveItemPhoto(item)}
                                   className="px-1.5 py-0.5 rounded border border-[#C62828]/30 bg-[#C62828]/10 hover:bg-[#C62828]/20 text-[10px] font-semibold text-[#C62828] inline-flex items-center gap-0.5 disabled:opacity-50"
                                 >
@@ -2797,6 +2861,42 @@ export function SettingsAndMenuView({
             </div>
           </div>
         </div>
+      )}
+
+      {pendingCrop && (
+        <ImageCropModal
+          isOpen={Boolean(pendingCrop)}
+          itemName={pendingCrop.item.name}
+          imageSrc={pendingCrop.imageSrc}
+          outputMime={pendingCrop.outputMime}
+          busy={photoBusyItemId === pendingCrop.item.id}
+          onSaveCropped={async (dataUrl) => {
+            const ok = await submitItemPhoto(
+              pendingCrop.item,
+              dataUrl,
+              `Cropped photo saved for "${pendingCrop.item.name}"`,
+            );
+            if (ok) {
+              setPendingCrop(null);
+            }
+          }}
+          onUseFullImage={
+            pendingCrop.originalPath
+              ? async () => {
+                  const fullPath = pendingCrop.originalPath!;
+                  const ok = await submitItemPhoto(
+                    pendingCrop.item,
+                    fullPath,
+                    `Photo uploaded for "${pendingCrop.item.name}"`,
+                  );
+                  if (ok) {
+                    setPendingCrop(null);
+                  }
+                }
+              : undefined
+          }
+          onCancel={() => setPendingCrop(null)}
+        />
       )}
 
       {ownerActionModal && (

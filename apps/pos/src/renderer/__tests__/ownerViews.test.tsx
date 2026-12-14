@@ -15,6 +15,7 @@ import { InventoryView } from '../components/InventoryView';
 import { OrdersHistory } from '../components/OrdersHistory';
 import { ReportsView } from '../components/ReportsView';
 import { SettingsAndMenuView } from '../components/SettingsAndMenuView';
+import { applyCropDrag, computeOutputDimensions } from '../components/ImageCropModal';
 
 const BASE_SETTINGS: RestaurantSettings = {
   restaurant_name: 'THE RETRO CAFETERIA',
@@ -822,11 +823,16 @@ describe('SettingsAndMenuView 5-tab & Wave 2 tests', () => {
     expect(screen.getByText('Caramel Syrup')).toBeInTheDocument();
     expect(screen.getAllByText(/\(Inactive\)/i).length).toBeGreaterThan(0);
 
-    // Upload food photo on Menu Item 1
+    // Upload food photo on Menu Item 1 -> opens Crop Product Photo dialog -> Use Full Image skips crop
     const row1 = screen.getByText('Menu Item 1').closest('tr')!;
     fireEvent.click(within(row1).getByRole('button', { name: /Upload/i }));
+    const cropDialog = await screen.findByRole('dialog', { name: /Crop Product Photo/i });
+    fireEvent.click(within(cropDialog).getByRole('button', { name: /Use Full Image/i }));
     await waitFor(() => {
       expect(api.uploadMenuPhoto).toHaveBeenCalledWith(1, 'C:\\coffee.jpg', '1234');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Crop Product Photo/i })).not.toBeInTheDocument();
     });
 
     // Manage Variants shows inactive variant with (Inactive) badge and closes on Esc
@@ -1092,5 +1098,52 @@ describe('OrdersHistory UX fixes', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Clear filters/i }));
     expect(await screen.findByText('RC/26-27/0001')).toBeInTheDocument();
+  });
+
+  it('supports free-form photo crop math, 1200px cap, and re-cropping an existing menu photo', async () => {
+    const dragged = applyCropDrag({ x: 0, y: 0, width: 1, height: 1 }, 'se', -0.25, -0.4);
+    expect(dragged.width).toBeCloseTo(0.75, 5);
+    expect(dragged.height).toBeCloseTo(0.6, 5);
+    const moved = applyCropDrag(dragged, 'move', 0.5, 0.5);
+    expect(moved.x).toBeCloseTo(0.25, 5);
+    expect(moved.y).toBeCloseTo(0.4, 5);
+    expect(computeOutputDimensions(2400, 1200)).toEqual({ width: 1200, height: 600 });
+    expect(computeOutputDimensions(800, 500)).toEqual({ width: 800, height: 500 });
+
+    const catalog = makeCatalog(2);
+    catalog.items[0].photo_path = 'retro-media://menu-photos/item-1.png';
+    const api = installPosApi({
+      getMenuPhotoDataUrl: vi.fn(
+        async () =>
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      ),
+    });
+
+    render(
+      <SettingsAndMenuView
+        ownerPin="1234"
+        settings={BASE_SETTINGS}
+        catalog={catalog}
+        currencySymbol="₹"
+        onSettingsUpdated={vi.fn()}
+        onCatalogUpdated={vi.fn(async () => undefined)}
+        onOpenOrdersUpdated={vi.fn(async () => undefined)}
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Menu Import & Photos/i }));
+    await screen.findByText('Menu Item 1');
+    const row1 = screen.getByText('Menu Item 1').closest('tr')!;
+    fireEvent.click(within(row1).getByRole('button', { name: /^Crop$/i }));
+    const dlg = await screen.findByRole('dialog', { name: /Crop Product Photo/i });
+    expect(within(dlg).getByRole('button', { name: /Save Cropped/i })).toBeInTheDocument();
+    expect(within(dlg).queryByRole('button', { name: /Use Full Image/i })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Crop Product Photo/i })).not.toBeInTheDocument();
+    });
+    expect(api.getMenuPhotoDataUrl).toHaveBeenCalledWith('retro-media://menu-photos/item-1.png');
   });
 });

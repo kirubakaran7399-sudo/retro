@@ -641,7 +641,7 @@ export function toggleMenuItemAvailability(
   }
 }
 
-const PHOTO_MIME_BY_EXT: Record<string, string> = {
+export const PHOTO_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -649,6 +649,13 @@ const PHOTO_MIME_BY_EXT: Record<string, string> = {
   '.bmp': 'image/bmp',
   '.gif': 'image/gif',
 };
+const DATA_URL_EXT_BY_SUBTYPE: Record<string, string> = {
+  png: '.png',
+  jpeg: '.jpg',
+  jpg: '.jpg',
+  webp: '.webp',
+};
+const MAX_UPLOAD_PHOTO_BYTES = 15 * 1024 * 1024;
 const ALLOWED_PHOTO_EXTENSIONS = new Set(Object.keys(PHOTO_MIME_BY_EXT));
 
 function deleteManagedPhotoIfLocal(photoPath: string | null, photosDir: string): void {
@@ -687,27 +694,48 @@ export function uploadMenuItemPhoto(
   if (!trimmedSource) {
     throw new Error('INVALID_IMAGE_FILE');
   }
-  const resolvedSource = path.resolve(trimmedSource);
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(resolvedSource);
-  } catch {
-    throw new Error('IMAGE_FILE_NOT_FOUND');
-  }
-  if (!stat.isFile()) {
-    throw new Error('INVALID_IMAGE_FILE');
-  }
-
-  const ext = path.extname(resolvedSource).toLowerCase();
-  if (!ALLOWED_PHOTO_EXTENSIONS.has(ext)) {
-    throw new Error(`UNSUPPORTED_IMAGE_FORMAT: ${ext || 'none'}`);
-  }
 
   const resolvedPhotosDir = path.resolve(photosDir);
   fs.mkdirSync(resolvedPhotosDir, { recursive: true });
-  const fileName = `item-${menuItemId}-${Date.now()}-${randomUUID().slice(0, 8)}${ext}`;
-  const destPath = path.join(resolvedPhotosDir, fileName);
-  fs.copyFileSync(resolvedSource, destPath);
+
+  let fileName: string;
+  let destPath: string;
+  if (trimmedSource.startsWith('data:image/')) {
+    const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(
+      trimmedSource,
+    );
+    if (!match) {
+      throw new Error('UNSUPPORTED_IMAGE_FORMAT: data-url');
+    }
+    const ext = DATA_URL_EXT_BY_SUBTYPE[match[1].toLowerCase()];
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (!ext || buffer.length === 0 || buffer.length > MAX_UPLOAD_PHOTO_BYTES) {
+      throw new Error('INVALID_IMAGE_FILE');
+    }
+    fileName = `item-${menuItemId}-${Date.now()}-${randomUUID().slice(0, 8)}${ext}`;
+    destPath = path.join(resolvedPhotosDir, fileName);
+    fs.writeFileSync(destPath, buffer);
+  } else {
+    const resolvedSource = path.resolve(trimmedSource);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolvedSource);
+    } catch {
+      throw new Error('IMAGE_FILE_NOT_FOUND');
+    }
+    if (!stat.isFile()) {
+      throw new Error('INVALID_IMAGE_FILE');
+    }
+
+    const ext = path.extname(resolvedSource).toLowerCase();
+    if (!ALLOWED_PHOTO_EXTENSIONS.has(ext)) {
+      throw new Error(`UNSUPPORTED_IMAGE_FORMAT: ${ext || 'none'}`);
+    }
+
+    fileName = `item-${menuItemId}-${Date.now()}-${randomUUID().slice(0, 8)}${ext}`;
+    destPath = path.join(resolvedPhotosDir, fileName);
+    fs.copyFileSync(resolvedSource, destPath);
+  }
 
   const mediaUrl = `retro-media://menu-photos/${encodeURIComponent(fileName)}`;
   const updated = db

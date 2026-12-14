@@ -43,6 +43,7 @@ import {
 } from '../services/orderService';
 import {
   getCatalog,
+  PHOTO_MIME_BY_EXT,
   getMenuPhotoDataUrl,
   getOpenOrders,
   getOrderById,
@@ -702,12 +703,21 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
         return null;
       }
       const selectedPath = res.filePaths[0];
-      const ext = selectedPath.toLowerCase();
+      const lower = selectedPath.toLowerCase();
       let contentText: string | undefined;
-      if (ext.endsWith('.json') || ext.endsWith('.csv') || ext.endsWith('.txt')) {
+      let imageDataUrl: string | undefined;
+      if (lower.endsWith('.json') || lower.endsWith('.csv') || lower.endsWith('.txt')) {
         contentText = fs.readFileSync(selectedPath, 'utf8');
+      } else {
+        const mime = PHOTO_MIME_BY_EXT[path.extname(lower)];
+        if (mime) {
+          const stat = fs.statSync(selectedPath);
+          if (stat.isFile() && stat.size <= 20 * 1024 * 1024) {
+            imageDataUrl = `data:${mime};base64,${fs.readFileSync(selectedPath).toString('base64')}`;
+          }
+        }
       }
-      return { path: selectedPath, contentText };
+      return { path: selectedPath, contentText, imageDataUrl };
     },
   );
 }

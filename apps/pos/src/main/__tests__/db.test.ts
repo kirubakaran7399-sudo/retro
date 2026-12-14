@@ -655,11 +655,24 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       const withPhoto = uploadMenuItemPhoto(db, vegBurger.id, srcPng, photosDir, '1234');
       expect(withPhoto.photo_path).toMatch(/^retro-media:\/\/menu-photos\//);
       expect(withPhoto.photo_path).not.toBe(firstPhoto.photo_path);
-      const dataUrl = getMenuPhotoDataUrl(withPhoto.photo_path!, photosDir);
+      // Cropped base64 data URL upload replaces previous photo and removes unsupported formats
+      const croppedUpload = uploadMenuItemPhoto(
+        db,
+        vegBurger.id,
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        photosDir,
+        '1234',
+      );
+      expect(croppedUpload.photo_path).toMatch(/^retro-media:\/\/menu-photos\/item-\d+-\d+-[a-f0-9]+\.png$/);
+      expect(getMenuPhotoDataUrl(withPhoto.photo_path!, photosDir)).toBeNull();
+      expect(() =>
+        uploadMenuItemPhoto(db, vegBurger.id, 'data:image/svg+xml;base64,PHN2Zz4=', photosDir, '1234'),
+      ).toThrow(/UNSUPPORTED_IMAGE_FORMAT/i);
+      const dataUrl = getMenuPhotoDataUrl(croppedUpload.photo_path!, photosDir);
       expect(dataUrl).toMatch(/^data:image\/png;base64,/);
       const removed = removeMenuItemPhoto(db, vegBurger.id, photosDir, '1234');
       expect(removed.photo_path).toBeNull();
-      expect(getMenuPhotoDataUrl(withPhoto.photo_path!, photosDir)).toBeNull();
+      expect(getMenuPhotoDataUrl(croppedUpload.photo_path!, photosDir)).toBeNull();
 
       // Case-insensitive create-path upsert updates existing item instead of creating duplicate
       const beforeCount = (

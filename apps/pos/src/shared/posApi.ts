@@ -294,7 +294,9 @@ export interface PosApi {
   retryWhatsappReceipt(outboxId: number): Promise<WhatsappOutboxItem>;
 
   selectFolder(defaultPath?: string): Promise<string | null>;
-  selectFile(filters?: Array<{ name: string; extensions: string[] }>): Promise<{ path: string; contentText?: string } | null>;
+  selectFile(
+    filters?: Array<{ name: string; extensions: string[] }>,
+  ): Promise<{ path: string; contentText?: string; imageDataUrl?: string } | null>;
 }
 
 declare global {
