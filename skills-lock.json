@@ -1,0 +1,56 @@
+{
+  "skills": {
+    "clerk-backend-api": {
+      "commit": "f25dff657c833aba94556b4b117272c1975e04f5",
+      "computedHash": "c75f2815bb1cee223bb52ceab19a693775d0d038c7e53b2ca8a02168bdd8b103",
+      "skillPath": "skills/clerk-backend-api/SKILL.md",
+      "source": "clerk/skills",
+      "sourceType": "github"
+    },
+    "design-taste-frontend": {
+      "commit": "952435f63acece7d2fcb4b4d3c1786c1c43603e0",
+      "computedHash": "b10eab0a9684cd09cf34c31ef04a3bf530a5f4404422f9c520d42372d670c7fc",
+      "skillPath": "skills/taste-skill/SKILL.md",
+      "source": "Leonxlnx/taste-skill",
+      "sourceType": "github"
+    },
+    "frontend-design": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c",
+      "skillPath": "skills/frontend-design/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
+    "nodejs-backend-patterns": {
+      "commit": "36715e2bc3094d584612ec4cf91d290bfb526ac8",
+      "computedHash": "e478380e9c9d245d0c4caf6574d00934aca71fc62101e571262cdd26f958f4f1",
+      "skillPath": "plugins/javascript-typescript/skills/nodejs-backend-patterns/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "redesign-existing-projects": {
+      "commit": "9da1763c950baed17a69158a5f4c76f8f85bf49b",
+      "computedHash": "800d9db70a997cce93e9eb68118d118c70ccdc98aab0df24953600c31c01c824",
+      "ref": "taste-skill-v2",
+      "skillPath": "skills/redesign-skill/SKILL.md",
+      "source": "Leonxlnx/taste-skill",
+      "sourceType": "github"
+    },
+    "stitch::extract-design-md": {
+      "commit": "953d8f86cb1d19517afc93350e376b56778ee73e",
+      "computedHash": "5b43a637f993ecf4bbe0193f07b5bca2caa2432e7d2aab67f68e8128e7d5dc42",
+      "skillPath": "plugins/stitch-design/skills/extract-design-md/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "vercel-frontend-design": {
+      "commit": "9ff2ea3e9f14c14e5123b215c3f695d3b4f9955d",
+      "computedHash": "a5d5f027105d965395423f0e3b9e3fca4ef849a6c8411494a9dfcc25c2b5b55c",
+      "skillName": "frontend-design",
+      "skillPath": "packages/playground/.agents/skills/frontend-design/SKILL.md",
+      "source": "vercel-labs/agent-eval",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
