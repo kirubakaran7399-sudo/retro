@@ -7,6 +7,7 @@
   "scripts": {
     "build": "node build.mjs",
     "start": "node dist/index.cjs",
+    "smoke": "node smoke.mjs",
     "test": "vitest run"
   },
   "dependencies": {

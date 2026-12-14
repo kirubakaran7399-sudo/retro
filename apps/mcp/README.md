@@ -1,12 +1,14 @@
-# `@retro/mcp` — The Retro Cafeteria POS MCP Server
+# `@retro/mcp` (`retro-pos-mcp-server`) — The Retro Cafeteria POS MCP Server
 
-Standalone **Model Context Protocol (MCP)** `stdio` server exposing **42 tools** covering all counter billing, tables, GST checkout, kitchen tickets, inventory/stock valuation, Daily/Monthly GST reports, thermal printing, WhatsApp receipt outbox, and **every control in the 5-tab Settings page**.
+Standalone **Model Context Protocol (MCP)** `stdio` server exposing **45 annotated tools** covering all counter billing, tables, GST checkout, kitchen tickets, inventory/stock valuation, Daily/Monthly GST reports, thermal printing, WhatsApp receipt outbox, and **every control in the 5-tab Settings page**.
 
-## Build & Run
+## Build, Smoke Check & Run
 
 ```powershell
 # From repo root (C:\retro)
 npm --workspace=@retro/mcp run build
+npm --workspace=@retro/mcp run smoke
+npm --workspace=@retro/mcp test
 
 # Run over stdio using Electron's Node ABI (matches compiled better-sqlite3)
 $env:ELECTRON_RUN_AS_NODE="1"

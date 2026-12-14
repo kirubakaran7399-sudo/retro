@@ -1,8 +1,17 @@
 import readline from 'node:readline';
 
+export interface McpToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 export interface McpToolDefinition {
   name: string;
+  title: string;
   description: string;
+  annotations: McpToolAnnotations;
   inputSchema: {
     type: 'object';
     properties: Record<string, unknown>;
@@ -20,6 +29,38 @@ interface JsonRpcRequest {
 }
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26']);
+const CHARACTER_LIMIT = 120_000;
+
+const ERROR_HINTS: Array<[RegExp, string]> = [
+  [/INVALID_OWNER_PIN/, 'Incorrect Owner PIN. Ask the owner for their 4-8 digit Owner PIN and retry.'],
+  [/INVALID_PIN/, 'Incorrect staff PIN. Verify the 4-8 digit PIN or call pos_list_staff with Owner PIN.'],
+  [/ORDER_NOT_FOUND/, 'Order ID not found. Call pos_get_open_orders or pos_list_orders to inspect valid order IDs.'],
+  [/KOT_NOT_FOUND/, 'KOT ID not found for that order. Call pos_get_order or check pos_list_orders first.'],
+  [/MENU_ITEM_NOT_FOUND/, 'Menu item ID not found. Call pos_get_catalog to list valid menu item IDs.'],
+  [/ORDER_ALREADY_SETTLED/, 'This order is already settled. Use pos_void_order to issue a Credit Note instead.'],
+  [
+    /OWNER_PIN_REQUIRED_FOR_DISCOUNT/,
+    'Owner PIN is required to apply or increase a discount. Pass ownerPin and retry.',
+  ],
+  [
+    /INVENTORY_ITEM_ALREADY_EXISTS/,
+    'A stock item with this name already exists. Call pos_get_inventory_summary to edit the existing item or record a stock movement.',
+  ],
+  [
+    /SHORT_CODE_ALREADY_EXISTS/,
+    'Short code is already assigned to another item. Call pos_get_catalog to pick a unique short code.',
+  ],
+];
+
+function enrichMcpError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  for (const [pattern, hint] of ERROR_HINTS) {
+    if (pattern.test(raw)) {
+      return raw.includes(hint) ? raw : `${raw} — ${hint}`;
+    }
+  }
+  return raw;
+}
 
 function formatResponse(id: string | number | null, result: unknown): string {
   return JSON.stringify({ jsonrpc: '2.0', id, result });
@@ -78,7 +119,9 @@ export class RetroMcpServer {
       return formatResponse(id, {
         tools: Array.from(this.toolsByName.values()).map((t) => ({
           name: t.name,
+          title: t.title,
           description: t.description,
+          annotations: t.annotations,
           inputSchema: t.inputSchema,
         })),
       });
@@ -97,22 +140,24 @@ export class RetroMcpServer {
           : {};
       try {
         const result = await tool.handler(args);
-        const text =
+        let text =
           result === undefined
             ? JSON.stringify({ ok: true })
             : typeof result === 'string'
               ? result
               : JSON.stringify(result, null, 2);
+        if (text.length > CHARACTER_LIMIT) {
+          text = `${text.slice(0, CHARACTER_LIMIT)}\n\n[Truncated at ${CHARACTER_LIMIT} chars — pass limit, offset, or filter arguments to narrow results.]`;
+        }
         return formatResponse(id, {
           content: [{ type: 'text', text }],
           structuredContent:
             result && typeof result === 'object' && !Array.isArray(result) ? result : undefined,
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
         return formatResponse(id, {
           isError: true,
-          content: [{ type: 'text', text: message }],
+          content: [{ type: 'text', text: enrichMcpError(err) }],
         });
       }
     }

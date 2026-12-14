@@ -51,7 +51,7 @@ function main(): void {
   });
 
   const server = new RetroMcpServer(
-    { name: 'retro-cafeteria-pos', version: '0.1.0' },
+    { name: 'retro-pos-mcp-server', version: '0.1.0' },
     tools,
   );
 

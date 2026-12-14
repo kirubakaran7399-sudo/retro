@@ -36,7 +36,7 @@ function createTestServer() {
   });
 
   const server = new RetroMcpServer(
-    { name: 'retro-cafeteria-pos', version: '0.1.0' },
+    { name: 'retro-pos-mcp-server', version: '0.1.0' },
     tools,
   );
 
@@ -90,7 +90,7 @@ describe('@retro/mcp POS server', () => {
         ))!,
       );
       expect(initReply.result.protocolVersion).toBe('2024-11-05');
-      expect(initReply.result.serverInfo.name).toBe('retro-cafeteria-pos');
+      expect(initReply.result.serverInfo.name).toBe('retro-pos-mcp-server');
 
       const pingReply = JSON.parse(
         (await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })))!,
@@ -105,12 +105,26 @@ describe('@retro/mcp POS server', () => {
       const listReply = JSON.parse(
         (await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' })))!,
       );
-      const toolNames = (listReply.result.tools as Array<{ name: string }>).map((t) => t.name);
-      expect(toolNames.length).toBeGreaterThanOrEqual(40);
+      const listedTools = listReply.result.tools as Array<{
+        name: string;
+        title?: string;
+        annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+      }>;
+      const toolNames = listedTools.map((t) => t.name);
+      expect(toolNames.length).toBe(45);
+      for (const tool of listedTools) {
+        expect(typeof tool.title).toBe('string');
+        expect(typeof tool.annotations?.readOnlyHint).toBe('boolean');
+        expect(typeof tool.annotations?.destructiveHint).toBe('boolean');
+      }
       expect(toolNames).toContain('pos_update_settings');
       expect(toolNames).toContain('pos_reset_launch_day');
       expect(toolNames).toContain('pos_settle_order');
       expect(toolNames).toContain('pos_upload_menu_photo');
+
+      const missingOrder = await callTool(server, 'pos_get_order', { orderId: 999999 });
+      expect(missingOrder.isError).toBe(true);
+      expect(missingOrder.rawText).toContain('pos_list_orders');
 
       const unknownTool = JSON.parse(
         (await server.handleMessage(
@@ -261,7 +275,11 @@ describe('@retro/mcp POS server', () => {
   it('executes full billing, tables, checkout, inventory, GST reports, WhatsApp outbox, void & launch-reset flows', async () => {
     const { server, db, printPreviewDir } = createTestServer();
     try {
-      const catalog = await callTool(server, 'pos_get_catalog');
+      const catalogPage = await callTool(server, 'pos_get_catalog', { limit: 20, offset: 0 });
+      expect(catalogPage.data.count).toBe(20);
+      expect(catalogPage.data.has_more).toBe(true);
+      expect(catalogPage.data.next_offset).toBe(20);
+      const catalog = await callTool(server, 'pos_get_catalog', { limit: 200 });
       const simpleItem = (catalog.data.items as Array<{ id: number; has_variants: boolean; dine_in_price_paise: number }>).find(
         (i) => !i.has_variants && i.dine_in_price_paise > 0,
       )!;

@@ -64,7 +64,94 @@ import {
 } from '../../pos/src/main/services/posQueryService';
 import { exportReportCsv, getDailyReport, getMonthlyReport } from '../../pos/src/main/services/reportService';
 import { processOutboxOnce, retryOutboxItem } from '../../pos/src/main/services/whatsappService';
-import type { McpToolDefinition } from './stdioServer';
+import type { McpToolAnnotations, McpToolDefinition } from './stdioServer';
+
+const ANNOT_READ_ONLY: McpToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+const ANNOT_READ_HW: McpToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+const ANNOT_WRITE_IDEM: McpToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+const ANNOT_WRITE: McpToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+const ANNOT_EXT_WRITE: McpToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+};
+const ANNOT_DESTRUCTIVE: McpToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+
+const TOOL_METADATA: Record<string, { title: string; annotations: McpToolAnnotations }> = {
+  pos_verify_pin: { title: 'Verify Staff PIN', annotations: ANNOT_READ_ONLY },
+  pos_list_staff: { title: 'List Active Staff', annotations: ANNOT_READ_ONLY },
+  pos_update_staff_pin: { title: 'Update Staff PIN', annotations: ANNOT_WRITE_IDEM },
+  pos_get_settings: { title: 'Get Public Settings', annotations: ANNOT_READ_ONLY },
+  pos_get_owner_settings: { title: 'Get Owner Settings', annotations: ANNOT_READ_ONLY },
+  pos_update_settings: { title: 'Update POS Settings', annotations: ANNOT_WRITE_IDEM },
+  pos_run_backup_now: { title: 'Run Database Backup Now', annotations: ANNOT_WRITE_IDEM },
+  pos_get_backup_status: { title: 'Get Backup Status', annotations: ANNOT_READ_ONLY },
+  pos_list_whatsapp_outbox: { title: 'List WhatsApp Outbox', annotations: ANNOT_READ_ONLY },
+  pos_retry_whatsapp: { title: 'Retry WhatsApp Receipt', annotations: ANNOT_EXT_WRITE },
+  pos_get_catalog: { title: 'Get Menu Catalog', annotations: ANNOT_READ_ONLY },
+  pos_upsert_category: { title: 'Create or Update Category', annotations: ANNOT_WRITE_IDEM },
+  pos_upsert_menu_item: { title: 'Create or Update Menu Item', annotations: ANNOT_WRITE_IDEM },
+  pos_upsert_menu_variant: { title: 'Create or Update Menu Variant', annotations: ANNOT_WRITE_IDEM },
+  pos_upsert_addon: { title: 'Create or Update Add-on', annotations: ANNOT_WRITE_IDEM },
+  pos_toggle_menu_availability: { title: 'Toggle Item Availability', annotations: ANNOT_WRITE_IDEM },
+  pos_upload_menu_photo: { title: 'Upload Menu Item Photo', annotations: ANNOT_WRITE_IDEM },
+  pos_remove_menu_photo: { title: 'Remove Menu Item Photo', annotations: ANNOT_DESTRUCTIVE },
+  pos_get_menu_photo: { title: 'Get Menu Item Photo', annotations: ANNOT_READ_ONLY },
+  pos_import_menu_json: { title: 'Import Menu from JSON', annotations: ANNOT_WRITE_IDEM },
+  pos_import_menu_csv: { title: 'Import Menu from CSV', annotations: ANNOT_WRITE_IDEM },
+  pos_get_open_orders: { title: 'Get Running Tables & Held Orders', annotations: ANNOT_READ_ONLY },
+  pos_get_order: { title: 'Get Order Details', annotations: ANNOT_READ_ONLY },
+  pos_list_orders: { title: 'Search Order History', annotations: ANNOT_READ_ONLY },
+  pos_save_open_order: { title: 'Hold or Update Open Order', annotations: ANNOT_WRITE },
+  pos_move_or_merge_table: { title: 'Move or Merge Table', annotations: ANNOT_WRITE },
+  pos_cancel_kot_item: { title: 'Cancel Printed KOT Item', annotations: ANNOT_DESTRUCTIVE },
+  pos_settle_order: { title: 'Settle & Pay Order', annotations: ANNOT_WRITE },
+  pos_void_order: { title: 'Void Order & Issue Credit Note', annotations: ANNOT_DESTRUCTIVE },
+  pos_lookup_customer: { title: 'Lookup Customer by Phone', annotations: ANNOT_READ_ONLY },
+  pos_reset_launch_day: { title: 'Reset Test Orders for Launch Day', annotations: ANNOT_DESTRUCTIVE },
+  pos_get_inventory_summary: { title: 'Get Inventory & Stock Worth', annotations: ANNOT_READ_ONLY },
+  pos_upsert_inventory_item: { title: 'Create or Edit Stock Item', annotations: ANNOT_WRITE_IDEM },
+  pos_record_stock_movement: { title: 'Record Stock Movement', annotations: ANNOT_WRITE },
+  pos_get_daily_report: { title: 'Get Daily GST Sales Report', annotations: ANNOT_READ_ONLY },
+  pos_get_monthly_report: { title: 'Get Monthly GST Sales Report', annotations: ANNOT_READ_ONLY },
+  pos_export_report_csv: { title: 'Export GST Report CSV', annotations: ANNOT_WRITE_IDEM },
+  pos_get_printer_status: { title: 'Check Thermal Printer Status', annotations: ANNOT_READ_HW },
+  pos_print_proforma: { title: 'Preview or Print Proforma Bill', annotations: ANNOT_WRITE },
+  pos_reprint_bill: { title: 'Preview or Reprint Bill', annotations: ANNOT_WRITE },
+  pos_reprint_kot: { title: 'Preview or Reprint KOT', annotations: ANNOT_WRITE },
+  pos_reprint_credit_note: { title: 'Preview or Reprint Credit Note', annotations: ANNOT_WRITE },
+  pos_print_daily_zreport: { title: 'Preview or Print Daily Z-Report', annotations: ANNOT_WRITE },
+  pos_test_print: { title: 'Preview or Run Printer Test Print', annotations: ANNOT_WRITE },
+  pos_retry_print: { title: 'Retry Failed Print Job', annotations: ANNOT_WRITE },
+};
+
+type RawToolDef = Omit<McpToolDefinition, 'title' | 'annotations'>;
 
 export interface PosRuntimeContext {
   db: Database.Database;
@@ -275,7 +362,7 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
   const cachedLogo = (settings: RestaurantSettings) =>
     settings.logo_path ? ctx.logoCache.getLogoRaster(settings.logo_path) : undefined;
 
-  return [
+  const rawTools: RawToolDef[] = [
     // ── 1. Auth & Staff PINs (Settings Tab 5) ─────────────────────────────────
     {
       name: 'pos_verify_pin',
@@ -449,7 +536,8 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
             type: 'string',
             enum: ['PENDING', 'PROCESSING', 'SENT', 'FAILED', 'SKIPPED'],
           },
-          limit: { type: 'number' },
+          limit: { type: 'number', description: 'Page size 1-200 (default 50)' },
+          offset: { type: 'number', description: 'Zero-based pagination offset (default 0)' },
         },
         required: ['ownerPin'],
       },
@@ -457,16 +545,28 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         requireOwnerAuth(db, args.ownerPin);
         const status = asOptionalString(args, 'status');
         const limit = Math.max(1, Math.min(200, Math.round(asOptionalNumber(args, 'limit') ?? 50)));
+        const offset = Math.max(0, Math.round(asOptionalNumber(args, 'offset') ?? 0));
+        const totalRow = (status
+          ? db.prepare(`SELECT COUNT(*) AS cnt FROM whatsapp_outbox WHERE status = ?`).get(status)
+          : db.prepare(`SELECT COUNT(*) AS cnt FROM whatsapp_outbox`).get()) as { cnt: number };
         const rows = status
           ? (db
               .prepare(
-                `SELECT * FROM whatsapp_outbox WHERE status = ? ORDER BY id DESC LIMIT ?`,
+                `SELECT * FROM whatsapp_outbox WHERE status = ? ORDER BY id DESC LIMIT ? OFFSET ?`,
               )
-              .all(status, limit) as WhatsappOutboxItem[])
+              .all(status, limit, offset) as WhatsappOutboxItem[])
           : (db
-              .prepare(`SELECT * FROM whatsapp_outbox ORDER BY id DESC LIMIT ?`)
-              .all(limit) as WhatsappOutboxItem[]);
-        return { items: rows };
+              .prepare(`SELECT * FROM whatsapp_outbox ORDER BY id DESC LIMIT ? OFFSET ?`)
+              .all(limit, offset) as WhatsappOutboxItem[]);
+        const hasMore = offset + rows.length < totalRow.cnt;
+        return {
+          items: rows,
+          total: totalRow.cnt,
+          count: rows.length,
+          offset,
+          has_more: hasMore,
+          next_offset: hasMore ? offset + rows.length : null,
+        };
       },
     },
     {
@@ -493,9 +593,44 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
     // ── 3. Catalog, Menu CRUD, Photos & Importers (Settings Tab 2) ────────────
     {
       name: 'pos_get_catalog',
-      description: 'Get full menu categories, menu items (with variants, add-on links, availability), and add-ons.',
-      inputSchema: { type: 'object', properties: {} },
-      handler: () => getCatalog(db),
+      description:
+        'Get menu categories, items (with variants/add-ons/availability), and add-ons. Supports categoryId, query, limit (default 50, max 500), and offset pagination.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          categoryId: { type: 'number', description: 'Optional category ID filter' },
+          query: { type: 'string', description: 'Optional substring search on item name or short code' },
+          limit: { type: 'number', description: 'Max items per page 1-500 (default 50)' },
+          offset: { type: 'number', description: 'Zero-based pagination offset (default 0)' },
+        },
+      },
+      handler: (args) => {
+        const full = getCatalog(db);
+        const categoryId = asOptionalNumber(args, 'categoryId');
+        const q = asOptionalString(args, 'query')?.trim().toLowerCase();
+        const filtered = full.items.filter((item) => {
+          if (categoryId !== undefined && item.category_id !== categoryId) return false;
+          if (q) {
+            const hay = `${item.name} ${item.short_code ?? ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+        const limit = Math.max(1, Math.min(500, Math.round(asOptionalNumber(args, 'limit') ?? 50)));
+        const offset = Math.max(0, Math.round(asOptionalNumber(args, 'offset') ?? 0));
+        const pageItems = filtered.slice(offset, offset + limit);
+        const hasMore = offset + pageItems.length < filtered.length;
+        return {
+          categories: full.categories,
+          addons: full.addons,
+          items: pageItems,
+          totalItems: filtered.length,
+          count: pageItems.length,
+          offset,
+          has_more: hasMore,
+          next_offset: hasMore ? offset + pageItems.length : null,
+        };
+      },
     },
     {
       name: 'pos_upsert_category',
@@ -762,25 +897,37 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
     },
     {
       name: 'pos_list_orders',
-      description: 'Search/filter order history by business date, query string (invoice/token/phone/item), or status.',
+      description:
+        'Search/filter order history by business date, query string (invoice/token/phone/item), or status with pagination.',
       inputSchema: {
         type: 'object',
         properties: {
           businessDate: { type: 'string', description: 'YYYY-MM-DD' },
           query: { type: 'string' },
           status: { type: 'string', enum: ['ALL', 'OPEN', 'SETTLED', 'VOIDED', 'CANCELLED'] },
-          limit: { type: 'number' },
+          limit: { type: 'number', description: 'Page size 1-500 (default 50)' },
+          offset: { type: 'number', description: 'Zero-based pagination offset (default 0)' },
         },
       },
       handler: (args) => {
         const rawStatus = asOptionalString(args, 'status');
+        const allMatched = listRecentOrders(db, {
+          businessDate: asOptionalString(args, 'businessDate'),
+          query: asOptionalString(args, 'query'),
+          status: rawStatus && rawStatus !== 'ALL' ? (rawStatus as OrderStatus) : undefined,
+          limit: 500,
+        });
+        const limit = Math.max(1, Math.min(500, Math.round(asOptionalNumber(args, 'limit') ?? 50)));
+        const offset = Math.max(0, Math.round(asOptionalNumber(args, 'offset') ?? 0));
+        const page = allMatched.slice(offset, offset + limit);
+        const hasMore = offset + page.length < allMatched.length;
         return {
-          orders: listRecentOrders(db, {
-            businessDate: asOptionalString(args, 'businessDate'),
-            query: asOptionalString(args, 'query'),
-            status: rawStatus && rawStatus !== 'ALL' ? (rawStatus as OrderStatus) : undefined,
-            limit: asOptionalNumber(args, 'limit'),
-          }),
+          orders: page,
+          total: allMatched.length,
+          count: page.length,
+          offset,
+          has_more: hasMore,
+          next_offset: hasMore ? offset + page.length : null,
         };
       },
     },
@@ -1415,4 +1562,16 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       },
     },
   ];
+
+  return rawTools.map((tool) => {
+    const meta = TOOL_METADATA[tool.name];
+    if (!meta) {
+      throw new Error(`MISSING_TOOL_METADATA: ${tool.name}`);
+    }
+    return {
+      ...tool,
+      title: meta.title,
+      annotations: meta.annotations,
+    };
+  });
 }
