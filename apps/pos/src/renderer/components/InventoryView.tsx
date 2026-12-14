@@ -1,39 +1,104 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, PackagePlus, PlusCircle, SlidersHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Lock,
+  PackagePlus,
+  PlusCircle,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
 import {
   formatCurrency,
   type InventoryItem,
   type InventoryUnit,
+  type StaffSession,
   type TrackingMode,
 } from '@retro/shared';
-import type { InventorySummaryDto } from '../../shared/posApi';
+import type { CatalogData, InventorySummaryDto, MenuItemWithDetails } from '../../shared/posApi';
+import { humanizePosError } from '../utils/posUi';
 
-interface InventoryViewProps {
-  ownerPin: string;
+export interface InventoryViewProps {
+  session?: StaffSession;
+  ownerPin: string | null;
+  onRequestOwnerPin?: () => void;
+  catalog?: CatalogData;
+  onCatalogUpdated?: () => Promise<void>;
   currencySymbol: string;
   onStatusMessage: (msg: string) => void;
 }
 
+type InventoryTab = 'menu' | 'stock';
 type MovementKind = 'PURCHASE' | 'WASTAGE' | 'ADJUSTMENT';
 
-function formatInventoryError(err: unknown, fallback: string): string {
-  const message = err instanceof Error ? err.message : fallback;
-  if (message.includes('INVENTORY_ITEM_ALREADY_EXISTS')) {
-    return 'An inventory item with this name already exists (INVENTORY_ITEM_ALREADY_EXISTS). Edit the existing item or record a stock movement instead.';
+const EMPTY_CATALOG: CatalogData = { categories: [], items: [], addons: [] };
+
+function roundQty(qty: number): number {
+  return Math.round(qty * 1e6) / 1e6;
+}
+
+function itemWorthPaise(item: InventoryItem): number {
+  return Math.round(Math.max(0, item.current_qty) * item.unit_cost_paise);
+}
+
+const TRACKING_MODE_LABEL: Record<TrackingMode, string> = {
+  MANUAL: 'Manual Adjustment',
+  AUTO_SALE: 'Auto Sale',
+};
+
+const MOVEMENT_LABEL: Record<MovementKind, string> = {
+  PURCHASE: 'Purchase',
+  WASTAGE: 'Wastage',
+  ADJUSTMENT: 'Adjustment',
+};
+
+function getDisplayPrice(item: MenuItemWithDetails): { paise: number; hasVariants: boolean } {
+  if (item.has_variants) {
+    const active = item.variants.filter((v) => v.is_active);
+    const pool = active.length > 0 ? active : item.variants;
+    if (pool.length > 0) {
+      const min = Math.min(...pool.map((v) => v.dine_in_price_paise));
+      return { paise: min, hasVariants: true };
+    }
   }
-  return message;
+  return { paise: item.dine_in_price_paise, hasVariants: false };
 }
 
 export function InventoryView({
+  session,
   ownerPin,
+  onRequestOwnerPin,
+  catalog,
+  onCatalogUpdated,
   currencySymbol,
   onStatusMessage,
 }: InventoryViewProps) {
+  const resolvedCatalog = catalog ?? EMPTY_CATALOG;
+  const [activeTab, setActiveTab] = useState<InventoryTab>(() =>
+    catalog === undefined && ownerPin !== null ? 'stock' : 'menu',
+  );
+
+  // Menu Availability tab state
+  const [menuSearch, setMenuSearch] = useState('');
+  const [menuCategoryFilter, setMenuCategoryFilter] = useState<string>('ALL');
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const [togglingItemId, setTogglingItemId] = useState<number | null>(null);
+  const togglingIdsRef = useRef<Set<number>>(new Set());
+
+  // Inline stock adjustment state (Menu Availability tab when Owner unlocked)
+  const [inlineAdjustItemId, setInlineAdjustItemId] = useState<number | null>(null);
+  const [inlineAdjustQty, setInlineAdjustQty] = useState('');
+  const [inlineAdjustSubmitting, setInlineAdjustSubmitting] = useState(false);
+  const inlineAdjustLockRef = useRef(false);
+
+  // Raw Stock & Valuation tab state
   const [summary, setSummary] = useState<InventorySummaryDto>({
     items: [],
     totalStockWorthPaise: 0,
     lowStockCount: 0,
   });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadingSummary, setLoadingSummary] = useState(false);
+  const requestIdRef = useRef(0);
 
   const [movementTarget, setMovementTarget] = useState<{
     item: InventoryItem;
@@ -60,15 +125,27 @@ export function InventoryView({
   const [catSubmitting, setCatSubmitting] = useState(false);
   const catSubmitLockRef = useRef(false);
 
-  const [loadError, setLoadError] = useState<string | null>(null);
-
   const loadSummary = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (ownerPin === null) {
+      setSummary({ items: [], totalStockWorthPaise: 0, lowStockCount: 0 });
+      setLoadError(null);
+      setLoadingSummary(false);
+      return;
+    }
+    setLoadingSummary(true);
     setLoadError(null);
     try {
       const data = await window.posApi.getInventorySummary(ownerPin);
+      if (reqId !== requestIdRef.current) return;
       setSummary(data);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load inventory');
+      if (reqId !== requestIdRef.current) return;
+      setLoadError(humanizePosError(err, 'Failed to load inventory'));
+    } finally {
+      if (reqId === requestIdRef.current) {
+        setLoadingSummary(false);
+      }
     }
   }, [ownerPin]);
 
@@ -76,12 +153,123 @@ export function InventoryView({
     void loadSummary();
   }, [loadSummary]);
 
+  // Esc closes open stock modals when not submitting
+  useEffect(() => {
+    if (!movementTarget && !showCatalogModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (movementTarget && !movSubmitting) {
+        e.preventDefault();
+        setMovementTarget(null);
+      } else if (showCatalogModal && !catSubmitting) {
+        e.preventDefault();
+        setShowCatalogModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [movementTarget, movSubmitting, showCatalogModal, catSubmitting]);
+
+  const categoryNameById = useMemo(
+    () => new Map(resolvedCatalog.categories.map((c) => [c.id, c.name])),
+    [resolvedCatalog.categories],
+  );
+
+  const inventoryById = useMemo(
+    () => new Map(summary.items.map((inv) => [inv.id, inv])),
+    [summary.items],
+  );
+
+  const filteredMenuItems = useMemo(() => {
+    const q = menuSearch.trim().toLowerCase();
+    const catId = menuCategoryFilter === 'ALL' ? null : Number(menuCategoryFilter);
+    return resolvedCatalog.items.filter((item) => {
+      if (catId !== null && item.category_id !== catId) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.short_code?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [resolvedCatalog.items, menuSearch, menuCategoryFilter]);
+
+  const soldOutCount = useMemo(
+    () => resolvedCatalog.items.filter((item) => !item.is_available).length,
+    [resolvedCatalog.items],
+  );
+
+  const consistentTotalWorthPaise = useMemo(() => {
+    if (summary.items.length === 0) return summary.totalStockWorthPaise;
+    return summary.items.reduce((sum, item) => sum + itemWorthPaise(item), 0);
+  }, [summary.items, summary.totalStockWorthPaise]);
+
+  async function handleToggleAvailability(item: MenuItemWithDetails) {
+    if (togglingIdsRef.current.has(item.id)) return;
+    togglingIdsRef.current.add(item.id);
+    setTogglingItemId(item.id);
+    setMenuError(null);
+    const nextAvailable = !item.is_available;
+    try {
+      const auth = session
+        ? { staffId: session.staffId }
+        : ownerPin !== null
+          ? { ownerPin }
+          : {};
+      await window.posApi.toggleMenuItemAvailability(item.id, nextAvailable, auth);
+      await onCatalogUpdated?.();
+      onStatusMessage(
+        `"${item.name}" marked ${nextAvailable ? 'In Stock' : 'Sold Out'}`,
+      );
+    } catch (err) {
+      setMenuError(humanizePosError(err, 'Failed to update availability'));
+    } finally {
+      togglingIdsRef.current.delete(item.id);
+      setTogglingItemId(null);
+    }
+  }
+
+  async function handleInlineStockAdjust(inv: InventoryItem) {
+    if (ownerPin === null || inlineAdjustSubmitting || inlineAdjustLockRef.current) return;
+    setMenuError(null);
+    const parsed = Number(inlineAdjustQty);
+    if (inlineAdjustQty.trim() === '' || !Number.isFinite(parsed)) {
+      setMenuError('Enter a valid numeric adjustment (e.g. +5 or -2).');
+      return;
+    }
+    const rounded = roundQty(parsed);
+    if (rounded === 0) {
+      setMenuError('Adjustment quantity must be non-zero and at least 0.000001.');
+      return;
+    }
+
+    inlineAdjustLockRef.current = true;
+    setInlineAdjustSubmitting(true);
+    try {
+      await window.posApi.recordStockMovement({
+        inventoryItemId: inv.id,
+        movementType: 'ADJUSTMENT',
+        qty: rounded,
+        note: 'Quick adjustment from Menu Availability',
+        ownerPin,
+      });
+      setInlineAdjustItemId(null);
+      setInlineAdjustQty('');
+      onStatusMessage(`Adjusted stock for ${inv.name}`);
+      await loadSummary();
+    } catch (err) {
+      setMenuError(humanizePosError(err, 'Failed to adjust stock'));
+    } finally {
+      inlineAdjustLockRef.current = false;
+      setInlineAdjustSubmitting(false);
+    }
+  }
+
   function openMovementModal(item: InventoryItem, type: MovementKind) {
     setMovementTarget({ item, type });
     setMovQty('');
     setMovUnitCostRs(type === 'PURCHASE' ? String(item.unit_cost_paise / 100) : '');
     setMovNote('');
-    setMovPin(ownerPin || '');
+    setMovPin(ownerPin ?? '');
     setMovError(null);
   }
 
@@ -93,7 +281,7 @@ export function InventoryView({
     setCatCostRs('0');
     setCatThreshold('5');
     setCatMode('MANUAL');
-    setCatPin(ownerPin || '');
+    setCatPin(ownerPin ?? '');
     setCatError(null);
     setShowCatalogModal(true);
   }
@@ -106,7 +294,7 @@ export function InventoryView({
     setCatCostRs(String(item.unit_cost_paise / 100));
     setCatThreshold(String(item.low_stock_threshold));
     setCatMode(item.tracking_mode);
-    setCatPin(ownerPin || '');
+    setCatPin(ownerPin ?? '');
     setCatError(null);
     setShowCatalogModal(true);
   }
@@ -121,15 +309,16 @@ export function InventoryView({
       setMovError('Enter a valid numeric quantity.');
       return;
     }
+    const rounded = roundQty(qty);
     if (
       (movementTarget.type === 'PURCHASE' || movementTarget.type === 'WASTAGE') &&
-      qty <= 0
+      (qty <= 0 || rounded <= 0)
     ) {
-      setMovError(`${movementTarget.type} quantity must be greater than 0.`);
+      setMovError(`${MOVEMENT_LABEL[movementTarget.type]} quantity must be at least 0.000001.`);
       return;
     }
-    if (movementTarget.type === 'ADJUSTMENT' && qty === 0) {
-      setMovError('Adjustment quantity must be non-zero (+ to add, - to deduct).');
+    if (movementTarget.type === 'ADJUSTMENT' && (qty === 0 || rounded === 0)) {
+      setMovError('Adjustment quantity must be non-zero (+ to add, - to deduct) and at least 0.000001.');
       return;
     }
 
@@ -155,16 +344,16 @@ export function InventoryView({
       await window.posApi.recordStockMovement({
         inventoryItemId: movementTarget.item.id,
         movementType: movementTarget.type,
-        qty,
+        qty: rounded,
         unitCostPaise,
         note: movNote.trim() || undefined,
         ownerPin: trimmedPin,
       });
-      onStatusMessage(`${movementTarget.type} recorded for ${movementTarget.item.name}`);
+      onStatusMessage(`${MOVEMENT_LABEL[movementTarget.type]} recorded for ${movementTarget.item.name}`);
       setMovementTarget(null);
       await loadSummary();
     } catch (err) {
-      setMovError(err instanceof Error ? err.message : 'Stock update failed');
+      setMovError(humanizePosError(err, 'Stock update failed'));
     } finally {
       movSubmitLockRef.current = false;
       setMovSubmitting(false);
@@ -179,6 +368,18 @@ export function InventoryView({
     const trimmedName = catName.trim();
     if (!trimmedName) {
       setCatError('Item name is required.');
+      return;
+    }
+
+    const duplicate = summary.items.some(
+      (existing) =>
+        existing.id !== editingItem?.id &&
+        existing.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+    );
+    if (duplicate) {
+      setCatError(
+        `An inventory item named "${trimmedName}" already exists. Edit the existing item instead.`,
+      );
       return;
     }
 
@@ -201,17 +402,7 @@ export function InventoryView({
         setCatError('Initial quantity must be a valid non-negative number.');
         return;
       }
-      initialQty = parsedQty;
-
-      const duplicate = summary.items.some(
-        (existing) => existing.name.trim().toLowerCase() === trimmedName.toLowerCase(),
-      );
-      if (duplicate) {
-        setCatError(
-          `An inventory item named "${trimmedName}" already exists (INVENTORY_ITEM_ALREADY_EXISTS). Edit the existing item instead.`,
-        );
-        return;
-      }
+      initialQty = roundQty(parsedQty);
     }
 
     const trimmedPin = catPin.trim();
@@ -229,7 +420,7 @@ export function InventoryView({
         unit: catUnit,
         currentQty: initialQty,
         unitCostPaise: Math.round(costRs * 100),
-        lowStockThreshold: threshold,
+        lowStockThreshold: roundQty(threshold),
         trackingMode: catMode,
         ownerPin: trimmedPin,
       });
@@ -237,7 +428,7 @@ export function InventoryView({
       setShowCatalogModal(false);
       await loadSummary();
     } catch (err) {
-      setCatError(formatInventoryError(err, 'Save failed'));
+      setCatError(humanizePosError(err, 'Save failed'));
     } finally {
       catSubmitLockRef.current = false;
       setCatSubmitting(false);
@@ -245,165 +436,480 @@ export function InventoryView({
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-5 gap-4 overflow-hidden">
+    <div className="flex-1 flex flex-col min-h-0 bg-[#FBF6EE] text-[#2B1E16] p-5 gap-4 overflow-hidden">
+      {/* Header & 2-Tab Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-white">Inventory & Stock Worth</h2>
-          <p className="text-xs text-slate-400">
-            Track raw ingredients, packaged cold drinks, purchases, wastage, and count adjustments.
+          <h2 className="text-lg font-bold text-[#2B1E16]">Inventory &amp; Menu Availability</h2>
+          <p className="text-xs text-[#6E5A4B]">
+            Toggle Sold Out items in one click or manage raw ingredient stock and valuation.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2">
-            <div className="text-[10px] uppercase text-emerald-300">Total Stock Worth</div>
-            <div className="text-base font-bold text-white">
-              {formatCurrency(summary.totalStockWorthPaise, currencySymbol)}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2">
-            <div className="text-[10px] uppercase text-amber-300">Low Stock Items</div>
-            <div className="text-base font-bold text-white">{summary.lowStockCount}</div>
-          </div>
-
+        <div
+          role="tablist"
+          aria-label="Inventory sections"
+          className="inline-flex rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-1 shadow-[0_2px_8px_rgba(43,30,22,0.06)]"
+        >
           <button
             type="button"
-            onClick={openNewItemModal}
-            className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950 flex items-center gap-1.5"
+            role="tab"
+            aria-selected={activeTab === 'menu'}
+            onClick={() => setActiveTab('menu')}
+            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+              activeTab === 'menu'
+                ? 'bg-[#D98A1F] text-[#FFFFFF]'
+                : 'text-[#6E5A4B] hover:bg-[#F3EADA] hover:text-[#2B1E16]'
+            }`}
           >
-            <PlusCircle className="w-4 h-4" /> Add Stock Item
+            Menu Availability ({resolvedCatalog.items.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'stock'}
+            onClick={() => setActiveTab('stock')}
+            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+              activeTab === 'stock'
+                ? 'bg-[#D98A1F] text-[#FFFFFF]'
+                : 'text-[#6E5A4B] hover:bg-[#F3EADA] hover:text-[#2B1E16]'
+            }`}
+          >
+            {ownerPin === null && <Lock className="w-3 h-3" />}
+            Raw Stock &amp; Valuation
           </button>
         </div>
       </div>
 
-      {loadError && (
-        <div
-          role="alert"
-          className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
-        >
-          {loadError}
+      {/* TAB 1: Menu Availability (Cashier + Owner, no Owner PIN required) */}
+      {activeTab === 'menu' && (
+        <div className="flex-1 flex flex-col min-h-0 gap-3 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-1 min-w-[260px] items-center gap-2">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-3.5 h-3.5 text-[#6E5A4B] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  aria-label="Search menu items"
+                  value={menuSearch}
+                  onChange={(e) => setMenuSearch(e.target.value)}
+                  placeholder="Search by item name or short code..."
+                  className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] pl-8 pr-3 py-2 text-xs text-[#2B1E16] placeholder:text-[#6E5A4B]/70 focus:border-[#D98A1F] focus:outline-none"
+                />
+              </div>
+
+              <select
+                aria-label="Filter by category"
+                value={menuCategoryFilter}
+                onChange={(e) => setMenuCategoryFilter(e.target.value)}
+                className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-xs text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
+              >
+                <option value="ALL">All Categories ({resolvedCatalog.items.length})</option>
+                {resolvedCatalog.categories.map((cat) => (
+                  <option key={cat.id} value={String(cat.id)}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <span className="rounded-full border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-1 font-medium text-[#6E5A4B] tabular-nums">
+                Showing {filteredMenuItems.length} of {resolvedCatalog.items.length}
+              </span>
+              {soldOutCount > 0 && (
+                <span className="rounded-full border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-1 font-semibold text-[#C62828] tabular-nums">
+                  {soldOutCount} Sold Out
+                </span>
+              )}
+            </div>
+          </div>
+
+          {menuError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-[#C62828]"
+            >
+              {menuError}
+            </div>
+          )}
+
+          <div className="flex-1 overflow-auto rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] shadow-[0_2px_8px_rgba(43,30,22,0.06)]">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-[#F3EADA] border-b border-[#E3D7C5] text-[#6E5A4B] font-semibold">
+                <tr>
+                  <th scope="col" className="px-4 py-2.5">Category</th>
+                  <th scope="col" className="px-4 py-2.5">Short Code</th>
+                  <th scope="col" className="px-4 py-2.5">Item Name</th>
+                  <th scope="col" className="px-4 py-2.5 text-right">Price ({currencySymbol})</th>
+                  <th scope="col" className="px-4 py-2.5">Linked Stock</th>
+                  <th scope="col" className="px-4 py-2.5 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E3D7C5]">
+                {filteredMenuItems.map((item) => {
+                  const categoryName = categoryNameById.get(item.category_id) ?? '—';
+                  const price = getDisplayPrice(item);
+                  const linkedInv = item.stock_item_id
+                    ? inventoryById.get(item.stock_item_id)
+                    : undefined;
+                  const isToggling = togglingItemId === item.id;
+                  const isInlineEditing = inlineAdjustItemId === item.id;
+
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`transition-colors ${
+                        item.is_available ? 'hover:bg-[#F3EADA]/50' : 'bg-[#FBF6EE]/70'
+                      }`}
+                    >
+                      <td className="px-4 py-2.5 text-[#6E5A4B]">{categoryName}</td>
+                      <td className="px-4 py-2.5 font-mono text-[#6E5A4B] tabular-nums">
+                        {item.short_code ?? '—'}
+                      </td>
+                      <td className="px-4 py-2.5 font-semibold text-[#2B1E16]">
+                        <div className="flex items-center gap-2">
+                          <span
+                            aria-label={item.is_veg === false ? 'Non-Veg' : 'Veg'}
+                            className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${
+                              item.is_veg === false ? 'bg-[#C62828]' : 'bg-[#2E7D4F]'
+                            }`}
+                          />
+                          <span className={item.is_available ? '' : 'line-through text-[#6E5A4B]'}>
+                            {item.name}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-[#2B1E16] tabular-nums">
+                        {price.hasVariants ? 'From ' : ''}
+                        {formatCurrency(price.paise, currencySymbol)}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        {!item.stock_item_id ? (
+                          <span className="text-[#6E5A4B]">—</span>
+                        ) : ownerPin !== null && linkedInv ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`tabular-nums font-medium ${
+                                linkedInv.current_qty <= linkedInv.low_stock_threshold
+                                  ? 'text-[#C62828]'
+                                  : 'text-[#2B1E16]'
+                              }`}
+                            >
+                              {linkedInv.name}: {linkedInv.current_qty} {linkedInv.unit}
+                            </span>
+                            {isInlineEditing ? (
+                              <div className="inline-flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  aria-label={`Adjust stock for ${item.name}`}
+                                  value={inlineAdjustQty}
+                                  onChange={(e) => setInlineAdjustQty(e.target.value)}
+                                  placeholder="+/- qty"
+                                  className="w-20 rounded border border-[#E3D7C5] bg-[#FFFFFF] px-2 py-1 text-xs text-[#2B1E16] tabular-nums"
+                                  autoFocus
+                                />
+                                <button
+                                  type="button"
+                                  disabled={inlineAdjustSubmitting}
+                                  onClick={() => void handleInlineStockAdjust(linkedInv)}
+                                  className="px-2 py-1 rounded bg-[#B83B2A] hover:bg-[#9A2F20] text-[#FFFFFF] text-[11px] font-semibold disabled:opacity-50"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={inlineAdjustSubmitting}
+                                  onClick={() => {
+                                    setInlineAdjustItemId(null);
+                                    setInlineAdjustQty('');
+                                  }}
+                                  className="px-2 py-1 rounded border border-[#E3D7C5] text-[#6E5A4B] text-[11px]"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInlineAdjustItemId(item.id);
+                                  setInlineAdjustQty('');
+                                }}
+                                className="px-2 py-0.5 rounded border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[11px] font-medium text-[#2B1E16]"
+                              >
+                                Adjust
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-[#6E5A4B] tabular-nums">
+                            Linked (#{item.stock_item_id})
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={item.is_available}
+                          aria-label={`Toggle availability for ${item.name}`}
+                          disabled={isToggling}
+                          onClick={() => void handleToggleAvailability(item)}
+                          className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                            item.is_available
+                              ? 'bg-[#2E7D4F]/15 text-[#2E7D4F] border border-[#2E7D4F]/30 hover:bg-[#2E7D4F]/25'
+                              : 'bg-[#C62828]/15 text-[#C62828] border border-[#C62828]/30 hover:bg-[#C62828]/25'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block w-2 h-2 rounded-full ${
+                              item.is_available ? 'bg-[#2E7D4F]' : 'bg-[#C62828]'
+                            }`}
+                          />
+                          {item.is_available ? 'In Stock' : 'Sold Out'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredMenuItems.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-[#6E5A4B]">
+                      {resolvedCatalog.items.length === 0 ? (
+                        'No menu items in catalog yet.'
+                      ) : (
+                        <div className="flex flex-col items-center gap-2.5">
+                          <span>No menu items match the current search or category filter.</span>
+                          {(menuSearch.trim() || menuCategoryFilter !== 'ALL') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuSearch('');
+                                setMenuCategoryFilter('ALL');
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] text-xs font-semibold text-[#2B1E16]"
+                            >
+                              Clear filters
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
-      <div className="flex-1 overflow-auto rounded-2xl border border-slate-800 bg-slate-900/60">
-        <table className="w-full text-left text-xs">
-          <thead className="sticky top-0 bg-slate-900 border-b border-slate-800 text-slate-400 uppercase">
-            <tr>
-              <th className="px-4 py-3">Item</th>
-              <th className="px-4 py-3">Mode</th>
-              <th className="px-4 py-3 text-right">Current Qty</th>
-              <th className="px-4 py-3 text-right">Unit Cost</th>
-              <th className="px-4 py-3 text-right">Stock Worth</th>
-              <th className="px-4 py-3 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/70">
-            {summary.items.map((item) => {
-              const isLow = item.current_qty <= item.low_stock_threshold;
-              const worthPaise = Math.round(Math.max(0, item.current_qty) * item.unit_cost_paise);
-              return (
-                <tr key={item.id} className="hover:bg-slate-800/40">
-                  <td className="px-4 py-3">
-                    <div className="font-semibold text-white flex items-center gap-1.5">
-                      {item.name}
-                      {isLow && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] text-rose-300">
-                          <AlertTriangle className="w-3 h-3" /> Low
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Threshold: {item.low_stock_threshold} {item.unit}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300">
-                      {item.tracking_mode}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right font-bold text-slate-100">
-                    {item.current_qty} {item.unit}
-                  </td>
-                  <td className="px-4 py-3 text-right text-slate-300">
-                    {formatCurrency(item.unit_cost_paise, currencySymbol)}
-                  </td>
-                  <td className="px-4 py-3 text-right font-semibold text-emerald-300">
-                    {formatCurrency(worthPaise, currencySymbol)}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="inline-flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openMovementModal(item, 'PURCHASE')}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 flex items-center gap-1"
-                      >
-                        <PackagePlus className="w-3 h-3" /> Purchase
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openMovementModal(item, 'WASTAGE')}
-                        className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300"
-                      >
-                        Wastage
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openMovementModal(item, 'ADJUSTMENT')}
-                        className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 flex items-center gap-1"
-                      >
-                        <SlidersHorizontal className="w-3 h-3" /> Adjustment
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditItemModal(item)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
-                      >
-                        Edit
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-            {summary.items.length === 0 && (
-              <tr>
-                <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                  No inventory items yet. Click &ldquo;Add Stock Item&rdquo; to track raw ingredients or packaged drinks.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {/* TAB 2: Raw Stock & Valuation (Owner PIN gated) */}
+      {activeTab === 'stock' && ownerPin === null && (
+        <div className="flex-1 flex items-center justify-center">
+          <div className="w-full max-w-md rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-6 text-center shadow-[0_2px_8px_rgba(43,30,22,0.08)] space-y-4">
+            <div className="w-11 h-11 mx-auto rounded-lg bg-[#D98A1F]/15 text-[#D98A1F] flex items-center justify-center">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-[#2B1E16]">Owner Authorization Required</h3>
+              <p className="text-xs text-[#6E5A4B]">
+                Raw ingredient stock counts, unit costs, and total stock valuation are restricted to
+                the Owner. Cashiers can toggle Sold Out items on the Menu Availability tab.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onRequestOwnerPin?.()}
+              className="px-4 py-2.5 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] text-xs font-bold text-[#FFFFFF]"
+            >
+              Unlock with Owner PIN
+            </button>
+          </div>
+        </div>
+      )}
 
+      {activeTab === 'stock' && ownerPin !== null && (
+        <div className="flex-1 flex flex-col min-h-0 gap-4 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-4 py-2 shadow-[0_2px_8px_rgba(43,30,22,0.06)]">
+                <div className="text-[11px] font-medium text-[#6E5A4B]">Total Stock Worth</div>
+                <div className="text-base font-bold text-[#2E7D4F] tabular-nums">
+                  {formatCurrency(consistentTotalWorthPaise, currencySymbol)}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-4 py-2 shadow-[0_2px_8px_rgba(43,30,22,0.06)]">
+                <div className="text-[11px] font-medium text-[#6E5A4B]">Low Stock Items</div>
+                <div
+                  className={`text-base font-bold tabular-nums ${
+                    summary.lowStockCount > 0 ? 'text-[#C62828]' : 'text-[#2B1E16]'
+                  }`}
+                >
+                  {summary.lowStockCount}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={openNewItemModal}
+              className="px-3.5 py-2.5 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] text-xs font-bold text-[#FFFFFF] flex items-center gap-1.5"
+            >
+              <PlusCircle className="w-4 h-4" /> Add Stock Item
+            </button>
+          </div>
+
+          {loadError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-[#C62828]"
+            >
+              {loadError}
+            </div>
+          )}
+
+          <div className="flex-1 overflow-auto rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] shadow-[0_2px_8px_rgba(43,30,22,0.06)]">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-[#F3EADA] border-b border-[#E3D7C5] text-[#6E5A4B] font-semibold">
+                <tr>
+                  <th scope="col" className="px-4 py-2.5">Item</th>
+                  <th scope="col" className="px-4 py-2.5">Mode</th>
+                  <th scope="col" className="px-4 py-2.5 text-right">Current Qty</th>
+                  <th scope="col" className="px-4 py-2.5 text-right">Unit Cost</th>
+                  <th scope="col" className="px-4 py-2.5 text-right">Stock Worth</th>
+                  <th scope="col" className="px-4 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E3D7C5]">
+                {summary.items.map((item) => {
+                  const isLow = item.current_qty <= item.low_stock_threshold;
+                  const worthPaise = itemWorthPaise(item);
+                  return (
+                    <tr key={item.id} className="hover:bg-[#F3EADA]/50">
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-[#2B1E16] flex items-center gap-1.5">
+                          {item.name}
+                          {isLow && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[#C62828]/30 bg-[#C62828]/10 px-2 py-0.5 text-[10px] font-semibold text-[#C62828]">
+                              <AlertTriangle className="w-3 h-3" /> Low
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#6E5A4B] tabular-nums">
+                          Threshold: {item.low_stock_threshold} {item.unit}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="rounded bg-[#F3EADA] border border-[#E3D7C5] px-2 py-0.5 text-[10px] font-medium text-[#2B1E16]">
+                          {TRACKING_MODE_LABEL[item.tracking_mode] ?? item.tracking_mode}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-bold text-[#2B1E16] tabular-nums">
+                        {item.current_qty} {item.unit}
+                      </td>
+                      <td className="px-4 py-3 text-right text-[#6E5A4B] tabular-nums">
+                        {formatCurrency(item.unit_cost_paise, currencySymbol)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-semibold text-[#2E7D4F] tabular-nums">
+                        {formatCurrency(worthPaise, currencySymbol)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openMovementModal(item, 'PURCHASE')}
+                            className="px-2.5 py-1 rounded-lg border border-[#2E7D4F]/30 bg-[#2E7D4F]/10 hover:bg-[#2E7D4F]/20 text-[#2E7D4F] font-semibold flex items-center gap-1"
+                          >
+                            <PackagePlus className="w-3 h-3" /> Purchase
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openMovementModal(item, 'WASTAGE')}
+                            className="px-2.5 py-1 rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 hover:bg-[#C62828]/20 text-[#C62828] font-semibold"
+                          >
+                            Wastage
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openMovementModal(item, 'ADJUSTMENT')}
+                            className="px-2.5 py-1 rounded-lg border border-[#D98A1F]/40 bg-[#D98A1F]/15 hover:bg-[#D98A1F]/25 text-[#2B1E16] font-semibold flex items-center gap-1"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" /> Adjustment
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditItemModal(item)}
+                            className="px-2.5 py-1 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[#2B1E16] font-semibold"
+                          >
+                            Edit
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {loadingSummary && summary.items.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-[#6E5A4B]">
+                      Loading inventory items...
+                    </td>
+                  </tr>
+                )}
+                {!loadingSummary && summary.items.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-[#6E5A4B]">
+                      <div className="flex flex-col items-center gap-2.5">
+                        <span>
+                          No inventory items yet. Track raw ingredients or packaged drinks here.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={openNewItemModal}
+                          className="px-3.5 py-2 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] text-xs font-bold text-[#FFFFFF] inline-flex items-center gap-1.5"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" /> + Add Stock Item
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Stock Movement Modal */}
       {movementTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-xs p-4">
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Record Stock Movement"
-            className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)]"
           >
-            <h3 className="text-base font-bold text-white mb-3">
-              {movementTarget.type} — {movementTarget.item.name}
+            <h3 className="text-base font-bold text-[#2B1E16] mb-3">
+              {MOVEMENT_LABEL[movementTarget.type]} — {movementTarget.item.name}
             </h3>
             <form onSubmit={(e) => void handleMovementSubmit(e)} className="space-y-3">
               <div>
-                <label htmlFor="mov-qty-input" className="block text-xs text-slate-300 mb-1">
+                <label htmlFor="mov-qty-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                   Quantity ({movementTarget.item.unit})
                 </label>
                 <input
                   id="mov-qty-input"
-                  type="number"
-                  step="any"
+                  type="text"
+                  inputMode="decimal"
                   value={movQty}
                   onChange={(e) => setMovQty(e.target.value)}
                   placeholder={movementTarget.type === 'ADJUSTMENT' ? 'e.g. +5 or -2' : 'e.g. 10'}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] tabular-nums focus:border-[#D98A1F] focus:outline-none"
                   autoFocus
                 />
-                <p className="mt-1 text-[11px] text-slate-400">
+                <p className="mt-1 text-[11px] text-[#6E5A4B]">
                   {movementTarget.type === 'ADJUSTMENT'
                     ? 'Signed non-zero adjustment: positive (+) adds stock, negative (-) deducts stock.'
                     : movementTarget.type === 'PURCHASE'
@@ -414,23 +920,22 @@ export function InventoryView({
 
               {movementTarget.type === 'PURCHASE' && (
                 <div>
-                  <label htmlFor="mov-cost-input" className="block text-xs text-slate-300 mb-1">
+                  <label htmlFor="mov-cost-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                     Unit Cost ({currencySymbol})
                   </label>
                   <input
                     id="mov-cost-input"
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     value={movUnitCostRs}
                     onChange={(e) => setMovUnitCostRs(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] tabular-nums focus:border-[#D98A1F] focus:outline-none"
                   />
                 </div>
               )}
 
               <div>
-                <label htmlFor="mov-note-input" className="block text-xs text-slate-300 mb-1">
+                <label htmlFor="mov-note-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                   Note
                 </label>
                 <input
@@ -438,12 +943,12 @@ export function InventoryView({
                   type="text"
                   value={movNote}
                   onChange={(e) => setMovNote(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label htmlFor="mov-pin-input" className="block text-xs text-slate-300 mb-1">
+                <label htmlFor="mov-pin-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                   Owner PIN
                 </label>
                 <input
@@ -452,14 +957,14 @@ export function InventoryView({
                   inputMode="numeric"
                   value={movPin}
                   onChange={(e) => setMovPin(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>
 
               {movError && (
                 <div
                   role="alert"
-                  className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
+                  className="rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-[#C62828]"
                 >
                   {movError}
                 </div>
@@ -470,14 +975,14 @@ export function InventoryView({
                   type="button"
                   disabled={movSubmitting}
                   onClick={() => setMovementTarget(null)}
-                  className="px-4 py-2 rounded-lg border border-slate-700 text-xs text-slate-300 disabled:opacity-50"
+                  className="px-4 py-2 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-xs font-semibold text-[#6E5A4B] disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={movSubmitting}
-                  className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-xs font-bold text-slate-950"
+                  className="px-4 py-2 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-50 text-xs font-bold text-[#FFFFFF]"
                 >
                   {movSubmitting ? 'Saving...' : 'Save Movement'}
                 </button>
@@ -487,20 +992,21 @@ export function InventoryView({
         </div>
       )}
 
+      {/* Add / Edit Stock Item Modal */}
       {showCatalogModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-xs p-4">
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Stock Item Catalog"
-            className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)]"
           >
-            <h3 className="text-base font-bold text-white mb-3">
+            <h3 className="text-base font-bold text-[#2B1E16] mb-3">
               {editingItem ? 'Edit Stock Item' : 'Add Stock Item'}
             </h3>
             <form onSubmit={(e) => void handleCatalogSubmit(e)} className="space-y-3">
               <div>
-                <label htmlFor="cat-name-input" className="block text-xs text-slate-300 mb-1">
+                <label htmlFor="cat-name-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                   Name
                 </label>
                 <input
@@ -508,13 +1014,13 @@ export function InventoryView({
                   type="text"
                   value={catName}
                   onChange={(e) => setCatName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                   autoFocus
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label htmlFor="cat-unit-select" className="block text-xs text-slate-300 mb-1">
+                  <label htmlFor="cat-unit-select" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                     Unit
                   </label>
                   <select
@@ -522,7 +1028,7 @@ export function InventoryView({
                     value={catUnit}
                     disabled={Boolean(editingItem)}
                     onChange={(e) => setCatUnit(e.target.value as InventoryUnit)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] disabled:bg-[#F3EADA] disabled:opacity-70 disabled:cursor-not-allowed focus:border-[#D98A1F] focus:outline-none"
                   >
                     <option value="pcs">pcs</option>
                     <option value="kg">kg</option>
@@ -532,73 +1038,70 @@ export function InventoryView({
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="cat-mode-select" className="block text-xs text-slate-300 mb-1">
+                  <label htmlFor="cat-mode-select" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                     Tracking Mode
                   </label>
                   <select
                     id="cat-mode-select"
                     value={catMode}
                     onChange={(e) => setCatMode(e.target.value as TrackingMode)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                   >
-                    <option value="MANUAL">MANUAL</option>
-                    <option value="AUTO_SALE">AUTO_SALE</option>
+                    <option value="MANUAL">Manual Adjustment</option>
+                    <option value="AUTO_SALE">Auto Sale</option>
                   </select>
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label htmlFor="cat-qty-input" className="block text-xs text-slate-300 mb-1">
+                  <label htmlFor="cat-qty-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                     Current Qty
                   </label>
                   <input
                     id="cat-qty-input"
-                    type="number"
-                    step="any"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     value={catQty}
                     disabled={Boolean(editingItem)}
                     onChange={(e) => setCatQty(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] tabular-nums disabled:bg-[#F3EADA] disabled:opacity-70 disabled:cursor-not-allowed focus:border-[#D98A1F] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label htmlFor="cat-cost-input" className="block text-xs text-slate-300 mb-1">
+                  <label htmlFor="cat-cost-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                     Cost ({currencySymbol})
                   </label>
                   <input
                     id="cat-cost-input"
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     value={catCostRs}
                     onChange={(e) => setCatCostRs(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] tabular-nums focus:border-[#D98A1F] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label htmlFor="cat-threshold-input" className="block text-xs text-slate-300 mb-1">
+                  <label htmlFor="cat-threshold-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                     Low Alert
                   </label>
                   <input
                     id="cat-threshold-input"
-                    type="number"
-                    step="any"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     value={catThreshold}
                     onChange={(e) => setCatThreshold(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] tabular-nums focus:border-[#D98A1F] focus:outline-none"
                   />
                 </div>
               </div>
               {editingItem && (
-                <div className="space-y-0.5 text-[11px] text-amber-300">
+                <div className="space-y-0.5 text-[11px] text-[#6E5A4B]">
                   <p>Use Purchase / Wastage / Adjustment to change stock qty.</p>
                   <p>Unit is locked on existing items to prevent cost/qty scale corruption.</p>
                 </div>
               )}
               <div>
-                <label htmlFor="cat-pin-input" className="block text-xs text-slate-300 mb-1">
+                <label htmlFor="cat-pin-input" className="block text-xs font-medium text-[#6E5A4B] mb-1">
                   Owner PIN
                 </label>
                 <input
@@ -607,13 +1110,13 @@ export function InventoryView({
                   inputMode="numeric"
                   value={catPin}
                   onChange={(e) => setCatPin(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>
               {catError && (
                 <div
                   role="alert"
-                  className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
+                  className="rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-[#C62828]"
                 >
                   {catError}
                 </div>
@@ -623,14 +1126,14 @@ export function InventoryView({
                   type="button"
                   disabled={catSubmitting}
                   onClick={() => setShowCatalogModal(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-700 text-xs text-slate-300 disabled:opacity-50"
+                  className="px-4 py-2 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-xs font-semibold text-[#6E5A4B] disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={catSubmitting}
-                  className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-xs font-bold text-slate-950"
+                  className="px-4 py-2 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-50 text-xs font-bold text-[#FFFFFF]"
                 >
                   {catSubmitting ? 'Saving...' : 'Save Item'}
                 </button>

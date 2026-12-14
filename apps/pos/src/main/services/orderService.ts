@@ -31,6 +31,7 @@ export interface OrderItemInput {
   menuItemId: number;
   variantId?: number | null;
   qty: number;
+  discountPaise?: number;
   notes?: string | null;
   addons?: OrderItemAddonInput[];
 }
@@ -45,6 +46,7 @@ export interface SaveOpenOrderInput {
   packagingPaise?: number;
   discountPaise?: number;
   ownerPin?: string;
+  skipKot?: boolean;
   now?: Date;
 }
 
@@ -120,6 +122,7 @@ interface ResolvedOrderLine {
   baseUnitPricePaise: number;
   addonsUnitTotalPaise: number;
   unitPricePaise: number;
+  discountPaise: number;
   lineTotalPaise: number;
   notes: string | null;
   addons: ResolvedAddon[];
@@ -207,8 +210,9 @@ function buildLineSignature(
   variantId: number | null,
   notes: string | null,
   addons: Array<{ addonId: number; qtyPerItem: number }>,
+  discountPaise = 0,
 ): string {
-  return `${menuItemId}|${variantId ?? ''}|${notes ?? ''}|${buildAddonsSignature(addons)}`;
+  return `${menuItemId}|${variantId ?? ''}|${notes ?? ''}|${discountPaise}|${buildAddonsSignature(addons)}`;
 }
 
 function resolveOrderLine(db: Database.Database, channel: Channel, input: OrderItemInput): ResolvedOrderLine {
@@ -283,7 +287,14 @@ function resolveOrderLine(db: Database.Database, channel: Channel, input: OrderI
   const notes = input.notes?.trim() ? input.notes.trim() : null;
   const unitPricePaise = baseUnitPricePaise + addonsUnitTotalPaise;
   const lineTotalPaise = unitPricePaise * input.qty;
-  const signature = buildLineSignature(menuItem.id, variantId, notes, resolvedAddons);
+  const discountPaise = input.discountPaise ?? 0;
+  if (!Number.isInteger(discountPaise) || discountPaise < 0) {
+    throw new Error('INVALID_DISCOUNT');
+  }
+  if (discountPaise > lineTotalPaise) {
+    throw new Error('DISCOUNT_EXCEEDS_TOTAL');
+  }
+  const signature = buildLineSignature(menuItem.id, variantId, notes, resolvedAddons, discountPaise);
 
   return {
     orderItemId: input.orderItemId,
@@ -294,6 +305,7 @@ function resolveOrderLine(db: Database.Database, channel: Channel, input: OrderI
     baseUnitPricePaise,
     addonsUnitTotalPaise,
     unitPricePaise,
+    discountPaise,
     lineTotalPaise,
     notes,
     addons: resolvedAddons,
@@ -363,8 +375,8 @@ function syncOrderItems(
     INSERT INTO order_items (
       order_id, menu_item_id, variant_id, item_name_snapshot, qty,
       base_unit_price_paise, addons_unit_total_paise, unit_price_paise,
-      line_total_paise, kot_printed_qty, notes
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      discount_paise, line_total_paise, kot_printed_qty, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
     RETURNING id
   `);
   const insertAddonStmt = db.prepare(`
@@ -375,7 +387,7 @@ function syncOrderItems(
   const updateItemQtyStmt = db.prepare(`
     UPDATE order_items
     SET item_name_snapshot = ?, qty = ?, base_unit_price_paise = ?,
-        addons_unit_total_paise = ?, unit_price_paise = ?, line_total_paise = ?, notes = ?
+        addons_unit_total_paise = ?, unit_price_paise = ?, discount_paise = ?, line_total_paise = ?, notes = ?
     WHERE id = ?
   `);
 
@@ -409,6 +421,7 @@ function syncOrderItems(
           existing.variant_id,
           existing.notes,
           (existing.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
+          existing.discount_paise,
         );
         return existingSig === line.signature;
       });
@@ -426,6 +439,7 @@ function syncOrderItems(
         line.baseUnitPricePaise,
         line.addonsUnitTotalPaise,
         line.unitPricePaise,
+        line.discountPaise,
         line.lineTotalPaise,
         line.notes,
         matched.id,
@@ -440,6 +454,7 @@ function syncOrderItems(
         line.baseUnitPricePaise,
         line.addonsUnitTotalPaise,
         line.unitPricePaise,
+        line.discountPaise,
         line.lineTotalPaise,
         line.notes,
       ) as { id: number };
@@ -506,6 +521,28 @@ function emitPendingKotForOrder(db: Database.Database, orderId: number, business
   return kotRow;
 }
 
+function getOrderItemSums(db: Database.Database, orderId: number): { subtotal: number; lineDiscounts: number } {
+  return db
+    .prepare(
+      `SELECT COALESCE(SUM(line_total_paise), 0) AS subtotal,
+              COALESCE(SUM(discount_paise), 0) AS lineDiscounts
+       FROM order_items WHERE order_id = ?`,
+    )
+    .get(orderId) as { subtotal: number; lineDiscounts: number };
+}
+
+function assertValidPackaging(packagingPaise: number): void {
+  if (!Number.isInteger(packagingPaise) || packagingPaise < 0) {
+    throw new Error('INVALID_PACKAGING');
+  }
+}
+
+function assertValidDiscountInput(discountPaise: number | undefined): void {
+  if (discountPaise !== undefined && (!Number.isInteger(discountPaise) || discountPaise < 0)) {
+    throw new Error('INVALID_DISCOUNT');
+  }
+}
+
 function recalculateAndUpdateOrderTotals(
   db: Database.Database,
   orderId: number,
@@ -514,9 +551,7 @@ function recalculateAndUpdateOrderTotals(
   discountPaise: number,
   discountApprovedByStaffId: number | null,
 ): void {
-  const sumRow = db
-    .prepare(`SELECT COALESCE(SUM(line_total_paise), 0) AS subtotal FROM order_items WHERE order_id = ?`)
-    .get(orderId) as { subtotal: number };
+  const sumRow = getOrderItemSums(db, orderId);
 
   const totals = calculateOrderTotals({
     subtotalPaise: sumRow.subtotal,
@@ -567,7 +602,7 @@ function resolveDiscountApproval(
     return owner.id;
   }
 
-  if (existingApprovedByStaffId !== null && discountPaise === existingDiscountPaise) {
+  if (existingApprovedByStaffId !== null && discountPaise <= existingDiscountPaise) {
     return existingApprovedByStaffId;
   }
 
@@ -729,18 +764,38 @@ export function saveOpenOrder(db: Database.Database, input: SaveOpenOrderInput):
     }
 
     const packagingPaise = input.packagingPaise ?? existingPackaging;
-    const discountPaise = input.discountPaise ?? existingDiscount;
+    assertValidPackaging(packagingPaise);
+    assertValidDiscountInput(input.discountPaise);
+
+    const prevLineDiscounts =
+      input.orderId !== undefined ? getOrderItemSums(db, orderId).lineDiscounts : 0;
+    const existingOrderLevelDiscount = Math.max(0, existingDiscount - prevLineDiscounts);
+    const orderLevelDiscount = input.discountPaise ?? existingOrderLevelDiscount;
+
+    syncOrderItems(db, orderId, input.channel, input.items);
+
+    const sums = getOrderItemSums(db, orderId);
+    const totalDiscountPaise = Math.min(sums.lineDiscounts + orderLevelDiscount, sums.subtotal + packagingPaise);
     const discountApprovedBy = resolveDiscountApproval(
       db,
-      discountPaise,
+      totalDiscountPaise,
       input.ownerPin,
       existingDiscount,
       existingApprovedBy,
     );
 
-    syncOrderItems(db, orderId, input.channel, input.items);
-    emitPendingKotForOrder(db, orderId, businessDate);
-    recalculateAndUpdateOrderTotals(db, orderId, gstLiability, packagingPaise, discountPaise, discountApprovedBy);
+    const isTableTab = input.orderMode === 'TABLE_TAB';
+    if (!(!isTableTab && input.skipKot)) {
+      emitPendingKotForOrder(db, orderId, businessDate);
+    }
+    recalculateAndUpdateOrderTotals(
+      db,
+      orderId,
+      gstLiability,
+      packagingPaise,
+      totalDiscountPaise,
+      discountApprovedBy,
+    );
 
     return hydrateOrder(db, orderId);
   });
@@ -797,7 +852,7 @@ export function moveOrMergeTable(
     const targetItems = hydrateOrderItems(db, targetOrder.id);
 
     const updateTargetLine = db.prepare(
-      `UPDATE order_items SET qty = ?, kot_printed_qty = ?, line_total_paise = ? WHERE id = ?`,
+      `UPDATE order_items SET qty = ?, kot_printed_qty = ?, discount_paise = ?, line_total_paise = ? WHERE id = ?`,
     );
     const reassignLine = db.prepare(`UPDATE order_items SET order_id = ? WHERE id = ?`);
     const deleteSourceLine = db.prepare(`DELETE FROM order_items WHERE id = ?`);
@@ -808,6 +863,7 @@ export function moveOrMergeTable(
         srcItem.variant_id,
         srcItem.notes,
         (srcItem.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
+        srcItem.discount_paise,
       );
 
       const matchingTarget = targetItems.find((tItem) => {
@@ -816,6 +872,7 @@ export function moveOrMergeTable(
           tItem.variant_id,
           tItem.notes,
           (tItem.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
+          tItem.discount_paise,
         );
         return tSig === srcSig;
       });
@@ -823,10 +880,12 @@ export function moveOrMergeTable(
       if (matchingTarget) {
         const newQty = matchingTarget.qty + srcItem.qty;
         const newPrintedQty = matchingTarget.kot_printed_qty + srcItem.kot_printed_qty;
+        const newDiscount = matchingTarget.discount_paise + srcItem.discount_paise;
         const newLineTotal = matchingTarget.unit_price_paise * newQty;
-        updateTargetLine.run(newQty, newPrintedQty, newLineTotal, matchingTarget.id);
+        updateTargetLine.run(newQty, newPrintedQty, newDiscount, newLineTotal, matchingTarget.id);
         matchingTarget.qty = newQty;
         matchingTarget.kot_printed_qty = newPrintedQty;
+        matchingTarget.discount_paise = newDiscount;
         matchingTarget.line_total_paise = newLineTotal;
         deleteSourceLine.run(srcItem.id);
       } else {
@@ -936,25 +995,64 @@ export function cancelKotItem(
       )
       .get(orderId, kotNumberDaily, order.business_date, trimmedReason, owner.id, JSON.stringify(cancelPayload)) as Kot;
 
-    if (newQty === 0) {
+    let nextOrderPackaging = order.packaging_paise;
+    let nextOrderDiscount = order.discount_paise;
+    let nextDiscountApprovedBy = order.discount_approved_by_staff_id;
+
+    const unprintedQty = Math.max(0, orderItem.qty - orderItem.kot_printed_qty);
+    const finalQty = newQty + unprintedQty;
+
+    if (finalQty === 0) {
       db.prepare(`DELETE FROM order_items WHERE id = ?`).run(orderItem.id);
+      const remainingCount = (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM order_items WHERE order_id = ?`).get(orderId) as {
+          cnt: number;
+        }
+      ).cnt;
+
+      if (remainingCount === 0) {
+        nextOrderPackaging = 0;
+        nextOrderDiscount = 0;
+        nextDiscountApprovedBy = null;
+        db.prepare(
+          `UPDATE orders
+           SET status = 'CANCELLED', table_number = NULL, settled_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE id = ?`,
+        ).run(orderId);
+      } else {
+        const sums = getOrderItemSums(db, orderId);
+        nextOrderDiscount = Math.min(
+          Math.max(0, order.discount_paise - orderItem.discount_paise),
+          sums.subtotal + nextOrderPackaging,
+        );
+        if (nextOrderDiscount === 0) {
+          nextDiscountApprovedBy = null;
+        }
+      }
     } else {
-      const newLineTotal = orderItem.unit_price_paise * newQty;
-      db.prepare(`UPDATE order_items SET qty = ?, kot_printed_qty = ?, line_total_paise = ? WHERE id = ?`).run(
-        newQty,
-        newQty,
-        newLineTotal,
-        orderItem.id,
+      const newLineTotal = orderItem.unit_price_paise * finalQty;
+      const nextItemDiscount = Math.min(orderItem.discount_paise, newLineTotal);
+      db.prepare(
+        `UPDATE order_items SET qty = ?, kot_printed_qty = ?, discount_paise = ?, line_total_paise = ? WHERE id = ?`,
+      ).run(finalQty, newQty, nextItemDiscount, newLineTotal, orderItem.id);
+
+      const sums = getOrderItemSums(db, orderId);
+      nextOrderDiscount = Math.min(
+        Math.max(0, order.discount_paise - (orderItem.discount_paise - nextItemDiscount)),
+        sums.subtotal + nextOrderPackaging,
       );
+      if (nextOrderDiscount === 0) {
+        nextDiscountApprovedBy = null;
+      }
     }
 
     recalculateAndUpdateOrderTotals(
       db,
       orderId,
       order.gst_liability,
-      order.packaging_paise,
-      order.discount_paise,
-      order.discount_approved_by_staff_id,
+      nextOrderPackaging,
+      nextOrderDiscount,
+      nextDiscountApprovedBy,
     );
 
     return {
@@ -1083,15 +1181,20 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
       throw new Error('INVALID_AGGREGATOR_ID');
     }
 
+    const trimmedPhone = input.customerPhone?.trim();
+    const normalizedPhone = !isAggregator && trimmedPhone ? normalizeIndianPhone(trimmedPhone) : null;
+    if (!isAggregator && trimmedPhone && !normalizedPhone) {
+      throw new Error('INVALID_CUSTOMER_PHONE');
+    }
+
     const packagingPaise = input.packagingPaise ?? existingPackaging;
-    const discountPaise = input.discountPaise ?? existingDiscount;
-    const discountApprovedBy = resolveDiscountApproval(
-      db,
-      discountPaise,
-      input.ownerPin,
-      existingDiscount,
-      existingApprovedBy,
-    );
+    assertValidPackaging(packagingPaise);
+    assertValidDiscountInput(input.discountPaise);
+
+    const prevLineDiscounts =
+      input.orderId !== undefined ? getOrderItemSums(db, orderId).lineDiscounts : 0;
+    const existingOrderLevelDiscount = Math.max(0, existingDiscount - prevLineDiscounts);
+    const orderLevelDiscount = input.discountPaise ?? existingOrderLevelDiscount;
 
     if (input.items !== undefined) {
       syncOrderItems(db, orderId, channel, input.items);
@@ -1104,8 +1207,25 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
       }
     }
 
+    const sums = getOrderItemSums(db, orderId);
+    const totalDiscountPaise = Math.min(sums.lineDiscounts + orderLevelDiscount, sums.subtotal + packagingPaise);
+    const discountApprovedBy = resolveDiscountApproval(
+      db,
+      totalDiscountPaise,
+      input.ownerPin,
+      existingDiscount,
+      existingApprovedBy,
+    );
+
     emitPendingKotForOrder(db, orderId, businessDate);
-    recalculateAndUpdateOrderTotals(db, orderId, gstLiability, packagingPaise, discountPaise, discountApprovedBy);
+    recalculateAndUpdateOrderTotals(
+      db,
+      orderId,
+      gstLiability,
+      packagingPaise,
+      totalDiscountPaise,
+      discountApprovedBy,
+    );
 
     const totalsRow = db.prepare(`SELECT total_paise FROM orders WHERE id = ?`).get(orderId) as {
       total_paise: number;
@@ -1129,7 +1249,7 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
 
       let paymentSum = 0;
       for (const payment of payments) {
-        if (payment.method !== 'CASH' && payment.method !== 'UPI') {
+        if (payment.method !== 'CASH' && payment.method !== 'UPI' && payment.method !== 'CARD') {
           throw new Error(`INVALID_DIRECT_PAYMENT_METHOD: ${payment.method}`);
         }
         if (!Number.isInteger(payment.amountPaise) || payment.amountPaise < 0) {
@@ -1171,30 +1291,27 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
     let customerId: number | null = null;
     let outboxItem: WhatsappOutboxItem | null = null;
 
-    if (!isAggregator && input.customerPhone) {
-      const normalizedPhone = normalizeIndianPhone(input.customerPhone);
-      if (normalizedPhone) {
-        const customerName = input.customerName?.trim() || null;
-        const customerRow = db
-          .prepare(
-            `INSERT INTO customers (name, phone_e164)
-             VALUES (?, ?)
-             ON CONFLICT(phone_e164) DO UPDATE SET
-               name = COALESCE(excluded.name, customers.name),
-               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-             RETURNING id`,
-          )
-          .get(customerName, normalizedPhone) as { id: number };
-        customerId = customerRow.id;
+    if (!isAggregator && normalizedPhone) {
+      const customerName = input.customerName?.trim() || null;
+      const customerRow = db
+        .prepare(
+          `INSERT INTO customers (name, phone_e164)
+           VALUES (?, ?)
+           ON CONFLICT(phone_e164) DO UPDATE SET
+             name = COALESCE(excluded.name, customers.name),
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           RETURNING id`,
+        )
+        .get(customerName, normalizedPhone) as { id: number };
+      customerId = customerRow.id;
 
-        outboxItem = db
-          .prepare(
-            `INSERT INTO whatsapp_outbox (order_id, phone_e164, status)
-             VALUES (?, ?, 'PENDING')
-             RETURNING *`,
-          )
-          .get(orderId, normalizedPhone) as WhatsappOutboxItem;
-      }
+      outboxItem = db
+        .prepare(
+          `INSERT INTO whatsapp_outbox (order_id, phone_e164, status)
+           VALUES (?, ?, 'PENDING')
+           RETURNING *`,
+        )
+        .get(orderId, normalizedPhone) as WhatsappOutboxItem;
     }
 
     db.prepare(

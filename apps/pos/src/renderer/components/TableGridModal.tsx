@@ -1,65 +1,127 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRightLeft, Printer, X } from 'lucide-react';
+import { ArrowRightLeft, Clock, Printer, X } from 'lucide-react';
 import { formatCurrency, type OrderWithItems } from '@retro/shared';
 import { TABLE_NUMBERS } from '../types';
+
+const UI_CURRENCY = '₹';
 
 interface TableGridModalProps {
   openOrders: OrderWithItems[];
   selectedTable: string | null;
   activeOpenOrder: OrderWithItems | null;
-  currencySymbol: string;
+  activeOrderHasUnsavedEdits?: boolean;
+  currencySymbol?: string;
   onSelectTable: (tableNumber: string, existingOrder: OrderWithItems | null) => boolean | void;
   onMoveOrMerge: (fromOrderId: number, targetTable: string) => Promise<void>;
   onPrintProforma: (orderId: number) => Promise<void>;
+  onSaveActiveOrder?: () => Promise<OrderWithItems | null>;
   onClose: () => void;
+}
+
+function formatElapsedTime(createdAt: string, nowMs: number): string {
+  const parsed = Date.parse(createdAt);
+  if (!Number.isFinite(parsed)) return '';
+  const diffMins = Math.max(0, Math.floor((nowMs - parsed) / 60_000));
+  if (diffMins < 60) return `${diffMins}m`;
+  const hrs = Math.floor(diffMins / 60);
+  const mins = diffMins % 60;
+  return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
 }
 
 export function TableGridModal({
   openOrders,
   selectedTable,
   activeOpenOrder,
-  currencySymbol,
+  activeOrderHasUnsavedEdits = false,
   onSelectTable,
   onMoveOrMerge,
   onPrintProforma,
+  onSaveActiveOrder,
   onClose,
 }: TableGridModalProps) {
   const [moveSourceOrder, setMoveSourceOrder] = useState<OrderWithItems | null>(null);
+  const [pendingMergeTarget, setPendingMergeTarget] = useState<{
+    source: OrderWithItems;
+    target: OrderWithItems;
+  } | null>(null);
+  const [pendingProformaOrder, setPendingProformaOrder] = useState<OrderWithItems | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   const dialogRef = useRef<HTMLDivElement>(null);
+  const busyRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     dialogRef.current?.focus();
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (busyRef.current) return;
+      if (pendingMergeTarget) {
+        setPendingMergeTarget(null);
+      } else if (pendingProformaOrder) {
+        setPendingProformaOrder(null);
+      } else if (moveSourceOrder) {
+        setMoveSourceOrder(null);
+      } else {
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [moveSourceOrder, pendingMergeTarget, pendingProformaOrder]);
+
   const openByTable = new Map<string, OrderWithItems>();
-  const takeawayHeldOrders: OrderWithItems[] = [];
   for (const order of openOrders) {
     if (order.channel === 'DINE_IN' && order.table_number) {
       openByTable.set(order.table_number, order);
-    } else if (order.channel === 'TAKEAWAY') {
-      takeawayHeldOrders.push(order);
+    }
+  }
+
+  function setBusyState(next: boolean) {
+    busyRef.current = next;
+    setBusy(next);
+  }
+
+  async function executeMoveOrMerge(fromOrderId: number, targetTable: string) {
+    setError(null);
+    setBusyState(true);
+    try {
+      await onMoveOrMerge(fromOrderId, targetTable);
+      setMoveSourceOrder(null);
+      setPendingMergeTarget(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to move or merge table');
+    } finally {
+      setBusyState(false);
     }
   }
 
   async function handleTableClick(tableNum: string) {
+    if (busyRef.current) return;
     setError(null);
     const existing = openByTable.get(tableNum) ?? null;
+
     if (moveSourceOrder) {
       if (moveSourceOrder.table_number === tableNum) {
         setMoveSourceOrder(null);
+        setPendingMergeTarget(null);
         return;
       }
-      setBusy(true);
-      try {
-        await onMoveOrMerge(moveSourceOrder.id, tableNum);
-        setMoveSourceOrder(null);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to move or merge table');
-      } finally {
-        setBusy(false);
+      if (existing) {
+        setPendingMergeTarget({ source: moveSourceOrder, target: existing });
+        return;
       }
+      await executeMoveOrMerge(moveSourceOrder.id, tableNum);
       return;
     }
 
@@ -68,47 +130,78 @@ export function TableGridModal({
     }
   }
 
-  async function handleProformaClick(orderId: number) {
+  async function handleProformaClick(order: OrderWithItems) {
+    if (busyRef.current) return;
     setError(null);
-    setBusy(true);
+    if (activeOpenOrder?.id === order.id && activeOrderHasUnsavedEdits) {
+      setPendingProformaOrder(order);
+      return;
+    }
+    setBusyState(true);
     try {
-      await onPrintProforma(orderId);
+      await onPrintProforma(order.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to print proforma bill');
     } finally {
-      setBusy(false);
+      setBusyState(false);
+    }
+  }
+
+  async function handleProformaWithSave(saveFirst: boolean) {
+    if (!pendingProformaOrder || busyRef.current) return;
+    const targetOrderId = pendingProformaOrder.id;
+    setError(null);
+    setBusyState(true);
+    try {
+      if (saveFirst && onSaveActiveOrder) {
+        const saved = await onSaveActiveOrder();
+        if (!saved) {
+          setBusyState(false);
+          return;
+        }
+      }
+      await onPrintProforma(targetOrderId);
+      setPendingProformaOrder(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to print proforma bill');
+    } finally {
+      setBusyState(false);
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-[1px] p-4">
       <div
         ref={dialogRef}
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Dine-In Tables T1 to T12"
-        className="w-full max-w-3xl rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl max-h-[90vh] overflow-y-auto focus:outline-none"
+        className="w-full max-w-3xl rounded-[12px] border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_12px_36px_rgba(43,30,22,0.16)] max-h-[90vh] overflow-y-auto focus:outline-none text-[#2B1E16]"
       >
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E3D7C5] mb-4">
           <div>
-            <h2 className="text-lg font-bold text-white">
+            <h2 className="text-lg font-bold text-[#2B1E16]">
               {moveSourceOrder
                 ? `Move / Merge ${moveSourceOrder.table_number} → Select Target Table`
                 : 'Dine-In Tables (T1–T12)'}
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#6E5A4B] mt-0.5">
               {moveSourceOrder
-                ? 'Click any free table to move, or any occupied table to merge tabs.'
-                : 'Select a free table to assign or an occupied table to load its open KOT tab.'}
+                ? 'Select a free table to move, or an occupied table to merge tabs.'
+                : 'Tap a free table to start or a running table to load its open KOT tab.'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {moveSourceOrder && (
               <button
                 type="button"
-                onClick={() => setMoveSourceOrder(null)}
-                className="px-3 py-1.5 rounded-lg border border-slate-600 text-xs text-slate-300 hover:bg-slate-800"
+                disabled={busy}
+                onClick={() => {
+                  setMoveSourceOrder(null);
+                  setPendingMergeTarget(null);
+                }}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/60 disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
               >
                 Cancel Move
               </button>
@@ -116,10 +209,13 @@ export function TableGridModal({
             <button
               type="button"
               aria-label="Close table grid"
-              onClick={onClose}
-              className="text-slate-400 hover:text-white p-1"
+              disabled={busy}
+              onClick={() => {
+                if (!busy) onClose();
+              }}
+              className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] disabled:opacity-45 text-[#6E5A4B] hover:text-[#2B1E16] flex items-center justify-center"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -127,82 +223,197 @@ export function TableGridModal({
         {error && (
           <div
             role="alert"
-            className="mb-3 rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
+            className="mb-3 rounded-[8px] bg-[#C62828]/10 border border-[#C62828]/35 px-3 py-2 text-xs font-medium text-[#C62828]"
           >
             {error}
           </div>
         )}
 
-        <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
+        {pendingMergeTarget && (
+          <div
+            role="region"
+            aria-label="Confirm table merge"
+            className="mb-4 rounded-[8px] border border-[#D98A1F] bg-[#D98A1F]/12 p-3 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="text-xs text-[#2B1E16]">
+              <span className="font-bold">
+                Merge {pendingMergeTarget.source.table_number} (
+                <span className="tabular-nums">
+                  {formatCurrency(pendingMergeTarget.source.total_paise, UI_CURRENCY)}
+                </span>
+                ) into {pendingMergeTarget.target.table_number} (
+                <span className="tabular-nums">
+                  {formatCurrency(pendingMergeTarget.target.total_paise, UI_CURRENCY)}
+                </span>
+                )?
+              </span>{' '}
+              <span className="text-[#6E5A4B]">
+                All items and printed KOTs will be combined under {pendingMergeTarget.target.table_number}.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setPendingMergeTarget(null)}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void executeMoveOrMerge(
+                    pendingMergeTarget.source.id,
+                    pendingMergeTarget.target.table_number!,
+                  )
+                }
+                className="px-3.5 py-1.5 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF]"
+              >
+                {busy ? 'Merging...' : 'Confirm Merge'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {pendingProformaOrder && (
+          <div
+            role="region"
+            aria-label="Unsaved cart changes for proforma"
+            className="mb-4 rounded-[8px] border border-[#D98A1F] bg-[#F3EADA] p-3 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="text-xs text-[#2B1E16]">
+              <span className="font-bold">
+                Table {pendingProformaOrder.table_number} has unsaved cart edits.
+              </span>{' '}
+              <span className="text-[#6E5A4B]">
+                Save tab & send KOT first so the Proforma Draft Bill reflects all items, or print the last saved tab.
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setPendingProformaOrder(null)}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#FBF6EE] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleProformaWithSave(false)}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#FBF6EE] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+              >
+                Print Saved Only
+              </button>
+              {onSaveActiveOrder && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleProformaWithSave(true)}
+                  className="px-3.5 py-1.5 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF]"
+                >
+                  {busy ? 'Saving...' : 'Save Tab & Print Proforma'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-4 gap-2.5 sm:gap-3">
           {TABLE_NUMBERS.map((tableNum) => {
             const occupied = openByTable.get(tableNum) ?? null;
             const isSelected = selectedTable === tableNum;
+            const isMoveSource = moveSourceOrder?.id === occupied?.id;
             const itemCount = occupied
               ? occupied.items.reduce((sum, item) => sum + item.qty, 0)
               : 0;
+            const elapsed = occupied ? formatElapsedTime(occupied.created_at, nowMs) : '';
 
             return (
               <div
                 key={tableNum}
-                className={`rounded-xl border p-3 flex flex-col justify-between transition ${
-                  occupied
-                    ? 'border-amber-500/60 bg-amber-500/10'
-                    : isSelected
-                      ? 'border-emerald-500 bg-emerald-500/10'
-                      : 'border-slate-700 bg-slate-800/60'
+                className={`rounded-[8px] border p-3 flex flex-col justify-between transition-all duration-150 ${
+                  isMoveSource
+                    ? 'border-[#B83B2A] bg-[#B83B2A]/8 ring-2 ring-[#B83B2A]/25'
+                    : occupied
+                      ? `border-[#D98A1F]/70 bg-[#D98A1F]/10 ${
+                          isSelected ? 'ring-2 ring-[#D98A1F]/35' : 'hover:border-[#D98A1F]'
+                        }`
+                      : isSelected
+                        ? 'border-[#2E7D4F] bg-[#2E7D4F]/14 ring-2 ring-[#2E7D4F]/25'
+                        : 'border-[#2E7D4F]/35 bg-[#2E7D4F]/8 hover:border-[#2E7D4F] hover:bg-[#2E7D4F]/12'
                 }`}
               >
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleTableClick(tableNum)}
-                  className="text-left w-full"
+                  className="text-left w-full focus:outline-none disabled:cursor-not-allowed"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-base font-bold text-white">{tableNum}</span>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-base font-bold text-[#2B1E16] tabular-nums">
+                      {tableNum}
+                    </span>
                     <span
-                      className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full ${
+                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
                         occupied
-                          ? 'bg-amber-500/20 text-amber-300'
-                          : 'bg-slate-700 text-slate-300'
+                          ? 'bg-[#D98A1F] text-[#FFFFFF]'
+                          : 'bg-[#2E7D4F]/15 text-[#2E7D4F]'
                       }`}
                     >
-                      {occupied ? 'Occupied' : 'Free'}
+                      {occupied ? 'Running' : 'Free'}
                     </span>
                   </div>
+
                   {occupied ? (
-                    <div className="mt-2">
-                      <div className="text-sm font-bold text-amber-300">
-                        {formatCurrency(occupied.total_paise, currencySymbol)}
+                    <div className="mt-2 space-y-0.5">
+                      <div className="text-sm font-bold text-[#2B1E16] tabular-nums">
+                        {formatCurrency(occupied.total_paise, UI_CURRENCY)}
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        {itemCount} item{itemCount === 1 ? '' : 's'} • Token #
-                        {occupied.daily_token ?? '-'}
+                      <div className="flex items-center justify-between gap-1 text-[11px] text-[#6E5A4B] tabular-nums">
+                        <span>
+                          {itemCount} {itemCount === 1 ? 'item' : 'items'}
+                        </span>
+                        {elapsed && (
+                          <span className="inline-flex items-center gap-0.5 font-semibold text-[#6E5A4B]">
+                            <Clock className="w-3 h-3" />
+                            {elapsed}
+                          </span>
+                        )}
                       </div>
                     </div>
                   ) : (
-                    <div className="mt-2 text-xs text-slate-400">Tap to open</div>
+                    <div className="mt-2.5 text-xs font-medium text-[#2E7D4F]">
+                      {moveSourceOrder ? 'Move here' : 'Available'}
+                    </div>
                   )}
                 </button>
 
                 {occupied && !moveSourceOrder && (
-                  <div className="mt-3 pt-2 border-t border-slate-700/60 flex items-center gap-1.5">
+                  <div className="mt-2.5 pt-2 border-t border-[#E3D7C5] flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void handleProformaClick(occupied.id)}
-                      className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 py-1 text-[11px] text-slate-200"
+                      onClick={() => void handleProformaClick(occupied)}
+                      className="flex-1 flex items-center justify-center gap-1 rounded-[6px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 py-1 text-[11px] font-semibold text-[#2B1E16]"
                       title="Print Proforma Draft Bill"
                     >
-                      <Printer className="w-3 h-3" /> Proforma
+                      <Printer className="w-3 h-3 text-[#6E5A4B]" /> Proforma
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMoveSourceOrder(occupied)}
-                      className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 py-1 text-[11px] text-slate-200"
+                      disabled={busy}
+                      onClick={() => {
+                        setPendingProformaOrder(null);
+                        setMoveSourceOrder(occupied);
+                      }}
+                      className="flex-1 flex items-center justify-center gap-1 rounded-[6px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 py-1 text-[11px] font-semibold text-[#2B1E16]"
                       title="Move or Merge Table"
                     >
-                      <ArrowRightLeft className="w-3 h-3" /> Move
+                      <ArrowRightLeft className="w-3 h-3 text-[#6E5A4B]" /> Move
                     </button>
                   </div>
                 )}
@@ -212,51 +423,32 @@ export function TableGridModal({
         </div>
 
         {activeOpenOrder && activeOpenOrder.channel === 'DINE_IN' && !moveSourceOrder && (
-          <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+          <div className="mt-4 pt-3 border-t border-[#E3D7C5] flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E5A4B]">
             <span>
-              Currently loaded: <strong className="text-white">{activeOpenOrder.table_number}</strong>
+              Loaded tab:{' '}
+              <strong className="text-[#2B1E16]">{activeOpenOrder.table_number}</strong>
+              {activeOpenOrder.daily_token ? ` • Token #${activeOpenOrder.daily_token}` : ''}
             </span>
             <div className="flex gap-2">
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleProformaClick(activeOpenOrder.id)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200"
+                onClick={() => void handleProformaClick(activeOpenOrder)}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/60 disabled:opacity-45 font-semibold text-[#2B1E16]"
               >
                 Print Proforma Draft Bill
               </button>
               <button
                 type="button"
-                onClick={() => setMoveSourceOrder(activeOpenOrder)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+                disabled={busy}
+                onClick={() => {
+                  setPendingProformaOrder(null);
+                  setMoveSourceOrder(activeOpenOrder);
+                }}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/60 disabled:opacity-45 font-semibold text-[#2B1E16]"
               >
                 Move / Merge Current Tab
               </button>
-            </div>
-          </div>
-        )}
-
-        {takeawayHeldOrders.length > 0 && (
-          <div className="mt-4 pt-3 border-t border-slate-800">
-            <h3 className="text-xs font-semibold uppercase text-slate-400 mb-2">
-              Held Takeaway Orders
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              {takeawayHeldOrders.map((held) => (
-                <button
-                  key={held.id}
-                  type="button"
-                  onClick={() => {
-                    if (onSelectTable('TAKEAWAY', held) !== false) {
-                      onClose();
-                    }
-                  }}
-                  className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:border-amber-500"
-                >
-                  Token #{held.daily_token ?? held.id} •{' '}
-                  {formatCurrency(held.total_paise, currencySymbol)}
-                </button>
-              ))}
             </div>
           </div>
         )}

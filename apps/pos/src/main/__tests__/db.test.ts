@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
 import type { MenuImportPayload } from '@retro/shared';
 import { openDatabase } from '../db/connection';
 import { hashPin, verifyPinHash } from '../db/pinCrypto';
@@ -11,6 +12,18 @@ import {
   importMenuFromJson,
   seedDefaultsIfEmpty,
 } from '../db/seed';
+import {
+  getCatalog,
+  getMenuPhotoDataUrl,
+  listRecentOrders,
+  removeMenuItemPhoto,
+  toggleMenuItemAvailability,
+  updateRestaurantSettings,
+  uploadMenuItemPhoto,
+  upsertAddon,
+  upsertMenuItem,
+  upsertMenuItemVariant,
+} from '../services/posQueryService';
 
 const tempDirs: string[] = [];
 
@@ -542,6 +555,139 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
         { name: 'Milk', dine_in_price_paise: 13900 },
         { name: 'Dark', dine_in_price_paise: 14900 },
       ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('migrates legacy Phase 1 database idempotently and supports posQueryService Wave 1 rules', () => {
+    const legacyPath = createTempDbPath();
+    const raw = new Database(legacyPath);
+    raw.exec(`
+      CREATE TABLE staff_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('OWNER', 'CASHIER')), pin_hash TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, sort_order INTEGER NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE inventory_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, unit TEXT NOT NULL CHECK (unit IN ('pcs','kg','g','L','ml')), current_qty REAL NOT NULL DEFAULT 0, unit_cost_paise INTEGER NOT NULL DEFAULT 0, low_stock_threshold REAL NOT NULL DEFAULT 0, tracking_mode TEXT NOT NULL CHECK (tracking_mode IN ('AUTO_SALE','MANUAL')), is_active INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      CREATE TABLE menu_items (id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER NOT NULL REFERENCES categories(id), name TEXT NOT NULL, short_code TEXT, has_variants INTEGER NOT NULL DEFAULT 0, dine_in_price_paise INTEGER NOT NULL DEFAULT 0, takeaway_price_paise INTEGER NOT NULL DEFAULT 0, swiggy_price_paise INTEGER NOT NULL DEFAULT 0, zomato_price_paise INTEGER NOT NULL DEFAULT 0, stock_item_id INTEGER, is_available INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), UNIQUE (category_id, name));
+      CREATE TABLE menu_item_variants (id INTEGER PRIMARY KEY AUTOINCREMENT, menu_item_id INTEGER NOT NULL REFERENCES menu_items(id) ON DELETE CASCADE, name TEXT NOT NULL, dine_in_price_paise INTEGER NOT NULL DEFAULT 0, takeaway_price_paise INTEGER NOT NULL DEFAULT 0, swiggy_price_paise INTEGER NOT NULL DEFAULT 0, zomato_price_paise INTEGER NOT NULL DEFAULT 0, stock_item_id INTEGER, sort_order INTEGER NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1, UNIQUE (menu_item_id, name));
+      CREATE TABLE addons (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, price_paise INTEGER NOT NULL DEFAULT 0, stock_item_id INTEGER, is_global INTEGER NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE menu_item_addons (menu_item_id INTEGER NOT NULL, addon_id INTEGER NOT NULL, PRIMARY KEY (menu_item_id, addon_id));
+      CREATE TABLE customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, phone_e164 TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL CHECK (channel IN ('DINE_IN','TAKEAWAY','SWIGGY','ZOMATO')), order_mode TEXT NOT NULL CHECK (order_mode IN ('COUNTER_PAY','TABLE_TAB','AGGREGATOR')), table_number TEXT, external_aggregator_id TEXT, status TEXT NOT NULL CHECK (status IN ('OPEN','SETTLED','VOIDED')), gst_liability TEXT NOT NULL CHECK (gst_liability IN ('RESTAURANT_5PCT','AGGREGATOR_SEC_9_5')), business_date TEXT NOT NULL, daily_token INTEGER, invoice_number TEXT UNIQUE, fy_code TEXT NOT NULL, customer_id INTEGER REFERENCES customers(id), subtotal_paise INTEGER NOT NULL DEFAULT 0, packaging_paise INTEGER NOT NULL DEFAULT 0, discount_paise INTEGER NOT NULL DEFAULT 0, discount_approved_by_staff_id INTEGER, taxable_paise INTEGER NOT NULL DEFAULT 0, cgst_paise INTEGER NOT NULL DEFAULT 0, sgst_paise INTEGER NOT NULL DEFAULT 0, round_off_paise INTEGER NOT NULL DEFAULT 0, total_paise INTEGER NOT NULL DEFAULT 0, created_by_staff_id INTEGER NOT NULL REFERENCES staff_users(id), settled_by_staff_id INTEGER, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), settled_at TEXT);
+      CREATE TABLE stock_movements (id INTEGER PRIMARY KEY AUTOINCREMENT, inventory_item_id INTEGER NOT NULL REFERENCES inventory_items(id), movement_type TEXT NOT NULL CHECK (movement_type IN ('PURCHASE','SALE_DEDUCTION','WASTAGE','ADJUSTMENT','VOID_RESTORE')), qty_delta REAL NOT NULL, unit_cost_paise INTEGER NOT NULL DEFAULT 0, reference_order_id INTEGER REFERENCES orders(id), note TEXT, staff_id INTEGER NOT NULL REFERENCES staff_users(id), created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      CREATE TABLE order_items (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, menu_item_id INTEGER NOT NULL REFERENCES menu_items(id), variant_id INTEGER, item_name_snapshot TEXT NOT NULL, qty INTEGER NOT NULL CHECK (qty > 0), base_unit_price_paise INTEGER NOT NULL, addons_unit_total_paise INTEGER NOT NULL DEFAULT 0, unit_price_paise INTEGER NOT NULL, line_total_paise INTEGER NOT NULL, kot_printed_qty INTEGER NOT NULL DEFAULT 0, notes TEXT);
+      CREATE TABLE order_item_addons (id INTEGER PRIMARY KEY AUTOINCREMENT, order_item_id INTEGER NOT NULL REFERENCES order_items(id) ON DELETE CASCADE, addon_id INTEGER NOT NULL REFERENCES addons(id), addon_name_snapshot TEXT NOT NULL, price_paise INTEGER NOT NULL, qty_per_item INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE credit_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, credit_note_number TEXT NOT NULL UNIQUE, fy_code TEXT NOT NULL, business_date TEXT NOT NULL, original_order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id), original_invoice_number TEXT NOT NULL, amount_paise INTEGER NOT NULL, taxable_paise INTEGER NOT NULL, cgst_paise INTEGER NOT NULL, sgst_paise INTEGER NOT NULL, reason TEXT NOT NULL, restore_stock INTEGER NOT NULL DEFAULT 0, approved_by_staff_id INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      CREATE TABLE kots (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, kot_number_daily INTEGER NOT NULL, business_date TEXT NOT NULL, kot_type TEXT NOT NULL CHECK (kot_type IN ('ORDER','CANCEL')), cancel_reason TEXT, approved_by_staff_id INTEGER, items_json TEXT NOT NULL, printed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      CREATE TABLE payments (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, method TEXT NOT NULL CHECK (method IN ('CASH','UPI','AGGREGATOR_PAYOUT')), amount_paise INTEGER NOT NULL, cash_tendered_paise INTEGER, reference TEXT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      CREATE TABLE whatsapp_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, phone_e164 TEXT NOT NULL, pdf_path TEXT, status TEXT NOT NULL DEFAULT 'PENDING', retry_count INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT, last_error TEXT, provider_message_id TEXT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), sent_at TEXT);
+      CREATE TABLE counters (counter_key TEXT PRIMARY KEY, last_value INTEGER NOT NULL DEFAULT 0);
+    `);
+    raw.close();
+
+    const db = openDatabase(legacyPath);
+    try {
+      seedDefaultsIfEmpty(db);
+
+      const catalog = getCatalog(db);
+      const club = catalog.items.find((i) => i.name === 'Club Sandwich')!;
+      const vegBurger = catalog.items.find((i) => i.name === 'Classic Veg Burger')!;
+      expect(club.is_veg).toBe(false);
+      expect(vegBurger.is_veg).toBe(true);
+
+      // Active cashier staffId can toggle availability; bad ownerPin or unknown item fails
+      const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
+      toggleMenuItemAvailability(db, vegBurger.id, false, { staffId: cashier.id });
+      expect(getCatalog(db).items.find((i) => i.id === vegBurger.id)!.is_available).toBe(false);
+      toggleMenuItemAvailability(db, vegBurger.id, true, { ownerPin: '1234' });
+      expect(() => toggleMenuItemAvailability(db, 999999, false, { ownerPin: '1234' })).toThrow('MENU_ITEM_NOT_FOUND');
+      expect(() => toggleMenuItemAvailability(db, vegBurger.id, false, { ownerPin: '0000' })).toThrow('INVALID_OWNER_PIN');
+
+      // Deactivating last variant preserves has_variants = 1 and getCatalog still returns inactive variants & addons
+      const deactivatedVar = upsertMenuItemVariant(db, {
+        id: club.variants[0].id,
+        menuItemId: club.id,
+        name: club.variants[0].name,
+        dineInPricePaise: club.variants[0].dine_in_price_paise,
+        isActive: false,
+        ownerPin: '1234',
+      });
+      expect(deactivatedVar.is_active).toBe(false);
+      const catalogAfter = getCatalog(db);
+      const clubAfter = catalogAfter.items.find((i) => i.id === club.id)!;
+      expect(clubAfter.variants.some((v) => !v.is_active)).toBe(true);
+
+      // Duplicate name checks on edit & blank business_day_cutoff_hour check
+      expect(() =>
+        upsertMenuItem(db, {
+          id: vegBurger.id,
+          categoryId: vegBurger.category_id,
+          name: 'Fried Chicken Burger',
+          dineInPricePaise: 10900,
+          takeawayPricePaise: 10900,
+          swiggyPricePaise: 10900,
+          zomatoPricePaise: 10900,
+          isAvailable: true,
+          ownerPin: '1234',
+        }),
+      ).toThrow('MENU_ITEM_ALREADY_EXISTS');
+
+      expect(() =>
+        upsertAddon(db, {
+          id: catalog.addons[0].id,
+          name: catalog.addons[1].name,
+          pricePaise: 2000,
+          isGlobal: true,
+          ownerPin: '1234',
+        }),
+      ).toThrow('ADDON_ALREADY_EXISTS');
+
+      expect(() =>
+        updateRestaurantSettings(db, { business_day_cutoff_hour: '   ' }, '1234'),
+      ).toThrow('INVALID_CUTOFF_HOUR');
+
+      // Photo upload, rapid re-upload (same-ms safety), data URL read, and removal
+      const photoSrcDir = path.dirname(legacyPath);
+      const srcPng = path.join(photoSrcDir, 'burger.png');
+      fs.writeFileSync(srcPng, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const photosDir = path.join(photoSrcDir, 'menu-photos');
+      const firstPhoto = uploadMenuItemPhoto(db, vegBurger.id, srcPng, photosDir, '1234');
+      const withPhoto = uploadMenuItemPhoto(db, vegBurger.id, srcPng, photosDir, '1234');
+      expect(withPhoto.photo_path).toMatch(/^retro-media:\/\/menu-photos\//);
+      expect(withPhoto.photo_path).not.toBe(firstPhoto.photo_path);
+      const dataUrl = getMenuPhotoDataUrl(withPhoto.photo_path!, photosDir);
+      expect(dataUrl).toMatch(/^data:image\/png;base64,/);
+      const removed = removeMenuItemPhoto(db, vegBurger.id, photosDir, '1234');
+      expect(removed.photo_path).toBeNull();
+      expect(getMenuPhotoDataUrl(withPhoto.photo_path!, photosDir)).toBeNull();
+
+      // Case-insensitive create-path upsert updates existing item instead of creating duplicate
+      const beforeCount = (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items WHERE category_id = ?`).get(vegBurger.category_id) as {
+          cnt: number;
+        }
+      ).cnt;
+      const caseUpdated = upsertMenuItem(db, {
+        categoryId: vegBurger.category_id,
+        name: '  classic veg burger  ',
+        dineInPricePaise: 11500,
+        takeawayPricePaise: 11500,
+        swiggyPricePaise: 11500,
+        zomatoPricePaise: 11500,
+        isAvailable: true,
+        ownerPin: '1234',
+      });
+      const afterCount = (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items WHERE category_id = ?`).get(vegBurger.category_id) as {
+          cnt: number;
+        }
+      ).cnt;
+      expect(caseUpdated.id).toBe(vegBurger.id);
+      expect(caseUpdated.dine_in_price_paise).toBe(11500);
+      expect(afterCount).toBe(beforeCount);
+
+      // listRecentOrders LIKE wildcard escaping & status filter
+      expect(listRecentOrders(db, { query: '%_\\', status: 'CANCELLED' })).toEqual([]);
     } finally {
       db.close();
     }

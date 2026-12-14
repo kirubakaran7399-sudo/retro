@@ -12,6 +12,7 @@ import type {
   MenuItem,
   MenuItemVariant,
   OrderMode,
+  OrderStatus,
   OrderWithItems,
   PaymentMethod,
   RestaurantSettings,
@@ -20,6 +21,7 @@ import type {
   StaffUser,
   StockMovement,
   TrackingMode,
+  WhatsappOutboxItem,
 } from '@retro/shared';
 
 export interface MenuItemWithDetails extends MenuItem {
@@ -41,9 +43,22 @@ export interface PrintJobOutcome {
   rawBase64?: string;
 }
 
+export interface PrinterStatusDto {
+  printerName: string;
+  status: 'READY' | 'OFFLINE' | 'NOT_FOUND' | 'VIRTUAL_PREVIEW';
+  detail?: string;
+}
+
+export interface BackupStatusDto {
+  lastBackupAt: string | null;
+  lastBackupPath: string | null;
+  count: number;
+}
+
 export interface OrderHistoryEntry extends OrderWithItems {
   creditNote: CreditNote | null;
   kots: Kot[];
+  whatsappOutbox?: WhatsappOutboxItem | null;
 }
 
 export interface InventorySummaryDto {
@@ -73,6 +88,7 @@ export interface SalesReportDto {
   directTotalPaise: number;
   cashTotalPaise: number;
   upiTotalPaise: number;
+  cardTotalPaise: number;
   swiggyOrderCount: number;
   swiggyTotalPaise: number;
   zomatoOrderCount: number;
@@ -80,6 +96,8 @@ export interface SalesReportDto {
   aggregatorPayoutTotalPaise: number;
   voidedCount: number;
   creditNoteTotalPaise: number;
+  directCreditNoteTotalPaise: number;
+  aggregatorCreditNoteTotalPaise: number;
   creditNoteTaxablePaise: number;
   creditNoteCgstPaise: number;
   creditNoteSgstPaise: number;
@@ -98,6 +116,7 @@ export interface OrderItemInputDto {
   menuItemId: number;
   variantId?: number | null;
   qty: number;
+  discountPaise?: number;
   notes?: string | null;
   addons?: OrderItemAddonInputDto[];
 }
@@ -112,6 +131,7 @@ export interface SaveOpenOrderInputDto {
   packagingPaise?: number;
   discountPaise?: number;
   ownerPin?: string;
+  skipKot?: boolean;
 }
 
 export interface PaymentInputDto {
@@ -149,6 +169,8 @@ export interface UpsertMenuItemInputDto {
   stockItemId?: number | null;
   addonIds?: number[];
   isAvailable: boolean;
+  isVeg?: boolean;
+  photoPath?: string | null;
   ownerPin: string;
 }
 
@@ -186,13 +208,25 @@ export interface PosApi {
   upsertMenuItem(input: UpsertMenuItemInputDto): Promise<MenuItem>;
   upsertMenuItemVariant(input: UpsertVariantInputDto): Promise<MenuItemVariant>;
   upsertAddon(input: UpsertAddonInputDto): Promise<Addon>;
-  toggleMenuItemAvailability(menuItemId: number, isAvailable: boolean, ownerPin: string): Promise<void>;
+  toggleMenuItemAvailability(
+    menuItemId: number,
+    isAvailable: boolean,
+    auth: string | { staffId?: number; ownerPin?: string },
+  ): Promise<void>;
+  uploadMenuPhoto(menuItemId: number, sourcePath: string, ownerPin: string): Promise<MenuItem>;
+  removeMenuPhoto(menuItemId: number, ownerPin: string): Promise<MenuItem>;
+  getMenuPhotoDataUrl(photoPath: string): Promise<string | null>;
   importMenuFromJson(payload: MenuImportPayload, ownerPin: string): Promise<ImportStats>;
   importMenuFromCsv(csvText: string, ownerPin: string): Promise<ImportStats>;
 
   getOpenOrders(): Promise<OrderWithItems[]>;
   getOrderById(orderId: number): Promise<OrderWithItems | null>;
-  listRecentOrders(options?: { businessDate?: string; query?: string; limit?: number }): Promise<OrderHistoryEntry[]>;
+  listRecentOrders(options?: {
+    businessDate?: string;
+    query?: string;
+    status?: OrderStatus;
+    limit?: number;
+  }): Promise<OrderHistoryEntry[]>;
 
   saveOpenOrder(input: SaveOpenOrderInputDto): Promise<{ order: OrderWithItems; printResults: PrintJobOutcome[] }>;
   moveOrMergeTable(fromOrderId: number, targetTableNumber: string, staffId: number): Promise<OrderWithItems>;
@@ -247,13 +281,17 @@ export interface PosApi {
   ): Promise<{ csv: string; savedPath?: string }>;
 
   runBackupNow(ownerPin: string, backupDir?: string, retentionDays?: number): Promise<string>;
+  getBackupStatus(ownerPin: string, backupDir?: string): Promise<BackupStatusDto>;
 
   printProforma(orderId: number): Promise<PrintJobOutcome[]>;
   reprintBill(orderId: number): Promise<PrintJobOutcome[]>;
   reprintKot(orderId: number, kotId: number): Promise<PrintJobOutcome[]>;
   reprintCreditNote(orderId: number): Promise<PrintJobOutcome[]>;
+  printDailyZReport(businessDate: string, ownerPin: string): Promise<PrintJobOutcome[]>;
+  getPrinterStatus(printerName?: string): Promise<PrinterStatusDto>;
   testPrint(): Promise<PrintJobOutcome[]>;
   retryPrint(rawBase64: string, label: string): Promise<PrintJobOutcome>;
+  retryWhatsappReceipt(outboxId: number): Promise<WhatsappOutboxItem>;
 
   selectFolder(defaultPath?: string): Promise<string | null>;
   selectFile(filters?: Array<{ name: string; extensions: string[] }>): Promise<{ path: string; contentText?: string } | null>;

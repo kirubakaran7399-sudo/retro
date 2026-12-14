@@ -102,7 +102,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": false
     },
     {
       "category": "Signatures",
@@ -116,7 +117,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": false
     },
     {
       "category": "Signatures",
@@ -130,7 +132,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": false
     },
     {
       "category": "Signatures",
@@ -144,7 +147,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Burgers",
@@ -158,7 +162,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Burgers",
@@ -172,7 +177,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": false
     },
     {
       "category": "Burgers",
@@ -186,7 +192,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": false
     },
     {
       "category": "Burgers",
@@ -200,7 +207,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": false
     },
     {
       "category": "Burgers",
@@ -214,7 +222,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": false
     },
     {
       "category": "Burgers",
@@ -228,7 +237,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": false
     },
     {
       "category": "Classic Fried Chicken",
@@ -242,7 +252,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": false
     },
     {
       "category": "Classic Fried Chicken",
@@ -256,7 +267,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": false
     },
     {
       "category": "Classic Fried Chicken",
@@ -270,7 +282,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": false
     },
     {
       "category": "Classic Fried Chicken",
@@ -284,7 +297,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": false
     },
     {
       "category": "Classic Fried Chicken",
@@ -298,7 +312,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": false
     },
     {
       "category": "Classic Fried Chicken",
@@ -312,7 +327,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": false
     },
     {
       "category": "Wraps",
@@ -326,7 +342,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Wraps",
@@ -340,7 +357,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": false
     },
     {
       "category": "Wraps",
@@ -354,7 +372,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": false
     },
     {
       "category": "Wraps",
@@ -368,7 +387,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": false
     },
     {
       "category": "Shawarma",
@@ -382,7 +402,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": false
     },
     {
       "category": "Shawarma",
@@ -396,7 +417,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": false
     },
     {
       "category": "Shawarma",
@@ -410,7 +432,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": false
     },
     {
       "category": "Shawarma",
@@ -424,7 +447,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": false
     },
     {
       "category": "Shawarma",
@@ -438,7 +462,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": false
     },
     {
       "category": "Shawarma",
@@ -452,7 +477,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": false
     },
     {
       "category": "Shawarma",
@@ -466,7 +492,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 7
+      "sort_order": 7,
+      "is_veg": false
     },
     {
       "category": "Sandwiches",
@@ -480,7 +507,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Sandwiches",
@@ -494,7 +522,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Sandwiches",
@@ -508,7 +537,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Sandwiches",
@@ -522,7 +552,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Sandwiches",
@@ -536,7 +567,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": true
     },
     {
       "category": "Sandwiches",
@@ -550,7 +582,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": false
     },
     {
       "category": "Sandwiches",
@@ -564,7 +597,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 7
+      "sort_order": 7,
+      "is_veg": false
     },
     {
       "category": "Sandwiches",
@@ -578,7 +612,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 8
+      "sort_order": 8,
+      "is_veg": false
     },
     {
       "category": "Sandwiches",
@@ -592,7 +627,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 9
+      "sort_order": 9,
+      "is_veg": false
     },
     {
       "category": "Sandwiches",
@@ -617,7 +653,8 @@
       ],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 10
+      "sort_order": 10,
+      "is_veg": false
     },
     {
       "category": "Fries",
@@ -631,7 +668,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Fries",
@@ -645,7 +683,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Fries",
@@ -659,7 +698,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Fries",
@@ -673,7 +713,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": false
     },
     {
       "category": "Momos",
@@ -687,7 +728,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Momos",
@@ -701,7 +743,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Momos",
@@ -715,7 +758,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Momos",
@@ -729,7 +773,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": false
     },
     {
       "category": "Momos",
@@ -743,7 +788,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": true
     },
     {
       "category": "Hot Bites",
@@ -757,7 +803,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Hot Bites",
@@ -771,7 +818,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Hot Bites",
@@ -785,7 +833,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Hot Bites",
@@ -799,7 +848,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Hot Bites",
@@ -813,7 +863,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": false
     },
     {
       "category": "Hot Bites",
@@ -827,7 +878,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": false
     },
     {
       "category": "Hot Bites",
@@ -841,7 +893,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 7
+      "sort_order": 7,
+      "is_veg": false
     },
     {
       "category": "Hot Bites",
@@ -855,7 +908,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 8
+      "sort_order": 8,
+      "is_veg": false
     },
     {
       "category": "Fried Rice & Noodles",
@@ -869,7 +923,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Fried Rice & Noodles",
@@ -883,7 +938,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": false
     },
     {
       "category": "Fried Rice & Noodles",
@@ -897,7 +953,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": false
     },
     {
       "category": "Fried Rice & Noodles",
@@ -911,7 +968,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": false
     },
     {
       "category": "Fried Rice & Noodles",
@@ -925,7 +983,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": false
     },
     {
       "category": "Waffles",
@@ -941,7 +1000,8 @@
         "Add Ice Cream Scoop"
       ],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Waffles",
@@ -957,7 +1017,8 @@
         "Add Ice Cream Scoop"
       ],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Waffles",
@@ -973,7 +1034,8 @@
         "Add Ice Cream Scoop"
       ],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Waffles",
@@ -989,7 +1051,8 @@
         "Add Ice Cream Scoop"
       ],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Waffles",
@@ -1005,7 +1068,8 @@
         "Add Ice Cream Scoop"
       ],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": true
     },
     {
       "category": "Waffles",
@@ -1021,7 +1085,8 @@
         "Add Ice Cream Scoop"
       ],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": true
     },
     {
       "category": "Waffles",
@@ -1037,7 +1102,8 @@
         "Add Ice Cream Scoop"
       ],
       "is_available": true,
-      "sort_order": 7
+      "sort_order": 7,
+      "is_veg": true
     },
     {
       "category": "Waffle Sticks",
@@ -1051,7 +1117,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Waffle Sticks",
@@ -1065,7 +1132,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Waffle Sticks",
@@ -1079,7 +1147,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Waffle Sticks",
@@ -1093,7 +1162,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Waffle Sticks",
@@ -1107,7 +1177,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": true
     },
     {
       "category": "Ice Creams",
@@ -1121,7 +1192,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Ice Creams",
@@ -1135,7 +1207,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Ice Creams",
@@ -1149,7 +1222,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Ice Creams",
@@ -1163,7 +1237,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Ice Creams",
@@ -1177,7 +1252,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": true
     },
     {
       "category": "Ice Creams",
@@ -1191,7 +1267,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1205,7 +1282,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1219,7 +1297,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1233,7 +1312,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1247,7 +1327,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1261,7 +1342,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1275,7 +1357,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1289,7 +1372,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 7
+      "sort_order": 7,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1303,7 +1387,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 8
+      "sort_order": 8,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1317,7 +1402,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 9
+      "sort_order": 9,
+      "is_veg": true
     },
     {
       "category": "Shakes & Cold Coffee",
@@ -1331,7 +1417,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 10
+      "sort_order": 10,
+      "is_veg": true
     },
     {
       "category": "Mojitos",
@@ -1345,7 +1432,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Mojitos",
@@ -1359,7 +1447,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Mojitos",
@@ -1373,7 +1462,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Mojitos",
@@ -1387,7 +1477,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Warm Sips",
@@ -1401,7 +1492,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 1
+      "sort_order": 1,
+      "is_veg": true
     },
     {
       "category": "Warm Sips",
@@ -1415,7 +1507,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 2
+      "sort_order": 2,
+      "is_veg": true
     },
     {
       "category": "Warm Sips",
@@ -1429,7 +1522,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 3
+      "sort_order": 3,
+      "is_veg": true
     },
     {
       "category": "Warm Sips",
@@ -1443,7 +1537,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4
+      "sort_order": 4,
+      "is_veg": true
     },
     {
       "category": "Warm Sips",
@@ -1457,7 +1552,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5
+      "sort_order": 5,
+      "is_veg": true
     },
     {
       "category": "Warm Sips",
@@ -1471,7 +1567,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 6
+      "sort_order": 6,
+      "is_veg": true
     },
     {
       "category": "Warm Sips",
@@ -1485,7 +1582,8 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 7
+      "sort_order": 7,
+      "is_veg": true
     }
   ]
 }

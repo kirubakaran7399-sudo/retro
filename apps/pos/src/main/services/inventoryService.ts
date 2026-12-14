@@ -59,7 +59,7 @@ function roundQty(qty: number): number {
 function requireOwner(db: Database.Database, ownerPin: string): number {
   const owner = verifyOwnerPin(db, ownerPin);
   if (!owner) {
-    throw new Error('OWNER_PIN_REQUIRED');
+    throw new Error('INVALID_OWNER_PIN');
   }
   return owner.id;
 }
@@ -130,6 +130,9 @@ export function recordStockMovement(
         throw new Error('PURCHASE_QTY_MUST_BE_POSITIVE');
       }
       qtyDelta = roundQty(input.qty);
+      if (qtyDelta === 0) {
+        throw new Error('INVALID_MOVEMENT_QTY');
+      }
       if (input.unitCostPaise !== undefined) {
         if (!Number.isFinite(input.unitCostPaise) || input.unitCostPaise < 0) {
           throw new Error('INVALID_UNIT_COST');
@@ -140,12 +143,19 @@ export function recordStockMovement(
       if (input.qty <= 0) {
         throw new Error('WASTAGE_QTY_MUST_BE_POSITIVE');
       }
-      qtyDelta = -roundQty(input.qty);
+      const rounded = roundQty(input.qty);
+      if (rounded === 0) {
+        throw new Error('INVALID_MOVEMENT_QTY');
+      }
+      qtyDelta = -rounded;
     } else if (input.movementType === 'ADJUSTMENT') {
       if (input.qty === 0) {
         throw new Error('ADJUSTMENT_QTY_NON_ZERO');
       }
       qtyDelta = roundQty(input.qty);
+      if (qtyDelta === 0) {
+        throw new Error('ADJUSTMENT_QTY_NON_ZERO');
+      }
     } else {
       throw new Error(`UNSUPPORTED_MOVEMENT_TYPE: ${String(input.movementType)}`);
     }
@@ -259,6 +269,13 @@ export function upsertInventoryItem(
 
       if (!existing) {
         throw new Error(`INVENTORY_ITEM_NOT_FOUND: ${input.id}`);
+      }
+
+      const dupByName = db
+        .prepare(`SELECT id FROM inventory_items WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ?`)
+        .get(trimmedName, input.id) as { id: number } | undefined;
+      if (dupByName) {
+        throw new Error(`INVENTORY_ITEM_ALREADY_EXISTS: ${trimmedName}`);
       }
 
       return updateExistingInventoryItem(db, existing.id, {

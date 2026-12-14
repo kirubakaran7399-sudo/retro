@@ -7,7 +7,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm --workspace=@retro/shared test && npm --workspace=@retro/pos test"
+    "test": "npm --workspace=@retro/shared test && npm --workspace=@retro/pos test && npm --workspace=@retro/relay test"
   },
   "devDependencies": {
     "typescript": "^5.7.2",

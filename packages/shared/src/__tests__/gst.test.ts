@@ -53,6 +53,20 @@ describe('calculateOrderTotals', () => {
     expect(res.totalPaise).toBe(0);
   });
 
+  it('clamps negative packagingPaise and discountPaise to >= 0', () => {
+    const res = calculateOrderTotals({
+      subtotalPaise: 10000,
+      packagingPaise: -500,
+      discountPaise: -2000,
+      gstLiability: 'RESTAURANT_5PCT',
+    });
+    expect(res.grossPaise).toBe(10000);
+    expect(res.totalPaise).toBe(10000);
+    expect(
+      res.taxablePaise + res.cgstPaise + res.sgstPaise + res.roundOffPaise
+    ).toBe(res.totalPaise);
+  });
+
   it('sets zero restaurant GST for SWIGGY/ZOMATO AGGREGATOR_SEC_9_5 and preserves accounting invariant', () => {
     const res = calculateOrderTotals({
       subtotalPaise: 24950,

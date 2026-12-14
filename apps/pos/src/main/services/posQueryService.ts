@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type Database from 'better-sqlite3';
 import {
   normalizeIndianPhone,
@@ -11,11 +14,13 @@ import {
   type Order,
   type OrderItem,
   type OrderItemAddon,
+  type OrderStatus,
   type OrderWithItems,
   type Payment,
   type RestaurantSettings,
   type StaffRole,
   type StaffUser,
+  type WhatsappOutboxItem,
 } from '@retro/shared';
 import type {
   CatalogData,
@@ -47,6 +52,8 @@ interface MenuItemRow {
   zomato_price_paise: number;
   stock_item_id: number | null;
   is_available: number;
+  is_veg: number;
+  photo_path: string | null;
   sort_order: number;
   created_at: string;
 }
@@ -132,7 +139,11 @@ export function updateRestaurantSettings(
       throw new Error('PRINTER_NAME_REQUIRED');
     }
     if (patch.business_day_cutoff_hour !== undefined) {
-      const cutoff = Number(patch.business_day_cutoff_hour);
+      const rawCutoff = String(patch.business_day_cutoff_hour).trim();
+      if (!rawCutoff) {
+        throw new Error('INVALID_CUTOFF_HOUR');
+      }
+      const cutoff = Number(rawCutoff);
       if (!Number.isInteger(cutoff) || cutoff < 0 || cutoff > 23) {
         throw new Error('INVALID_CUTOFF_HOUR');
       }
@@ -189,7 +200,7 @@ export function getCatalog(db: Database.Database): CatalogData {
     .prepare(
       `SELECT m.id, m.category_id, m.name, m.short_code, m.has_variants,
               m.dine_in_price_paise, m.takeaway_price_paise, m.swiggy_price_paise, m.zomato_price_paise,
-              m.stock_item_id, m.is_available, m.sort_order, m.created_at
+              m.stock_item_id, m.is_available, m.is_veg, m.photo_path, m.sort_order, m.created_at
        FROM menu_items m
        JOIN categories c ON c.id = m.category_id
        WHERE c.is_active = 1
@@ -203,7 +214,6 @@ export function getCatalog(db: Database.Database): CatalogData {
               dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
               stock_item_id, sort_order, is_active
        FROM menu_item_variants
-       WHERE is_active = 1
        ORDER BY sort_order ASC, id ASC`,
     )
     .all() as VariantRow[];
@@ -212,7 +222,6 @@ export function getCatalog(db: Database.Database): CatalogData {
     .prepare(
       `SELECT id, name, price_paise, stock_item_id, is_global, is_active, sort_order
        FROM addons
-       WHERE is_active = 1
        ORDER BY sort_order ASC, id ASC`,
     )
     .all() as AddonRow[];
@@ -244,6 +253,8 @@ export function getCatalog(db: Database.Database): CatalogData {
     ...item,
     has_variants: item.has_variants === 1,
     is_available: item.is_available === 1,
+    is_veg: item.is_veg === 1,
+    photo_path: item.photo_path ?? null,
     variants: variantsByItem.get(item.id) ?? [],
     addonIds: addonIdsByItem.get(item.id) ?? [],
   }));
@@ -307,6 +318,16 @@ function assertValidPaise(value: number, label: string): number {
   return value;
 }
 
+function mapMenuItemRow(row: MenuItemRow): MenuItem {
+  return {
+    ...row,
+    has_variants: row.has_variants === 1,
+    is_available: row.is_available === 1,
+    is_veg: row.is_veg === 1,
+    photo_path: row.photo_path ?? null,
+  };
+}
+
 export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInputDto): MenuItem {
   const tx = db.transaction(() => {
     requireOwner(db, input.ownerPin);
@@ -323,10 +344,32 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
     const stockItemId = input.stockItemId ?? null;
     const isAvailable = input.isAvailable ? 1 : 0;
 
+    if (input.id !== undefined) {
+      const dupName = db
+        .prepare(`SELECT id FROM menu_items WHERE category_id = ? AND LOWER(TRIM(name)) = LOWER(?) AND id != ?`)
+        .get(input.categoryId, name, input.id) as { id: number } | undefined;
+      if (dupName) {
+        throw new Error(`MENU_ITEM_ALREADY_EXISTS: ${name}`);
+      }
+    }
+
+    const existingByName =
+      input.id === undefined
+        ? (db
+            .prepare(
+              `SELECT id, is_veg, photo_path FROM menu_items WHERE category_id = ? AND LOWER(TRIM(name)) = LOWER(?)`,
+            )
+            .get(input.categoryId, name) as
+            | { id: number; is_veg: number; photo_path: string | null }
+            | undefined)
+        : undefined;
+
+    const conflictTargetId = input.id ?? existingByName?.id ?? -1;
+
     if (shortCode) {
       const clash = db
         .prepare(`SELECT id FROM menu_items WHERE UPPER(short_code) = ? AND id != ?`)
-        .get(shortCode, input.id ?? -1) as { id: number } | undefined;
+        .get(shortCode, conflictTargetId) as { id: number } | undefined;
       if (clash) {
         throw new Error(`SHORT_CODE_ALREADY_EXISTS: ${shortCode}`);
       }
@@ -334,13 +377,22 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
 
     let row: MenuItemRow | undefined;
     if (input.id !== undefined) {
+      const existingRow = db
+        .prepare(`SELECT is_veg, photo_path FROM menu_items WHERE id = ?`)
+        .get(input.id) as { is_veg: number; photo_path: string | null } | undefined;
+      if (!existingRow) {
+        throw new Error(`MENU_ITEM_NOT_FOUND: ${input.id}`);
+      }
+      const nextIsVeg = input.isVeg === undefined ? existingRow.is_veg : input.isVeg ? 1 : 0;
+      const nextPhotoPath = input.photoPath === undefined ? existingRow.photo_path : input.photoPath;
+
       row = db
         .prepare(
           `UPDATE menu_items
            SET category_id = ?, name = ?, short_code = ?,
                dine_in_price_paise = ?, takeaway_price_paise = ?,
                swiggy_price_paise = ?, zomato_price_paise = ?,
-               stock_item_id = ?, is_available = ?
+               stock_item_id = ?, is_available = ?, is_veg = ?, photo_path = ?
            WHERE id = ?
            RETURNING *`,
         )
@@ -354,27 +406,48 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
           zomato,
           stockItemId,
           isAvailable,
+          nextIsVeg,
+          nextPhotoPath,
           input.id,
         ) as MenuItemRow | undefined;
       if (!row) {
         throw new Error(`MENU_ITEM_NOT_FOUND: ${input.id}`);
       }
+    } else if (existingByName) {
+      const nextIsVeg = input.isVeg === undefined ? existingByName.is_veg : input.isVeg ? 1 : 0;
+      const nextPhotoPath = input.photoPath === undefined ? existingByName.photo_path : input.photoPath;
+      row = db
+        .prepare(
+          `UPDATE menu_items
+           SET short_code = ?,
+               dine_in_price_paise = ?, takeaway_price_paise = ?,
+               swiggy_price_paise = ?, zomato_price_paise = ?,
+               stock_item_id = ?, is_available = ?, is_veg = ?, photo_path = ?
+           WHERE id = ?
+           RETURNING *`,
+        )
+        .get(
+          shortCode,
+          dineIn,
+          takeaway,
+          swiggy,
+          zomato,
+          stockItemId,
+          isAvailable,
+          nextIsVeg,
+          nextPhotoPath,
+          existingByName.id,
+        ) as MenuItemRow;
     } else {
+      const isVegVal = input.isVeg === false ? 0 : 1;
+      const photoPathVal = input.photoPath ?? null;
       row = db
         .prepare(
           `INSERT INTO menu_items (
              category_id, name, short_code, has_variants,
              dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
-             stock_item_id, is_available, sort_order
-           ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 99)
-           ON CONFLICT(category_id, name) DO UPDATE SET
-             short_code = excluded.short_code,
-             dine_in_price_paise = excluded.dine_in_price_paise,
-             takeaway_price_paise = excluded.takeaway_price_paise,
-             swiggy_price_paise = excluded.swiggy_price_paise,
-             zomato_price_paise = excluded.zomato_price_paise,
-             stock_item_id = excluded.stock_item_id,
-             is_available = excluded.is_available
+             stock_item_id, is_available, is_veg, photo_path, sort_order
+           ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 99)
            RETURNING *`,
         )
         .get(
@@ -387,6 +460,8 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
           zomato,
           stockItemId,
           isAvailable,
+          isVegVal,
+          photoPathVal,
         ) as MenuItemRow;
     }
 
@@ -398,11 +473,7 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
       }
     }
 
-    return {
-      ...row,
-      has_variants: row.has_variants === 1,
-      is_available: row.is_available === 1,
-    };
+    return mapMenuItemRow(row);
   });
 
   return tx();
@@ -425,6 +496,13 @@ export function upsertMenuItemVariant(db: Database.Database, input: UpsertVarian
 
     let row: VariantRow | undefined;
     if (input.id !== undefined) {
+      const dup = db
+        .prepare(`SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND LOWER(TRIM(name)) = LOWER(?) AND id != ?`)
+        .get(input.menuItemId, name, input.id) as { id: number } | undefined;
+      if (dup) {
+        throw new Error(`VARIANT_ALREADY_EXISTS: ${name}`);
+      }
+
       row = db
         .prepare(
           `UPDATE menu_item_variants
@@ -463,7 +541,9 @@ export function upsertMenuItemVariant(db: Database.Database, input: UpsertVarian
         .prepare(`SELECT COUNT(*) AS cnt FROM menu_item_variants WHERE menu_item_id = ? AND is_active = 1`)
         .get(input.menuItemId) as { cnt: number }
     ).cnt;
-    db.prepare(`UPDATE menu_items SET has_variants = ? WHERE id = ?`).run(activeCount > 0 ? 1 : 0, input.menuItemId);
+    if (activeCount > 0) {
+      db.prepare(`UPDATE menu_items SET has_variants = 1 WHERE id = ?`).run(input.menuItemId);
+    }
 
     return {
       ...row,
@@ -488,6 +568,13 @@ export function upsertAddon(db: Database.Database, input: UpsertAddonInputDto): 
 
     let row: AddonRow | undefined;
     if (input.id !== undefined) {
+      const dup = db
+        .prepare(`SELECT id FROM addons WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ?`)
+        .get(name, input.id) as { id: number } | undefined;
+      if (dup) {
+        throw new Error(`ADDON_ALREADY_EXISTS: ${name}`);
+      }
+
       row = db
         .prepare(
           `UPDATE addons
@@ -528,13 +615,168 @@ export function toggleMenuItemAvailability(
   db: Database.Database,
   menuItemId: number,
   isAvailable: boolean,
-  ownerPin: string,
+  auth: { staffId?: number; ownerPin?: string },
 ): void {
-  const tx = db.transaction(() => {
-    requireOwner(db, ownerPin);
-    db.prepare(`UPDATE menu_items SET is_available = ? WHERE id = ?`).run(isAvailable ? 1 : 0, menuItemId);
-  });
-  tx();
+  let authorized = false;
+  if (auth.ownerPin && verifyOwnerPin(db, auth.ownerPin)) {
+    authorized = true;
+  } else if (auth.staffId !== undefined) {
+    const activeStaff = db
+      .prepare(`SELECT id FROM staff_users WHERE id = ? AND is_active = 1`)
+      .get(auth.staffId) as { id: number } | undefined;
+    if (activeStaff) {
+      authorized = true;
+    }
+  }
+
+  if (!authorized) {
+    throw new Error(auth.ownerPin !== undefined && auth.staffId === undefined ? 'INVALID_OWNER_PIN' : 'UNAUTHORIZED_STAFF');
+  }
+
+  const res = db
+    .prepare(`UPDATE menu_items SET is_available = ? WHERE id = ?`)
+    .run(isAvailable ? 1 : 0, menuItemId);
+  if (res.changes === 0) {
+    throw new Error(`MENU_ITEM_NOT_FOUND: ${menuItemId}`);
+  }
+}
+
+const PHOTO_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.gif': 'image/gif',
+};
+const ALLOWED_PHOTO_EXTENSIONS = new Set(Object.keys(PHOTO_MIME_BY_EXT));
+
+function deleteManagedPhotoIfLocal(photoPath: string | null, photosDir: string): void {
+  if (!photoPath) return;
+  const prefix = 'retro-media://menu-photos/';
+  if (!photoPath.startsWith(prefix)) return;
+  const fileName = path.basename(decodeURIComponent(photoPath.slice(prefix.length)));
+  if (!fileName) return;
+  const resolvedDir = path.resolve(photosDir);
+  const target = path.resolve(resolvedDir, fileName);
+  if (target.startsWith(resolvedDir + path.sep)) {
+    try {
+      fs.rmSync(target, { force: true });
+    } catch {
+      // Best-effort cleanup of stale photo file
+    }
+  }
+}
+
+export function uploadMenuItemPhoto(
+  db: Database.Database,
+  menuItemId: number,
+  sourcePath: string,
+  photosDir: string,
+  ownerPin: string,
+): MenuItem {
+  requireOwner(db, ownerPin);
+  const existing = db.prepare(`SELECT * FROM menu_items WHERE id = ?`).get(menuItemId) as
+    | MenuItemRow
+    | undefined;
+  if (!existing) {
+    throw new Error(`MENU_ITEM_NOT_FOUND: ${menuItemId}`);
+  }
+
+  const trimmedSource = sourcePath.trim();
+  if (!trimmedSource) {
+    throw new Error('INVALID_IMAGE_FILE');
+  }
+  const resolvedSource = path.resolve(trimmedSource);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolvedSource);
+  } catch {
+    throw new Error('IMAGE_FILE_NOT_FOUND');
+  }
+  if (!stat.isFile()) {
+    throw new Error('INVALID_IMAGE_FILE');
+  }
+
+  const ext = path.extname(resolvedSource).toLowerCase();
+  if (!ALLOWED_PHOTO_EXTENSIONS.has(ext)) {
+    throw new Error(`UNSUPPORTED_IMAGE_FORMAT: ${ext || 'none'}`);
+  }
+
+  const resolvedPhotosDir = path.resolve(photosDir);
+  fs.mkdirSync(resolvedPhotosDir, { recursive: true });
+  const fileName = `item-${menuItemId}-${Date.now()}-${randomUUID().slice(0, 8)}${ext}`;
+  const destPath = path.join(resolvedPhotosDir, fileName);
+  fs.copyFileSync(resolvedSource, destPath);
+
+  const mediaUrl = `retro-media://menu-photos/${encodeURIComponent(fileName)}`;
+  const updated = db
+    .prepare(`UPDATE menu_items SET photo_path = ? WHERE id = ? RETURNING *`)
+    .get(mediaUrl, menuItemId) as MenuItemRow;
+
+  if (existing.photo_path && existing.photo_path !== mediaUrl) {
+    deleteManagedPhotoIfLocal(existing.photo_path, resolvedPhotosDir);
+  }
+  return mapMenuItemRow(updated);
+}
+
+export function removeMenuItemPhoto(
+  db: Database.Database,
+  menuItemId: number,
+  photosDir: string,
+  ownerPin: string,
+): MenuItem {
+  requireOwner(db, ownerPin);
+  const existing = db.prepare(`SELECT * FROM menu_items WHERE id = ?`).get(menuItemId) as
+    | MenuItemRow
+    | undefined;
+  if (!existing) {
+    throw new Error(`MENU_ITEM_NOT_FOUND: ${menuItemId}`);
+  }
+
+  const updated = db
+    .prepare(`UPDATE menu_items SET photo_path = NULL WHERE id = ? RETURNING *`)
+    .get(menuItemId) as MenuItemRow;
+
+  deleteManagedPhotoIfLocal(existing.photo_path, path.resolve(photosDir));
+  return mapMenuItemRow(updated);
+}
+
+export function getMenuPhotoDataUrl(photoPath: string, photosDir: string): string | null {
+  const trimmed = photoPath.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:')) return trimmed;
+
+  const prefix = 'retro-media://menu-photos/';
+  let fileName: string;
+  if (trimmed.startsWith(prefix)) {
+    try {
+      fileName = path.basename(decodeURIComponent(trimmed.slice(prefix.length)));
+    } catch {
+      return null;
+    }
+  } else if (path.basename(trimmed) === trimmed) {
+    fileName = trimmed;
+  } else {
+    return null;
+  }
+
+  if (!fileName) return null;
+  const resolvedDir = path.resolve(photosDir);
+  const target = path.resolve(resolvedDir, fileName);
+  if (!target.startsWith(resolvedDir + path.sep)) {
+    return null;
+  }
+
+  const mime = PHOTO_MIME_BY_EXT[path.extname(target).toLowerCase()];
+  if (!mime) return null;
+
+  try {
+    const buf = fs.readFileSync(target);
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
 }
 
 function hydrateOrderFull(db: Database.Database, orderRow: Order): OrderWithItems {
@@ -578,11 +820,12 @@ export function getOrderById(db: Database.Database, orderId: number): OrderWithI
 
 export function listRecentOrders(
   db: Database.Database,
-  options?: { businessDate?: string; query?: string; limit?: number },
+  options?: { businessDate?: string; query?: string; status?: OrderStatus; limit?: number },
 ): OrderHistoryEntry[] {
   const limit = Math.min(Math.max(options?.limit ?? 100, 1), 500);
   const query = options?.query?.trim();
   const businessDate = options?.businessDate?.trim();
+  const status = options?.status;
 
   const conditions: string[] = [];
   const params: Array<string | number> = [];
@@ -591,10 +834,15 @@ export function listRecentOrders(
     conditions.push(`o.business_date = ?`);
     params.push(businessDate);
   }
+  if (status) {
+    conditions.push(`o.status = ?`);
+    params.push(status);
+  }
   if (query) {
-    const like = `%${query}%`;
+    const escaped = query.replace(/[\\%_]/g, '\\$&');
+    const like = `%${escaped}%`;
     conditions.push(
-      `(COALESCE(o.invoice_number, '') LIKE ? OR COALESCE(o.table_number, '') LIKE ? OR COALESCE(o.external_aggregator_id, '') LIKE ? OR CAST(COALESCE(o.daily_token, '') AS TEXT) LIKE ? OR COALESCE(c.phone_e164, '') LIKE ? OR COALESCE(c.name, '') LIKE ?)`,
+      `(COALESCE(o.invoice_number, '') LIKE ? ESCAPE '\\' OR COALESCE(o.table_number, '') LIKE ? ESCAPE '\\' OR COALESCE(o.external_aggregator_id, '') LIKE ? ESCAPE '\\' OR CAST(COALESCE(o.daily_token, '') AS TEXT) LIKE ? ESCAPE '\\' OR COALESCE(c.phone_e164, '') LIKE ? ESCAPE '\\' OR COALESCE(c.name, '') LIKE ? ESCAPE '\\')`,
     );
     params.push(like, like, like, like, like, like);
   }
@@ -613,15 +861,20 @@ export function listRecentOrders(
 
   const selectCn = db.prepare(`SELECT * FROM credit_notes WHERE original_order_id = ?`);
   const selectKots = db.prepare(`SELECT * FROM kots WHERE order_id = ? ORDER BY id ASC`);
+  const selectOutbox = db.prepare(
+    `SELECT * FROM whatsapp_outbox WHERE order_id = ? ORDER BY id DESC LIMIT 1`,
+  );
 
   return rows.map((row) => {
     const hydrated = hydrateOrderFull(db, row);
     const cnRow = selectCn.get(row.id) as CreditNoteRow | undefined;
     const kots = selectKots.all(row.id) as Kot[];
+    const whatsappOutbox = (selectOutbox.get(row.id) as WhatsappOutboxItem | undefined) ?? null;
     return {
       ...hydrated,
       creditNote: cnRow ? { ...cnRow, restore_stock: cnRow.restore_stock === 1 } : null,
       kots,
+      whatsappOutbox,
     };
   });
 }

@@ -7,11 +7,13 @@ import { seedDefaultsIfEmpty } from './db/seed';
 import { registerIpcHandlers } from './ipc/handlers';
 import { runBackupNow } from './services/backupService';
 import { getRestaurantSettings } from './services/posQueryService';
+import { startWhatsappWorker, type WhatsappWorkerHandle } from './services/whatsappService';
 
 let mainWindow: BrowserWindow | null = null;
 let db: Database.Database | null = null;
 let backupTimer: ReturnType<typeof setInterval> | null = null;
 let initialBackupTimer: ReturnType<typeof setTimeout> | null = null;
+let whatsappWorker: WhatsappWorkerHandle | null = null;
 
 function todayStamp(): string {
   const now = new Date();
@@ -48,11 +50,12 @@ async function maybeRunScheduledDailyBackup(database: Database.Database, default
 
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: 1366,
+    height: 768,
     minWidth: 1024,
     minHeight: 700,
-    backgroundColor: '#0f172a',
+    backgroundColor: '#FBF6EE',
+    show: false,
     title: 'The Retro Cafeteria POS',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -60,6 +63,14 @@ function createMainWindow(): BrowserWindow {
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+
+  win.maximize();
+  win.once('ready-to-show', () => {
+    if (!win.isMaximized()) {
+      win.maximize();
+    }
+    win.show();
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -92,6 +103,8 @@ if (!gotSingleInstanceLock) {
     const userDataDir = app.getPath('userData');
     const dbPath = path.join(userDataDir, 'retro-pos.sqlite');
     const defaultBackupDir = path.join(userDataDir, 'backups');
+    const receiptsDir = path.join(userDataDir, 'receipts');
+    const menuPhotosDir = path.join(userDataDir, 'menu-photos');
 
     db = openDatabase(dbPath);
     seedDefaultsIfEmpty(db);
@@ -104,9 +117,16 @@ if (!gotSingleInstanceLock) {
       ).run(defaultBackupDir);
     }
 
+    whatsappWorker = startWhatsappWorker(db, receiptsDir);
+
     registerIpcHandlers(db, {
       getWindow: () => mainWindow,
       defaultBackupDir,
+      receiptsDir,
+      menuPhotosDir,
+      triggerWhatsappWorker: () => {
+        void whatsappWorker?.triggerNow();
+      },
     });
 
     mainWindow = createMainWindow();
@@ -136,6 +156,10 @@ if (!gotSingleInstanceLock) {
   app.on('will-quit', () => {
     if (initialBackupTimer) clearTimeout(initialBackupTimer);
     if (backupTimer) clearInterval(backupTimer);
+    if (whatsappWorker) {
+      whatsappWorker.stop();
+      whatsappWorker = null;
+    }
     if (db) {
       try {
         db.close();

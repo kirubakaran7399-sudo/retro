@@ -6,12 +6,10 @@ import type { TaxBreakdown, TaxInput } from './types';
  * - AGGREGATOR_SEC_9_5: restaurant GST is 0; aggregator collects & remits GST.
  */
 export function calculateOrderTotals(input: TaxInput): TaxBreakdown {
-  const grossPaise = Math.max(
-    0,
-    Math.round(input.subtotalPaise) +
-      Math.round(input.packagingPaise) -
-      Math.round(input.discountPaise)
-  );
+  const subtotalPaise = Math.max(0, Math.round(input.subtotalPaise));
+  const packagingPaise = Math.max(0, Math.round(input.packagingPaise));
+  const discountPaise = Math.max(0, Math.round(input.discountPaise));
+  const grossPaise = Math.max(0, subtotalPaise + packagingPaise - discountPaise);
   const totalPaise = Math.round(grossPaise / 100) * 100;
   const roundOffPaise = totalPaise - grossPaise;
 

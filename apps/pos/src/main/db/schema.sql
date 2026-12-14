@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS menu_items (
   zomato_price_paise INTEGER NOT NULL DEFAULT 0,
   stock_item_id INTEGER REFERENCES inventory_items(id) ON DELETE SET NULL,
   is_available INTEGER NOT NULL DEFAULT 1 CHECK (is_available IN (0, 1)),
+  is_veg INTEGER NOT NULL DEFAULT 1 CHECK (is_veg IN (0, 1)),
+  photo_path TEXT,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (category_id, name)
@@ -92,7 +94,7 @@ CREATE TABLE IF NOT EXISTS orders (
   order_mode TEXT NOT NULL CHECK (order_mode IN ('COUNTER_PAY', 'TABLE_TAB', 'AGGREGATOR')),
   table_number TEXT,
   external_aggregator_id TEXT,
-  status TEXT NOT NULL CHECK (status IN ('OPEN', 'SETTLED', 'VOIDED')),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'SETTLED', 'VOIDED', 'CANCELLED')),
   gst_liability TEXT NOT NULL CHECK (gst_liability IN ('RESTAURANT_5PCT', 'AGGREGATOR_SEC_9_5')),
   business_date TEXT NOT NULL,
   daily_token INTEGER,
@@ -136,6 +138,7 @@ CREATE TABLE IF NOT EXISTS order_items (
   base_unit_price_paise INTEGER NOT NULL,
   addons_unit_total_paise INTEGER NOT NULL DEFAULT 0,
   unit_price_paise INTEGER NOT NULL,
+  discount_paise INTEGER NOT NULL DEFAULT 0,
   line_total_paise INTEGER NOT NULL,
   kot_printed_qty INTEGER NOT NULL DEFAULT 0,
   notes TEXT
@@ -182,7 +185,7 @@ CREATE TABLE IF NOT EXISTS kots (
 CREATE TABLE IF NOT EXISTS payments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-  method TEXT NOT NULL CHECK (method IN ('CASH', 'UPI', 'AGGREGATOR_PAYOUT')),
+  method TEXT NOT NULL CHECK (method IN ('CASH', 'UPI', 'CARD', 'AGGREGATOR_PAYOUT')),
   amount_paise INTEGER NOT NULL,
   cash_tendered_paise INTEGER,
   reference TEXT,

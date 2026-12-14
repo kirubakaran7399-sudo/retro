@@ -13,16 +13,35 @@ export interface RawPrintTransport {
   sendRaw(printerName: string, data: Buffer, signal?: AbortSignal): Promise<void>;
 }
 
+export interface PrinterStatusResult {
+  printerName: string;
+  status: 'READY' | 'OFFLINE' | 'NOT_FOUND' | 'VIRTUAL_PREVIEW';
+  detail?: string;
+}
+
+const RAW_PRINTER_DLL_PATH = path.join(os.tmpdir(), 'RetroRawPrinter.dll');
+
+function encodePowerShellCommand(script: string): string {
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
 const WINDOWS_RAW_SPOOLER_PS_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $printerName = $env:RETRO_PRINTER_NAME
 if ([string]::IsNullOrWhiteSpace($printerName)) {
   throw 'Printer name is required'
 }
-$b64 = [Console]::In.ReadToEnd().Trim()
-$bytes = [Convert]::FromBase64String($b64)
-
-$source = @"
+$dllPath = $env:RETRO_RAW_PRINTER_DLL
+if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
+  if ($dllPath -and (Test-Path -LiteralPath $dllPath)) {
+    try {
+      Add-Type -Path $dllPath
+    } catch {
+      Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+  if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
+    $source = @"
 using System;
 using System.Runtime.InteropServices;
 
@@ -95,10 +114,178 @@ public static class RawPrinterHelper {
   }
 }
 "@
+    if ($dllPath) {
+      $tmpDll = "$dllPath.$PID.tmp"
+      Add-Type -TypeDefinition $source -Language CSharp -OutputAssembly $tmpDll -OutputType Library
+      try {
+        Move-Item -LiteralPath $tmpDll -Destination $dllPath -Force
+        Add-Type -Path $dllPath
+      } catch {
+        if (Test-Path -LiteralPath $tmpDll) {
+          Add-Type -Path $tmpDll
+          Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+        } elseif (Test-Path -LiteralPath $dllPath) {
+          Add-Type -Path $dllPath
+        } else {
+          throw
+        }
+      }
+    } else {
+      Add-Type -TypeDefinition $source -Language CSharp
+    }
+  }
+}
 
-Add-Type -TypeDefinition $source -Language CSharp
+$b64 = [Console]::In.ReadToEnd().Trim()
+$bytes = [Convert]::FromBase64String($b64)
 [RawPrinterHelper]::SendBytes($printerName, $bytes)
 `;
+
+const WINDOWS_RAW_SPOOLER_ENCODED_CMD = encodePowerShellCommand(WINDOWS_RAW_SPOOLER_PS_SCRIPT);
+
+const WINDOWS_PRINTER_STATUS_PS_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$target = $env:RETRO_PRINTER_NAME
+$p = Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Name -ieq $target } | Select-Object -First 1 Name, PrinterStatus, WorkOffline, DetectedErrorState
+if (-not $p) {
+  Write-Output '{"found":false}'
+} else {
+  @{
+    found = $true
+    name = [string]$p.Name
+    printerStatus = [int]$p.PrinterStatus
+    workOffline = [bool]$p.WorkOffline
+    detectedErrorState = [int]$p.DetectedErrorState
+  } | ConvertTo-Json -Compress
+}
+`;
+
+const WINDOWS_PRINTER_STATUS_ENCODED_CMD = encodePowerShellCommand(WINDOWS_PRINTER_STATUS_PS_SCRIPT);
+
+/**
+ * Queries the Windows Print Spooler for `printerName` readiness (or returns VIRTUAL_PREVIEW off-Windows).
+ */
+export async function getWindowsPrinterStatus(
+  printerName: string,
+  options?: { virtualPreview?: boolean; timeoutMs?: number },
+): Promise<PrinterStatusResult> {
+  const trimmed = printerName.trim();
+  if (options?.virtualPreview || process.platform !== 'win32') {
+    return {
+      printerName: trimmed || 'Virtual Preview',
+      status: 'VIRTUAL_PREVIEW',
+      detail: 'Virtual preview transport active',
+    };
+  }
+  if (!trimmed) {
+    return {
+      printerName: '',
+      status: 'NOT_FOUND',
+      detail: 'Printer name is empty',
+    };
+  }
+
+  const timeoutMs = options?.timeoutMs ?? 4000;
+  return new Promise<PrinterStatusResult>((resolve) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WINDOWS_PRINTER_STATUS_ENCODED_CMD],
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        signal: controller.signal,
+        env: {
+          ...process.env,
+          RETRO_PRINTER_NAME: trimmed,
+        },
+      },
+    );
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer | string) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk: Buffer | string) => {
+      stderr += chunk.toString();
+    });
+
+    const finish = (res: PrinterStatusResult) => {
+      clearTimeout(timer);
+      resolve(res);
+    };
+
+    child.on('error', (err) => {
+      finish({
+        printerName: trimmed,
+        status: 'OFFLINE',
+        detail: err.message,
+      });
+    });
+
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish({
+          printerName: trimmed,
+          status: 'OFFLINE',
+          detail: stderr.trim() || `Printer status check exited with code ${code}`,
+        });
+        return;
+      }
+
+      try {
+        const parsed = JSON.parse(stdout.trim()) as {
+          found?: boolean;
+          name?: string;
+          printerStatus?: number;
+          workOffline?: boolean;
+          detectedErrorState?: number;
+        };
+        if (!parsed.found) {
+          finish({
+            printerName: trimmed,
+            status: 'NOT_FOUND',
+            detail: 'Printer queue not found in Windows Spooler',
+          });
+          return;
+        }
+
+        const resolvedName = parsed.name || trimmed;
+        const errState = parsed.detectedErrorState ?? 0;
+        const isOffline =
+          Boolean(parsed.workOffline) ||
+          parsed.printerStatus === 7 ||
+          (errState !== 0 && errState !== 2);
+
+        if (isOffline) {
+          finish({
+            printerName: resolvedName,
+            status: 'OFFLINE',
+            detail: parsed.workOffline
+              ? 'Printer is set to Work Offline'
+              : `Printer status=${parsed.printerStatus ?? 'unknown'}, error=${errState}`,
+          });
+          return;
+        }
+
+        finish({
+          printerName: resolvedName,
+          status: 'READY',
+          detail: 'Connected to Windows Spooler',
+        });
+      } catch (err) {
+        finish({
+          printerName: trimmed,
+          status: 'OFFLINE',
+          detail: err instanceof Error ? err.message : 'Unable to parse printer status',
+        });
+      }
+    });
+  });
+}
 
 /**
  * Sends raw ESC/POS bytes directly to a Windows printer queue using winspool.drv
@@ -119,7 +306,7 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
       let settled = false;
       const child = spawn(
         'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_RAW_SPOOLER_PS_SCRIPT],
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WINDOWS_RAW_SPOOLER_ENCODED_CMD],
         {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
@@ -127,6 +314,7 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
           env: {
             ...process.env,
             RETRO_PRINTER_NAME: printerName,
+            RETRO_RAW_PRINTER_DLL: RAW_PRINTER_DLL_PATH,
           },
         },
       );

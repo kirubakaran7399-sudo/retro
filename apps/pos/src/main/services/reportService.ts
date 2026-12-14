@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { formatCurrency, type CreditNote } from '@retro/shared';
+import { formatCurrency, type Channel, type CreditNote } from '@retro/shared';
 
 export interface TopReportItem {
   menuItemId: number;
@@ -22,6 +22,7 @@ export interface SalesReport {
   directTotalPaise: number;
   cashTotalPaise: number;
   upiTotalPaise: number;
+  cardTotalPaise: number;
   swiggyOrderCount: number;
   swiggyTotalPaise: number;
   zomatoOrderCount: number;
@@ -29,6 +30,8 @@ export interface SalesReport {
   aggregatorPayoutTotalPaise: number;
   voidedCount: number;
   creditNoteTotalPaise: number;
+  directCreditNoteTotalPaise: number;
+  aggregatorCreditNoteTotalPaise: number;
   creditNoteTaxablePaise: number;
   creditNoteCgstPaise: number;
   creditNoteSgstPaise: number;
@@ -51,6 +54,7 @@ interface DirectAggRow {
 interface PaymentAggRow {
   cashTotalPaise: number;
   upiTotalPaise: number;
+  cardTotalPaise: number;
   aggregatorPayoutTotalPaise: number;
 }
 
@@ -76,6 +80,7 @@ interface CreditNoteRow {
   restore_stock: number;
   approved_by_staff_id: number;
   created_at: string;
+  original_channel: Channel;
 }
 
 function buildSalesReport(
@@ -112,6 +117,7 @@ function buildSalesReport(
       `SELECT
          COALESCE(SUM(CASE WHEN o.channel IN ('DINE_IN', 'TAKEAWAY') AND p.method = 'CASH' THEN p.amount_paise ELSE 0 END), 0) AS cashTotalPaise,
          COALESCE(SUM(CASE WHEN o.channel IN ('DINE_IN', 'TAKEAWAY') AND p.method = 'UPI' THEN p.amount_paise ELSE 0 END), 0) AS upiTotalPaise,
+         COALESCE(SUM(CASE WHEN o.channel IN ('DINE_IN', 'TAKEAWAY') AND p.method = 'CARD' THEN p.amount_paise ELSE 0 END), 0) AS cardTotalPaise,
          COALESCE(SUM(CASE WHEN o.channel IN ('SWIGGY', 'ZOMATO') AND p.method = 'AGGREGATOR_PAYOUT' THEN p.amount_paise ELSE 0 END), 0) AS aggregatorPayoutTotalPaise
        FROM payments p
        JOIN orders o ON o.id = p.order_id
@@ -138,30 +144,38 @@ function buildSalesReport(
 
   const creditNoteRows = db
     .prepare(
-      `SELECT id, credit_note_number, fy_code, business_date, original_order_id, original_invoice_number,
-              amount_paise, taxable_paise, cgst_paise, sgst_paise, reason, restore_stock, approved_by_staff_id, created_at
-       FROM credit_notes
-       WHERE ${dateFilterSql}
-       ORDER BY created_at ASC, id ASC`,
+      `SELECT cn.id, cn.credit_note_number, cn.fy_code, cn.business_date, cn.original_order_id, cn.original_invoice_number,
+              cn.amount_paise, cn.taxable_paise, cn.cgst_paise, cn.sgst_paise, cn.reason, cn.restore_stock, cn.approved_by_staff_id, cn.created_at,
+              o.channel AS original_channel
+       FROM credit_notes cn
+       JOIN orders o ON o.id = cn.original_order_id
+       WHERE cn.${dateFilterSql}
+       ORDER BY cn.created_at ASC, cn.id ASC`,
     )
     .all(dateParam) as CreditNoteRow[];
 
-  const creditNotes: CreditNote[] = creditNoteRows.map((row) => ({
-    ...row,
-    restore_stock: row.restore_stock === 1,
-  }));
-
   let creditNoteTotalPaise = 0;
+  let directCreditNoteTotalPaise = 0;
+  let aggregatorCreditNoteTotalPaise = 0;
   let creditNoteTaxablePaise = 0;
   let creditNoteCgstPaise = 0;
   let creditNoteSgstPaise = 0;
 
-  for (const cn of creditNotes) {
-    creditNoteTotalPaise += cn.amount_paise;
-    creditNoteTaxablePaise += cn.taxable_paise;
-    creditNoteCgstPaise += cn.cgst_paise;
-    creditNoteSgstPaise += cn.sgst_paise;
-  }
+  const creditNotes: CreditNote[] = creditNoteRows.map(({ original_channel, ...row }) => {
+    creditNoteTotalPaise += row.amount_paise;
+    if (original_channel === 'SWIGGY' || original_channel === 'ZOMATO') {
+      aggregatorCreditNoteTotalPaise += row.amount_paise;
+    } else {
+      directCreditNoteTotalPaise += row.amount_paise;
+    }
+    creditNoteTaxablePaise += row.taxable_paise;
+    creditNoteCgstPaise += row.cgst_paise;
+    creditNoteSgstPaise += row.sgst_paise;
+    return {
+      ...row,
+      restore_stock: row.restore_stock === 1,
+    };
+  });
 
   const netPayableGstPaise =
     directRow.directCgstPaise +
@@ -178,7 +192,8 @@ function buildSalesReport(
          COALESCE(SUM(oi.line_total_paise), 0) AS revenuePaise
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE o.status = 'SETTLED'
+       WHERE o.status IN ('SETTLED', 'VOIDED')
+         AND o.invoice_number IS NOT NULL
          AND o.${dateFilterSql}
        GROUP BY oi.menu_item_id, oi.variant_id, oi.item_name_snapshot
        ORDER BY qty DESC, revenuePaise DESC, itemName ASC
@@ -199,6 +214,7 @@ function buildSalesReport(
     directTotalPaise: directRow.directTotalPaise,
     cashTotalPaise: paymentRow.cashTotalPaise,
     upiTotalPaise: paymentRow.upiTotalPaise,
+    cardTotalPaise: paymentRow.cardTotalPaise,
     swiggyOrderCount: aggregatorRow.swiggyOrderCount,
     swiggyTotalPaise: aggregatorRow.swiggyTotalPaise,
     zomatoOrderCount: aggregatorRow.zomatoOrderCount,
@@ -206,6 +222,8 @@ function buildSalesReport(
     aggregatorPayoutTotalPaise: paymentRow.aggregatorPayoutTotalPaise,
     voidedCount: creditNotes.length,
     creditNoteTotalPaise,
+    directCreditNoteTotalPaise,
+    aggregatorCreditNoteTotalPaise,
     creditNoteTaxablePaise,
     creditNoteCgstPaise,
     creditNoteSgstPaise,
@@ -222,6 +240,15 @@ export function getDailyReport(db: Database.Database, businessDate: string): Sal
   if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
     throw new Error(`INVALID_BUSINESS_DATE: ${businessDate}`);
   }
+  const [yyyy, mm, dd] = businessDate.split('-').map(Number);
+  const parsed = new Date(Date.UTC(yyyy, mm - 1, dd));
+  if (
+    parsed.getUTCFullYear() !== yyyy ||
+    parsed.getUTCMonth() + 1 !== mm ||
+    parsed.getUTCDate() !== dd
+  ) {
+    throw new Error(`INVALID_BUSINESS_DATE: ${businessDate}`);
+  }
   return buildSalesReport(db, 'DAILY', businessDate, 'business_date = ?', businessDate);
 }
 
@@ -230,6 +257,10 @@ export function getDailyReport(db: Database.Database, businessDate: string): Sal
  */
 export function getMonthlyReport(db: Database.Database, yearMonth: string): SalesReport {
   if (!/^\d{4}-\d{2}$/.test(yearMonth)) {
+    throw new Error(`INVALID_YEAR_MONTH: ${yearMonth}`);
+  }
+  const mm = Number(yearMonth.slice(5, 7));
+  if (mm < 1 || mm > 12) {
     throw new Error(`INVALID_YEAR_MONTH: ${yearMonth}`);
   }
   return buildSalesReport(db, 'MONTHLY', yearMonth, 'business_date LIKE ?', `${yearMonth}-%`);
@@ -253,39 +284,43 @@ function csvRow(cells: Array<string | number>): string {
 /**
  * Serializes a SalesReport into a structured CSV string with Summary, Channels & Tenders, Credit Notes, and Top Items sections.
  */
-export function exportReportCsv(report: SalesReport): string {
+export function exportReportCsv(report: SalesReport, currencySymbol = 'Rs.'): string {
+  const sym = currencySymbol || 'Rs.';
   const lines: string[] = [
     csvRow(['Section', 'Summary']),
     csvRow(['Period Type', report.periodType]),
     csvRow(['Period', report.periodValue]),
-    csvRow(['Direct Settled Orders', report.directOrderCount]),
-    csvRow(['Direct Gross', formatCurrency(report.directGrossPaise)]),
-    csvRow(['Direct Discount', formatCurrency(report.directDiscountPaise)]),
-    csvRow(['Direct Taxable', formatCurrency(report.directTaxablePaise)]),
-    csvRow(['Direct CGST (2.5%)', formatCurrency(report.directCgstPaise)]),
-    csvRow(['Direct SGST (2.5%)', formatCurrency(report.directSgstPaise)]),
-    csvRow(['Direct Round-Off', formatCurrency(report.directRoundOffPaise)]),
-    csvRow(['Direct Total', formatCurrency(report.directTotalPaise)]),
-    csvRow(['Net Payable GST', formatCurrency(report.netPayableGstPaise)]),
+    csvRow(['Direct Invoiced Orders', report.directOrderCount]),
+    csvRow(['Direct Gross', formatCurrency(report.directGrossPaise, sym)]),
+    csvRow(['Direct Discount', formatCurrency(report.directDiscountPaise, sym)]),
+    csvRow(['Direct Taxable', formatCurrency(report.directTaxablePaise, sym)]),
+    csvRow(['Direct CGST (2.5%)', formatCurrency(report.directCgstPaise, sym)]),
+    csvRow(['Direct SGST (2.5%)', formatCurrency(report.directSgstPaise, sym)]),
+    csvRow(['Direct Round-Off', formatCurrency(report.directRoundOffPaise, sym)]),
+    csvRow(['Direct Total', formatCurrency(report.directTotalPaise, sym)]),
+    csvRow(['Net Payable GST', formatCurrency(report.netPayableGstPaise, sym)]),
     '',
     csvRow(['Section', 'Channels & Tenders']),
     csvRow(['Channel / Tender', 'Orders', 'Amount']),
-    csvRow(['Direct Cash', '-', formatCurrency(report.cashTotalPaise)]),
-    csvRow(['Direct UPI', '-', formatCurrency(report.upiTotalPaise)]),
-    csvRow(['Swiggy (Sec 9(5))', report.swiggyOrderCount, formatCurrency(report.swiggyTotalPaise)]),
-    csvRow(['Zomato (Sec 9(5))', report.zomatoOrderCount, formatCurrency(report.zomatoTotalPaise)]),
+    csvRow(['Direct Cash', '-', formatCurrency(report.cashTotalPaise, sym)]),
+    csvRow(['Direct UPI', '-', formatCurrency(report.upiTotalPaise, sym)]),
+    csvRow(['Direct Card', '-', formatCurrency(report.cardTotalPaise, sym)]),
+    csvRow(['Swiggy (Sec 9(5))', report.swiggyOrderCount, formatCurrency(report.swiggyTotalPaise, sym)]),
+    csvRow(['Zomato (Sec 9(5))', report.zomatoOrderCount, formatCurrency(report.zomatoTotalPaise, sym)]),
     csvRow([
       'Aggregator Payout Total',
       report.swiggyOrderCount + report.zomatoOrderCount,
-      formatCurrency(report.aggregatorPayoutTotalPaise),
+      formatCurrency(report.aggregatorPayoutTotalPaise, sym),
     ]),
     '',
     csvRow(['Section', 'Credit Notes']),
     csvRow(['Voided Count', report.voidedCount]),
-    csvRow(['Credit Note Total', formatCurrency(report.creditNoteTotalPaise)]),
-    csvRow(['Credit Note Taxable', formatCurrency(report.creditNoteTaxablePaise)]),
-    csvRow(['Credit Note CGST', formatCurrency(report.creditNoteCgstPaise)]),
-    csvRow(['Credit Note SGST', formatCurrency(report.creditNoteSgstPaise)]),
+    csvRow(['Direct Credit Notes', formatCurrency(report.directCreditNoteTotalPaise, sym)]),
+    csvRow(['Aggregator Credit Notes', formatCurrency(report.aggregatorCreditNoteTotalPaise, sym)]),
+    csvRow(['Credit Note Total', formatCurrency(report.creditNoteTotalPaise, sym)]),
+    csvRow(['Credit Note Taxable', formatCurrency(report.creditNoteTaxablePaise, sym)]),
+    csvRow(['Credit Note CGST', formatCurrency(report.creditNoteCgstPaise, sym)]),
+    csvRow(['Credit Note SGST', formatCurrency(report.creditNoteSgstPaise, sym)]),
   ];
 
   if (report.creditNotes.length > 0) {
@@ -298,9 +333,9 @@ export function exportReportCsv(report: SalesReport): string {
           cn.credit_note_number,
           cn.original_invoice_number,
           cn.business_date,
-          formatCurrency(cn.amount_paise),
-          formatCurrency(cn.cgst_paise),
-          formatCurrency(cn.sgst_paise),
+          formatCurrency(cn.amount_paise, sym),
+          formatCurrency(cn.cgst_paise, sym),
+          formatCurrency(cn.sgst_paise, sym),
           cn.reason,
         ]),
       );
@@ -309,7 +344,7 @@ export function exportReportCsv(report: SalesReport): string {
 
   lines.push('', csvRow(['Section', 'Top Items']), csvRow(['Rank', 'Item Name', 'Qty', 'Revenue']));
   report.topItems.forEach((item, index) => {
-    lines.push(csvRow([index + 1, item.itemName, item.qty, formatCurrency(item.revenuePaise)]));
+    lines.push(csvRow([index + 1, item.itemName, item.qty, formatCurrency(item.revenuePaise, sym)]));
   });
 
   return lines.join('\n');

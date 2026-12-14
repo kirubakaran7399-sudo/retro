@@ -8,6 +8,7 @@ import {
   type OrderWithItems,
   type RestaurantSettings,
 } from '@retro/shared';
+import type { SalesReport } from '../services/reportService';
 
 const LINE_WIDTH = 48;
 const DOUBLE_SIZE_LINE_WIDTH = 24;
@@ -168,8 +169,8 @@ class EscPosBuilder {
   }
 
   twoCol(left: string, right: string, continuationIndent = '   '): this {
-    const cleanLeft = left.trim();
-    const cleanRight = right.trim();
+    const cleanLeft = left.replace(/[\r\n]+/g, ' ').trim();
+    const cleanRight = right.replace(/[\r\n]+/g, ' ').trim();
     if (!cleanRight) {
       return this.wrappedLines(cleanLeft);
     }
@@ -361,6 +362,47 @@ export class LogoRasterCache {
 
   clear(): void {
     this.cache.clear();
+  }
+}
+
+export type ValidateLogoBmpResult =
+  | { ok: true; width: number; height: number }
+  | { ok: false; error: string };
+
+/**
+ * Validates that `bmpPath` points to a readable uncompressed BMP supported by `encodeMonochromeBmpToEscPos`.
+ */
+export function validateLogoBmp(bmpPath: string): ValidateLogoBmpResult {
+  const trimmed = bmpPath.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Logo path is required' };
+  }
+
+  const resolved = path.resolve(trimmed);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    return { ok: false, error: 'Logo BMP file not found' };
+  }
+
+  if (!stat.isFile()) {
+    return { ok: false, error: 'Logo path is not a file' };
+  }
+
+  try {
+    const buf = fs.readFileSync(resolved);
+    encodeMonochromeBmpToEscPos(buf);
+    return {
+      ok: true,
+      width: buf.readInt32LE(18),
+      height: Math.abs(buf.readInt32LE(22)),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
@@ -639,5 +681,67 @@ export function formatCreditNoteEscPos(
   b.bold(true).twoCol('Credit Total', formatCurrency(creditNote.amount_paise, sym)).bold(false);
   b.divider('=');
 
+  return b.cut().toBuffer();
+}
+
+/**
+ * Formats an 80mm (48-char Font A) ESC/POS Daily Z-Report summary with tender/GST/CN splits and Top Items.
+ */
+export function formatDailyZReportEscPos(
+  report: SalesReport,
+  settings: RestaurantSettings,
+): Buffer {
+  const sym = settings.currency_symbol || 'Rs.';
+  const b = new EscPosBuilder();
+
+  appendRestaurantHeader(b, settings);
+  b.divider('=');
+  b.bold(true).centerWrapped('DAILY Z-REPORT').bold(false);
+  b.alignLeft().divider('-');
+
+  b.wrappedLines(`Business Date: ${report.periodValue}`);
+  b.wrappedLines(`Generated: ${new Date().toISOString()}`);
+  b.divider('-');
+
+  b.bold(true).line('DIRECT SALES & GST (5%)').bold(false);
+  b.twoCol('Direct Orders', String(report.directOrderCount));
+  b.twoCol('Gross Sales', formatCurrency(report.directGrossPaise, sym));
+  if (report.directDiscountPaise > 0) {
+    b.twoCol('Discounts', `-${formatCurrency(report.directDiscountPaise, sym)}`);
+  }
+  b.twoCol('Taxable Value', formatCurrency(report.directTaxablePaise, sym));
+  b.twoCol('CGST 2.5%', formatCurrency(report.directCgstPaise, sym));
+  b.twoCol('SGST 2.5%', formatCurrency(report.directSgstPaise, sym));
+  b.twoCol('Round-off', formatCurrency(report.directRoundOffPaise, sym));
+  b.bold(true).twoCol('Direct Total', formatCurrency(report.directTotalPaise, sym)).bold(false);
+
+  b.divider('-');
+  b.bold(true).line('TENDERS & AGGREGATORS').bold(false);
+  b.twoCol('Cash', formatCurrency(report.cashTotalPaise, sym));
+  b.twoCol('UPI', formatCurrency(report.upiTotalPaise, sym));
+  b.twoCol('Card', formatCurrency(report.cardTotalPaise, sym));
+  b.twoCol(`Swiggy (${report.swiggyOrderCount})`, formatCurrency(report.swiggyTotalPaise, sym));
+  b.twoCol(`Zomato (${report.zomatoOrderCount})`, formatCurrency(report.zomatoTotalPaise, sym));
+  b.twoCol('Aggregator Payout', formatCurrency(report.aggregatorPayoutTotalPaise, sym));
+
+  b.divider('-');
+  b.bold(true).line('CREDIT NOTES & NET GST').bold(false);
+  b.twoCol('Voided Orders', String(report.voidedCount));
+  b.twoCol('Direct Credit Notes', formatCurrency(report.directCreditNoteTotalPaise, sym));
+  b.twoCol('Aggregator CN', formatCurrency(report.aggregatorCreditNoteTotalPaise, sym));
+  b.twoCol('Total Credit Notes', formatCurrency(report.creditNoteTotalPaise, sym));
+  b.twoCol('CN GST Reversal', formatCurrency(report.creditNoteCgstPaise + report.creditNoteSgstPaise, sym));
+  b.divider('-');
+  b.bold(true).twoCol('Net Payable GST', formatCurrency(report.netPayableGstPaise, sym)).bold(false);
+
+  if (report.topItems.length > 0) {
+    b.divider('-');
+    b.bold(true).line('TOP ITEMS').bold(false);
+    for (const item of report.topItems) {
+      b.twoCol(`${item.qty}x ${item.itemName}`, formatCurrency(item.revenuePaise, sym));
+    }
+  }
+
+  b.divider('=');
   return b.cut().toBuffer();
 }

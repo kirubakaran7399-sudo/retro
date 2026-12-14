@@ -912,4 +912,163 @@ describe('orderService lifecycle', () => {
       db.close();
     }
   });
+
+  it('supports CARD payments, per-item discounts clamped <= total, skipKot takeaway hold, invalid phone/packaging checks, and CANCELLED status on last KOT cancel', () => {
+    const db = setupDb();
+    try {
+      const { cashierId, coffee, teaId } = getIds(db);
+
+      // Takeaway Hold with skipKot: true creates OPEN order without KOT
+      const heldTakeaway = saveOpenOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashierId,
+        skipKot: true,
+        now: bizNow,
+        items: [{ menuItemId: teaId, qty: 2 }], // 3000
+      });
+      expect(heldTakeaway.status).toBe('OPEN');
+      const kotsWhileHeld = db.prepare(`SELECT id FROM kots WHERE order_id = ?`).all(heldTakeaway.id);
+      expect(kotsWhileHeld).toHaveLength(0);
+
+      // Invalid phone & negative packaging rejected
+      expect(() =>
+        settleOrder(db, {
+          orderId: heldTakeaway.id,
+          staffId: cashierId,
+          customerPhone: '12345',
+          payments: [{ method: 'CARD', amountPaise: 3000 }],
+          now: bizNow,
+        }),
+      ).toThrow('INVALID_CUSTOMER_PHONE');
+
+      expect(() =>
+        settleOrder(db, {
+          orderId: heldTakeaway.id,
+          staffId: cashierId,
+          packagingPaise: -100,
+          payments: [{ method: 'CARD', amountPaise: 3000 }],
+          now: bizNow,
+        }),
+      ).toThrow('INVALID_PACKAGING');
+
+      // Settle held Takeaway via CARD with per-item discount + order discount clamped <= subtotal
+      const settledCard = settleOrder(db, {
+        orderId: heldTakeaway.id,
+        staffId: cashierId,
+        items: [{ orderItemId: heldTakeaway.items[0].id, menuItemId: teaId, qty: 2, discountPaise: 1000 }],
+        discountPaise: 5000, // 1000 + 5000 clamped to 3000
+        ownerPin: '1234',
+        payments: [], // totalPaise === 0 after full discount clamp
+        now: bizNow,
+      });
+      expect(settledCard.order.status).toBe('SETTLED');
+      expect(settledCard.order.discount_paise).toBe(3000);
+      expect(settledCard.order.total_paise).toBe(0);
+      expect(settledCard.order.items[0].discount_paise).toBe(1000);
+      expect(settledCard.kots).toHaveLength(1);
+
+      // CARD payment on normal order
+      const cardOrder = settleOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashierId,
+        items: [{ menuItemId: coffee.id, qty: 2 }], // 4000
+        payments: [{ method: 'CARD', amountPaise: 4000, reference: 'POS-CARD-1' }],
+        now: bizNow,
+      });
+      expect(cardOrder.order.payments![0].method).toBe('CARD');
+
+      // Cancelling last KOT item transitions order to CANCELLED, clears table_number, sets settled_at, preserves kots
+      const t8 = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T8',
+        staffId: cashierId,
+        now: bizNow,
+        items: [{ menuItemId: teaId, qty: 1 }],
+      });
+      const cancelled = cancelKotItem(db, t8.id, t8.items[0].id, 0, 'Guest left', '1234');
+      expect(cancelled.order.status).toBe('CANCELLED');
+      expect(cancelled.order.table_number).toBeNull();
+      expect(cancelled.order.settled_at).toBeTruthy();
+      expect(cancelled.order.items).toHaveLength(0);
+      const preservedKots = db.prepare(`SELECT kot_type FROM kots WHERE order_id = ? ORDER BY id ASC`).all(t8.id) as Array<{
+        kot_type: string;
+      }>;
+      expect(preservedKots.map((k) => k.kot_type)).toEqual(['ORDER', 'CANCEL']);
+
+      // Lowering an already Owner-approved discount without Owner PIN succeeds; raising requires Owner PIN
+      const t9 = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T9',
+        staffId: cashierId,
+        discountPaise: 1000,
+        ownerPin: '1234',
+        now: bizNow,
+        items: [{ menuItemId: coffee.id, qty: 3 }], // 6000
+      });
+      expect(t9.discount_approved_by_staff_id).toBeTruthy();
+
+      const lowered = saveOpenOrder(db, {
+        orderId: t9.id,
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T9',
+        staffId: cashierId,
+        discountPaise: 500,
+        now: bizNow,
+        items: [{ orderItemId: t9.items[0].id, menuItemId: coffee.id, qty: 3 }],
+      });
+      expect(lowered.discount_paise).toBe(500);
+      expect(lowered.discount_approved_by_staff_id).toBe(t9.discount_approved_by_staff_id);
+
+      expect(() =>
+        saveOpenOrder(db, {
+          orderId: t9.id,
+          channel: 'DINE_IN',
+          orderMode: 'TABLE_TAB',
+          tableNumber: 'T9',
+          staffId: cashierId,
+          discountPaise: 1200,
+          now: bizNow,
+          items: [{ orderItemId: t9.items[0].id, menuItemId: coffee.id, qty: 3 }],
+        }),
+      ).toThrow('OWNER_PIN_REQUIRED_FOR_DISCOUNT');
+
+      // cancelKotItem preserves unprinted (skipKot) units when cancelling KOT-printed units
+      const t10 = saveOpenOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashierId,
+        skipKot: false,
+        now: bizNow,
+        items: [{ menuItemId: coffee.id, qty: 2 }], // kot_printed_qty = 2
+      });
+      const t10WithUnprinted = saveOpenOrder(db, {
+        orderId: t10.id,
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashierId,
+        skipKot: true,
+        now: bizNow,
+        items: [{ orderItemId: t10.items[0].id, menuItemId: coffee.id, qty: 3 }], // qty=3, kot_printed_qty=2
+      });
+      expect(t10WithUnprinted.items[0].qty).toBe(3);
+      expect(t10WithUnprinted.items[0].kot_printed_qty).toBe(2);
+
+      const partialCancel = cancelKotItem(db, t10.id, t10.items[0].id, 1, '1 returned', '1234');
+      expect(partialCancel.order.items[0].qty).toBe(2);
+      expect(partialCancel.order.items[0].kot_printed_qty).toBe(1);
+
+      const fullPrintedCancel = cancelKotItem(db, t10.id, t10.items[0].id, 0, 'Remaining printed returned', '1234');
+      expect(fullPrintedCancel.order.status).toBe('OPEN');
+      expect(fullPrintedCancel.order.items).toHaveLength(1);
+      expect(fullPrintedCancel.order.items[0].qty).toBe(1);
+      expect(fullPrintedCancel.order.items[0].kot_printed_qty).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
 });

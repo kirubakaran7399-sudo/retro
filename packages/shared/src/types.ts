@@ -4,11 +4,11 @@ export type Channel = 'DINE_IN' | 'TAKEAWAY' | 'SWIGGY' | 'ZOMATO';
 
 export type OrderMode = 'COUNTER_PAY' | 'TABLE_TAB' | 'AGGREGATOR';
 
-export type OrderStatus = 'OPEN' | 'SETTLED' | 'VOIDED';
+export type OrderStatus = 'OPEN' | 'SETTLED' | 'VOIDED' | 'CANCELLED';
 
 export type GstLiability = 'RESTAURANT_5PCT' | 'AGGREGATOR_SEC_9_5';
 
-export type PaymentMethod = 'CASH' | 'UPI' | 'AGGREGATOR_PAYOUT';
+export type PaymentMethod = 'CASH' | 'UPI' | 'CARD' | 'AGGREGATOR_PAYOUT';
 
 export type InventoryUnit = 'pcs' | 'kg' | 'g' | 'L' | 'ml';
 
@@ -86,6 +86,8 @@ export interface MenuItem {
   zomato_price_paise: number;
   stock_item_id: number | null;
   is_available: boolean;
+  is_veg: boolean;
+  photo_path: string | null;
   sort_order: number;
   created_at: string;
 }
@@ -197,6 +199,7 @@ export interface OrderItem {
   base_unit_price_paise: number;
   addons_unit_total_paise: number;
   unit_price_paise: number;
+  discount_paise: number;
   line_total_paise: number;
   kot_printed_qty: number;
   notes: string | null;
@@ -308,6 +311,8 @@ export interface MenuImportItemPayload {
   zomatoPricePaise?: number;
   sortOrder?: number;
   isAvailable?: boolean;
+  isVeg?: boolean;
+  photoPath?: string | null;
   variants?: MenuImportVariantPayload[];
   addonNames?: string[];
 }

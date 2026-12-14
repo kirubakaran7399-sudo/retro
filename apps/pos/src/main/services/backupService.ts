@@ -66,3 +66,63 @@ export async function runBackupNow(
 
   return targetPath;
 }
+
+export interface BackupStatus {
+  lastBackupAt: string | null;
+  lastBackupPath: string | null;
+  count: number;
+}
+
+/**
+ * Returns the latest snapshot timestamp, path, and total backup count inside `backupDir`.
+ */
+export function getBackupStatus(backupDir: string): BackupStatus {
+  const trimmed = backupDir.trim();
+  if (!trimmed) {
+    return { lastBackupAt: null, lastBackupPath: null, count: 0 };
+  }
+
+  const resolvedDir = path.resolve(trimmed);
+  if (!fs.existsSync(resolvedDir)) {
+    return { lastBackupAt: null, lastBackupPath: null, count: 0 };
+  }
+
+  let files: string[];
+  try {
+    files = fs
+      .readdirSync(resolvedDir)
+      .filter((name) => BACKUP_FILE_PATTERN.test(name))
+      .sort((a, b) => b.localeCompare(a));
+  } catch {
+    return { lastBackupAt: null, lastBackupPath: null, count: 0 };
+  }
+
+  if (files.length === 0) {
+    return { lastBackupAt: null, lastBackupPath: null, count: 0 };
+  }
+
+  let validCount = 0;
+  let newestPath: string | null = null;
+  let newestMtime: Date | null = null;
+
+  for (const name of files) {
+    const fullPath = path.join(resolvedDir, name);
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      validCount += 1;
+      if (!newestPath) {
+        newestPath = fullPath;
+        newestMtime = stat.mtime;
+      }
+    } catch {
+      // Ignore unreadable entries
+    }
+  }
+
+  return {
+    lastBackupAt: newestMtime ? newestMtime.toISOString() : null,
+    lastBackupPath: newestPath,
+    count: validCount,
+  };
+}

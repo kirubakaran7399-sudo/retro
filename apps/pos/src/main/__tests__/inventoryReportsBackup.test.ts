@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openDatabase } from '../db/connection';
 import { seedDefaultsIfEmpty } from '../db/seed';
-import { runBackupNow } from '../services/backupService';
+import { getBackupStatus, runBackupNow } from '../services/backupService';
 import {
   getInventorySummary,
   recordStockMovement,
@@ -72,7 +72,7 @@ describe('inventoryService', () => {
           trackingMode: 'MANUAL',
           ownerPin: '0000', // Cashier PIN must fail
         }),
-      ).toThrow('OWNER_PIN_REQUIRED');
+      ).toThrow('INVALID_OWNER_PIN');
 
       const created = upsertInventoryItem(db, {
         name: 'Belgian Dark Chocolate',
@@ -105,7 +105,7 @@ describe('inventoryService', () => {
           unitCostPaise: 95000,
           ownerPin: '0000',
         }),
-      ).toThrow('OWNER_PIN_REQUIRED');
+      ).toThrow('INVALID_OWNER_PIN');
 
       // PURCHASE +3 kg at updated price 95000 paise/kg -> qty becomes 5, cost becomes 95000
       const purchaseRes = recordStockMovement(db, {
@@ -174,6 +174,29 @@ describe('inventoryService', () => {
           ownerPin: '1234',
         }),
       ).toThrow();
+
+      // Sub-1e-6 movements rejected
+      expect(() =>
+        recordStockMovement(db, {
+          inventoryItemId: created.id,
+          movementType: 'PURCHASE',
+          qty: 0.0000001,
+          ownerPin: '1234',
+        }),
+      ).toThrow('INVALID_MOVEMENT_QTY');
+
+      // Case-insensitive duplicate name rejected on edit
+      expect(() =>
+        upsertInventoryItem(db, {
+          id: created.id,
+          name: '  full cream milk  ',
+          unit: 'kg',
+          unitCostPaise: 95000,
+          lowStockThreshold: 4,
+          trackingMode: 'MANUAL',
+          ownerPin: '1234',
+        }),
+      ).toThrow('INVENTORY_ITEM_ALREADY_EXISTS');
 
       // Update item threshold to trigger lowStockCount when qty <= threshold
       // Passing currentQty on an existing item must NOT overwrite current_qty without a stock_movement
@@ -335,6 +358,7 @@ describe('reportService', () => {
       expect(daily.directTotalPaise).toBe(18400);
       expect(daily.cashTotalPaise).toBe(2500);
       expect(daily.upiTotalPaise).toBe(15900);
+      expect(daily.cardTotalPaise).toBe(0);
 
       // Aggregator orders on day1
       expect(daily.swiggyOrderCount).toBe(1);
@@ -346,6 +370,8 @@ describe('reportService', () => {
       // Credit notes on day1 (d2 voided same day -> deducts d2's GST once, leaving exact d1 + d3 GST = 191 paise)
       expect(daily.voidedCount).toBe(1);
       expect(daily.creditNoteTotalPaise).toBe(14400);
+      expect(daily.directCreditNoteTotalPaise).toBe(14400);
+      expect(daily.aggregatorCreditNoteTotalPaise).toBe(0);
       expect(daily.creditNoteTaxablePaise).toBe(13714);
       expect(daily.creditNoteCgstPaise).toBe(343);
       expect(daily.creditNoteSgstPaise).toBe(343);
@@ -353,10 +379,12 @@ describe('reportService', () => {
       expect(daily.creditNotes[0].credit_note_number).toBe(voidRes.creditNote.credit_note_number);
       expect(daily.netPayableGstPaise).toBe(191);
 
-      // Top items on day1 reflect net SETTLED items only (voided d2 Club Sandwich excluded; Tea: 2 + 1 + 3 = 6 qty; Zomato Club Sandwich: 1 qty)
+      // Top items on day1 include invoiced SETTLED + VOIDED orders (Tea: 2+1+3=6; Club Sandwich: 1 direct + 1 Zomato = 2)
       expect(daily.topItems.length).toBe(2);
       expect(daily.topItems[0].itemName).toBe('Tea');
       expect(daily.topItems[0].qty).toBe(6);
+      expect(daily.topItems[1].itemName).toContain('Club Sandwich');
+      expect(daily.topItems[1].qty).toBe(2);
 
       // Monthly report includes day1 + day2, excludes July
       const monthly = getMonthlyReport(db, '2026-06');
@@ -370,9 +398,18 @@ describe('reportService', () => {
       expect(monthly.voidedCount).toBe(1);
       expect(monthly.netPayableGstPaise).toBe(191 + dDay2.order.cgst_paise + dDay2.order.sgst_paise);
 
-      // CSV export
-      const csv = exportReportCsv(daily);
+      // Rejects impossible calendar dates
+      expect(() => getDailyReport(db, '2026-02-31')).toThrow('INVALID_BUSINESS_DATE');
+      expect(() => getMonthlyReport(db, '2026-13')).toThrow('INVALID_YEAR_MONTH');
+
+      // CSV export with custom symbol & updated labels
+      const csv = exportReportCsv(daily, '₹');
       expect(csv).toContain('Summary');
+      expect(csv).toContain('Direct Invoiced Orders');
+      expect(csv).toContain('Direct Card');
+      expect(csv).toContain('Direct Credit Notes');
+      expect(csv).toContain('Aggregator Credit Notes');
+      expect(csv).toContain('₹');
       expect(csv).toContain('Channels & Tenders');
       expect(csv).toContain('Credit Notes');
       expect(csv).toContain('Top Items');
@@ -397,6 +434,7 @@ describe('reportService', () => {
       directTotalPaise: 10000,
       cashTotalPaise: 10000,
       upiTotalPaise: 0,
+      cardTotalPaise: 0,
       swiggyOrderCount: 0,
       swiggyTotalPaise: 0,
       zomatoOrderCount: 0,
@@ -404,6 +442,8 @@ describe('reportService', () => {
       aggregatorPayoutTotalPaise: 0,
       voidedCount: 1,
       creditNoteTotalPaise: 10000,
+      directCreditNoteTotalPaise: 10000,
+      aggregatorCreditNoteTotalPaise: 0,
       creditNoteTaxablePaise: 9524,
       creditNoteCgstPaise: 238,
       creditNoteSgstPaise: 238,
@@ -486,6 +526,12 @@ describe('backupService', () => {
       expect(path.basename(latestPath)).toMatch(/^retro-pos-\d{8}-\d{6}-\d{3}\.sqlite$/);
       expect(fs.existsSync(latestPath)).toBe(true);
       expect(fs.existsSync(unrelatedFile)).toBe(true);
+
+      const status = getBackupStatus(backupDir);
+      expect(status.count).toBe(14);
+      expect(status.lastBackupPath).toBe(latestPath);
+      expect(status.lastBackupAt).toBeTruthy();
+      expect(getBackupStatus('')).toEqual({ lastBackupAt: null, lastBackupPath: null, count: 0 });
 
       // Verify pruning left exactly 14 backup files (the latest 14)
       const remainingBackups = fs

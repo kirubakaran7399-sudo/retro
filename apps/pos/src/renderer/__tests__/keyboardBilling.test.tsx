@@ -11,6 +11,7 @@ import type {
   RestaurantSettings,
   StaffSession,
 } from '@retro/shared';
+import type { PrinterStatusDto } from '../../shared/posApi';
 import App from '../App';
 import { PosBilling } from '../components/PosBilling';
 
@@ -80,6 +81,8 @@ const SAMPLE_ITEMS: MockMenuItem[] = [
     zomato_price_paise: 16800,
     stock_item_id: null,
     is_available: true,
+    is_veg: true,
+    photo_path: null,
     sort_order: 1,
     created_at: '2026-12-13T10:00:00.000Z',
     variants: [
@@ -122,6 +125,8 @@ const SAMPLE_ITEMS: MockMenuItem[] = [
     zomato_price_paise: 12000,
     stock_item_id: null,
     is_available: true,
+    is_veg: true,
+    photo_path: null,
     sort_order: 2,
     created_at: '2026-12-13T10:00:00.000Z',
     variants: [],
@@ -187,7 +192,12 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
     })),
     upsertCategory: vi.fn(async () => SAMPLE_CATEGORIES[0]),
     upsertMenuItem: vi.fn(async () => SAMPLE_ITEMS[0]),
+    upsertMenuItemVariant: vi.fn(async () => SAMPLE_ITEMS[0].variants[0]),
+    upsertAddon: vi.fn(async () => SAMPLE_ADDONS[0]),
     toggleMenuItemAvailability: vi.fn(async () => undefined),
+    uploadMenuPhoto: vi.fn(async () => SAMPLE_ITEMS[0]),
+    removeMenuPhoto: vi.fn(async () => SAMPLE_ITEMS[0]),
+    getMenuPhotoDataUrl: vi.fn(async () => null),
     importMenuFromJson: vi.fn(async (_payload: unknown, _ownerPin: string) => ({
       categoriesCount: 2,
       itemsCount: 2,
@@ -207,7 +217,9 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
       order: createSettledOrderMock({ status: 'OPEN', invoice_number: null }),
       printResults: [{ label: 'KOT #1', ok: true }],
     })),
-    moveOrMergeTable: vi.fn(async () => createSettledOrderMock({ status: 'OPEN', table_number: 'T2' })),
+    moveOrMergeTable: vi.fn(async () =>
+      createSettledOrderMock({ status: 'OPEN', table_number: 'T2' }),
+    ),
     cancelKotItem: vi.fn(async () => ({
       order: createSettledOrderMock({ status: 'OPEN' }),
       cancelKot: { id: 1 },
@@ -225,6 +237,7 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
     resetTestOrdersForLaunchDay: vi.fn(async () => undefined),
     lookupCustomerByPhone: vi.fn(async () => null),
     getSettings: vi.fn(async () => SAMPLE_SETTINGS),
+    getOwnerSettings: vi.fn(async () => SAMPLE_SETTINGS),
     updateSettings: vi.fn(async () => SAMPLE_SETTINGS),
     getInventorySummary: vi.fn(async () => ({
       items: [],
@@ -237,14 +250,38 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
     getMonthlyReport: vi.fn(async () => null),
     exportReportCsv: vi.fn(async () => ({ csv: '' })),
     runBackupNow: vi.fn(async () => '/tmp/backup.sqlite'),
+    getBackupStatus: vi.fn(async () => ({
+      lastBackupAt: null,
+      lastBackupPath: null,
+      count: 0,
+    })),
     printProforma: vi.fn(async () => [{ label: 'Proforma', ok: true }]),
     reprintBill: vi.fn(async () => [{ label: 'Bill Reprint', ok: true }]),
     reprintKot: vi.fn(async () => [{ label: 'KOT Reprint', ok: true }]),
+    reprintCreditNote: vi.fn(async () => [{ label: 'Credit Note', ok: true }]),
+    printDailyZReport: vi.fn(async () => [{ label: 'Z-Report', ok: true }]),
+    getPrinterStatus: vi.fn(async (): Promise<PrinterStatusDto> => ({
+      printerName: 'ATPOS HL-300',
+      status: 'READY',
+    })),
     testPrint: vi.fn(async () => [
       { label: 'Test Bill', ok: true },
       { label: 'Test KOT', ok: true },
     ]),
     retryPrint: vi.fn(async () => ({ label: 'Retry', ok: true })),
+    retryWhatsappReceipt: vi.fn(async (outboxId: number) => ({
+      id: outboxId,
+      order_id: 1,
+      phone_e164: '+919876543210',
+      pdf_path: null,
+      status: 'PENDING' as const,
+      retry_count: 0,
+      next_retry_at: null,
+      last_error: null,
+      provider_message_id: null,
+      created_at: '2026-12-14T10:00:00.000Z',
+      sent_at: null,
+    })),
     selectFolder: vi.fn(async () => null),
     selectFile: vi.fn(async () => null),
     ...overrides,
@@ -254,8 +291,8 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
   return api;
 }
 
-async function loginAsCashier() {
-  for (const digit of ['0', '0', '0', '0']) {
+async function loginWithPin(pin: string) {
+  for (const digit of pin) {
     fireEvent.keyDown(window, { key: digit });
   }
   fireEvent.keyDown(window, { key: 'Enter' });
@@ -263,63 +300,91 @@ async function loginAsCashier() {
   await screen.findByRole('button', { name: /Classic Salted Fries/i });
 }
 
-describe('Keyboard-first POS UI', () => {
+async function openDrawerAndSelect(tabPattern: RegExp) {
+  fireEvent.click(screen.getByRole('button', { name: /Open navigation menu/i }));
+  const drawer = await screen.findByRole('dialog', { name: /Navigation menu/i });
+  fireEvent.click(within(drawer).getByRole('button', { name: tabPattern }));
+}
+
+describe('Keyboard-first POS UI (Warm Retro Light)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    try {
+      window.localStorage.clear();
+    } catch {
+      // ignore
+    }
   });
 
   afterEach(() => {
     cleanup();
   });
 
-  it('unlocks via PinLock keyboard digits + Enter, handles F1-F5 channel shortcuts, and Esc search clear', async () => {
+  it('unlocks via PinLock without hardcoded PIN hints, opens ShortcutsModal, handles F2 search + Enter single-match, Esc clear, and Alt+1..4 channels', async () => {
     installMockPosApi();
     render(<App />);
 
     expect(screen.getByText(/enter staff pin/i)).toBeInTheDocument();
-    await loginAsCashier();
+    expect(screen.queryByText(/1234.*0000/)).not.toBeInTheDocument();
+    await loginWithPin('0000');
 
-    // F1 focuses search input
+    // ? opens Keyboard Shortcuts modal, Esc closes it
+    fireEvent.click(screen.getByRole('button', { name: /Keyboard shortcuts/i }));
+    expect(await screen.findByRole('dialog', { name: /Keyboard Shortcuts/i })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Keyboard Shortcuts/i })).not.toBeInTheDocument();
+    });
+
+    // F2 focuses search input
     const searchInput = screen.getByLabelText(/search menu items/i) as HTMLInputElement;
-    fireEvent.keyDown(window, { key: 'F1' });
+    fireEvent.keyDown(window, { key: 'F2' });
     expect(document.activeElement).toBe(searchInput);
 
-    // Search filters by short code
+    // Search filters by short code; Esc clears search
     fireEvent.change(searchInput, { target: { value: 'CCF' } });
     expect(screen.getByText('Classic Cold Coffee')).toBeInTheDocument();
     expect(screen.queryByText('Classic Salted Fries')).not.toBeInTheDocument();
 
-    // Esc clears search
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(searchInput.value).toBe('');
     expect(screen.getByText('Classic Salted Fries')).toBeInTheDocument();
 
-    // F2-F5 switch channels
-    fireEvent.keyDown(window, { key: 'F2' });
+    // Single-match search + Enter adds item directly to cart
+    fireEvent.change(searchInput, { target: { value: 'CSF' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    expect(within(screen.getByTestId('cart-panel')).getByText(/Classic Salted Fries/i)).toBeInTheDocument();
+    expect(searchInput.value).toBe('');
+
+    // Text | Photo toggle
+    const photoBtn = screen.getByRole('button', { name: /^Photo$/i });
+    fireEvent.click(photoBtn);
+    expect(photoBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /^Text$/i }));
+
+    // Alt+1..4 switch channels
+    fireEvent.keyDown(window, { key: '1', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/dine-in/i);
 
-    fireEvent.keyDown(window, { key: 'F3' });
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
 
-    fireEvent.keyDown(window, { key: 'F4' });
+    fireEvent.keyDown(window, { key: '3', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/swiggy/i);
-    expect(screen.getByLabelText(/rider pickup code/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/4-Digit Pickup Code/i)).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: 'F5' });
+    fireEvent.keyDown(window, { key: '4', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/zomato/i);
   });
 
-  it('supports VariantAddonModal selection, quick kitchen note chips, and Split Line', async () => {
+  it('supports VariantAddonModal selection, quick kitchen note chips, line discount, and Split Line', async () => {
     installMockPosApi();
     render(<App />);
-    await loginAsCashier();
-
-    // Switch to Dine-In (F2)
-    fireEvent.keyDown(window, { key: 'F2' });
+    await loginWithPin('0000');
 
     // Click item with variants -> opens VariantAddonModal
     fireEvent.click(screen.getByRole('button', { name: /Classic Cold Coffee/i }));
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
     expect(within(dialog).getByText(/Large/i)).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: /Large/i }));
@@ -331,15 +396,19 @@ describe('Keyboard-first POS UI', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    // Line added with Large + Add Ice Cream Scoop + note Less Spicy
     const cartPanel = screen.getByTestId('cart-panel');
     expect(within(cartPanel).getByText(/Classic Cold Coffee \(Large\)/i)).toBeInTheDocument();
     expect(within(cartPanel).getByText(/Add Ice Cream Scoop/i)).toBeInTheDocument();
     expect(within(cartPanel).getByText(/Less Spicy/i)).toBeInTheDocument();
 
-    // Split Line duplicates item as a separate cart line so different kitchen notes can be applied
-    fireEvent.click(within(cartPanel).getByRole('button', { name: /Split Line/i }));
-    const splitNoteDialog = await screen.findByRole('dialog');
+    // Split Line inside Customize modal duplicates item as a separate cart line
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /Customize Classic Cold Coffee \(Large\)/i }));
+    const customizeDialog = await screen.findByRole('dialog', {
+      name: /Customize Classic Cold Coffee/i,
+    });
+    fireEvent.click(within(customizeDialog).getByRole('button', { name: /Split Line/i }));
+
+    const splitNoteDialog = await screen.findByRole('dialog', { name: /Split Line Kitchen Notes/i });
     fireEvent.click(within(splitNoteDialog).getByRole('button', { name: /No Onion/i }));
     fireEvent.click(within(splitNoteDialog).getByRole('button', { name: /Apply/i }));
 
@@ -347,68 +416,126 @@ describe('Keyboard-first POS UI', () => {
     expect(within(cartPanel).getByText(/No Onion/i)).toBeInTheDocument();
   });
 
-  it('calculates Cash change due, supports Split tender & inline Owner PIN for discount, and blocks double-Enter settlement', async () => {
+  it('calculates Cash change due, supports Card & 2-row Split (Cash + Card), validates Indian phone & clears stale autofill name, and blocks double-Enter settlement', async () => {
     let resolveSettle!: (val: unknown) => void;
     const settlePromise = new Promise((resolve) => {
       resolveSettle = resolve;
     });
 
     const api = installMockPosApi({
+      lookupCustomerByPhone: vi.fn(async (phone: string) =>
+        phone === '+919876543210'
+          ? {
+              id: 1,
+              name: 'Asha Rao',
+              phone_e164: '+919876543210',
+              created_at: '',
+              updated_at: '',
+            }
+          : null,
+      ),
       settleOrder: vi.fn(() => settlePromise),
     });
 
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    // Takeaway channel (F3) -> Salted Fries = Rs.110.00
-    fireEvent.keyDown(window, { key: 'F3' });
+    // Takeaway channel (Alt+2) -> Salted Fries = ₹110
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
 
-    // F9 opens CheckoutModal; Esc closes it; F9 reopens it
-    fireEvent.keyDown(window, { key: 'F9' });
-    let checkout = await screen.findByRole('dialog');
+    // F8 opens CheckoutModal; Esc closes it; F8 reopens it
+    fireEvent.keyDown(window, { key: 'F8' });
+    let checkout = await screen.findByRole('dialog', { name: /Checkout/i });
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: /Checkout/i })).not.toBeInTheDocument();
     });
 
-    fireEvent.keyDown(window, { key: 'F9' });
-    checkout = await screen.findByRole('dialog');
+    fireEvent.keyDown(window, { key: 'F8' });
+    checkout = await screen.findByRole('dialog', { name: /Checkout/i });
 
-    // Cash quick denomination + Change Due
-    fireEvent.click(within(checkout).getByRole('button', { name: /₹?500|Rs\.?500/i }));
+    // Cash quick denomination ₹500 -> Change to Return ₹390.00
+    fireEvent.click(within(checkout).getByRole('button', { name: /₹500/i }));
+    expect(within(checkout).getByTestId('change-due')).toHaveTextContent(/Change to Return/i);
     expect(within(checkout).getByTestId('change-due')).toHaveTextContent(/390\.00/);
 
-    // Switch to Split (Cash + UPI)
-    fireEvent.click(within(checkout).getByRole('button', { name: /Split/i }));
-    const cashInput = within(checkout).getByLabelText(/Cash Amount/i) as HTMLInputElement;
-    const upiInput = within(checkout).getByLabelText(/UPI Amount/i) as HTMLInputElement;
-    fireEvent.change(cashInput, { target: { value: '60' } });
-    expect(upiInput.value).toBe('50');
+    // Negative / under-total cash shows Balance Still Due
+    const cashReceivedInput = within(checkout).getByLabelText(/Amount Received/i) as HTMLInputElement;
+    fireEvent.change(cashReceivedInput, { target: { value: '50' } });
+    expect(within(checkout).getByTestId('change-due')).toHaveTextContent(/Balance Still Due/i);
+    expect(within(checkout).getByTestId('change-due')).toHaveTextContent(/60\.00/);
 
-    // Enter discount -> requires inline Owner PIN
-    const discountInput = within(checkout).getByLabelText(/Discount/i);
+    // Card tab works
+    fireEvent.click(within(checkout).getByRole('tab', { name: /Card/i }));
+    expect(within(checkout).getByLabelText(/Approval Code/i)).toBeInTheDocument();
+
+    // Switch to Split (Cash + Card)
+    fireEvent.click(within(checkout).getByRole('tab', { name: /Split/i }));
+    fireEvent.change(within(checkout).getByLabelText(/Second Tender/i), {
+      target: { value: 'CARD' },
+    });
+    const splitAmt1 = within(checkout).getByLabelText(/Amount \(₹\)/i, {
+      selector: '#split-amount-1',
+    }) as HTMLInputElement;
+    const splitAmt2 = within(checkout).getByLabelText(/Amount \(₹\)/i, {
+      selector: '#split-amount-2',
+    }) as HTMLInputElement;
+    fireEvent.change(splitAmt1, { target: { value: '60' } });
+    expect(splitAmt2.value).toBe('50');
+
+    // Enter Order Discount -> requires inline Owner PIN (clamped to max, Grand Total = ₹100)
+    const discountInput = within(checkout).getByLabelText(/Order Discount/i);
     fireEvent.change(discountInput, { target: { value: '10' } });
     const ownerPinInput = within(checkout).getByLabelText(/Owner PIN/i);
     fireEvent.change(ownerPinInput, { target: { value: '1234' } });
 
-    // Re-sync split amounts after Rs.10 discount (Grand Total = Rs.100.00)
-    fireEvent.change(cashInput, { target: { value: '60' } });
-    expect(upiInput.value).toBe('40');
+    fireEvent.change(splitAmt1, { target: { value: '60' } });
+    expect(splitAmt2.value).toBe('40');
 
-    // Rapid double-Enter while settleOrder is in-flight must only trigger settleOrder ONCE
-    const settleBtn = within(checkout).getByRole('button', { name: /Confirm & Settle/i });
+    // Customer phone autofill + stale customerName cleared on phone change + invalid phone blocked
+    const phoneInput = within(checkout).getByLabelText(/Customer Phone/i);
+    const custNameInput = within(checkout).getByLabelText(/Customer Name/i) as HTMLInputElement;
+    fireEvent.change(phoneInput, { target: { value: '9876543210' } });
+    await waitFor(() => {
+      expect(custNameInput.value).toBe('Asha Rao');
+    });
+
+    // Editing phone to invalid 9-digit number clears auto-filled name and blocks settlement
+    fireEvent.change(phoneInput, { target: { value: '12345' } });
+    expect(custNameInput.value).toBe('');
+
+    const settleBtn = within(checkout).getByRole('button', { name: /Confirm & Print/i });
+    fireEvent.click(settleBtn);
+    expect(await within(checkout).findByText(/10-digit Indian mobile/i)).toBeInTheDocument();
+    expect(api.settleOrder).not.toHaveBeenCalled();
+
+    // Clear phone to settle cleanly & verify double-submit lock
+    fireEvent.change(phoneInput, { target: { value: '' } });
     fireEvent.click(settleBtn);
     fireEvent.keyDown(checkout, { key: 'Enter' });
     fireEvent.click(settleBtn);
 
     expect(api.settleOrder).toHaveBeenCalledTimes(1);
+    expect(api.settleOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payments: [
+          { method: 'CASH', amountPaise: 6000, cashTenderedPaise: 6000 },
+          { method: 'CARD', amountPaise: 4000, reference: null },
+        ],
+      }),
+    );
 
-    // Resolve with a failed print job to verify non-blocking Retry Print toast
     resolveSettle({
       result: { order: createSettledOrderMock(), kots: [], outboxItem: null },
       printResults: [
-        { label: 'Bill RC/26-27/0001', ok: false, timedOut: true, error: 'Printer offline', rawBase64: 'AQID' },
+        {
+          label: 'Bill RC/26-27/0001',
+          ok: false,
+          timedOut: true,
+          error: 'Printer offline',
+          rawBase64: 'AQID',
+        },
       ],
     });
 
@@ -417,33 +544,30 @@ describe('Keyboard-first POS UI', () => {
     });
 
     const retryBtn = await screen.findByRole('button', { name: /Retry Print/i });
-    expect(retryBtn).toBeInTheDocument();
     fireEvent.click(retryBtn);
     await waitFor(() => {
       expect(api.retryPrint).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('ignores F1-F5 global shortcuts while CheckoutModal is open and does not settle on Enter from Cancel button', async () => {
+  it('ignores Alt+1..4 global shortcuts while CheckoutModal is open and does not settle on Enter from Cancel button', async () => {
     const api = installMockPosApi();
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    // Select Takeaway (F3) and add Salted Fries
-    fireEvent.keyDown(window, { key: 'F3' });
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
     fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
 
-    // Open CheckoutModal via F9
-    fireEvent.keyDown(window, { key: 'F9' });
-    const checkout = await screen.findByRole('dialog');
+    fireEvent.keyDown(window, { key: 'F8' });
+    const checkout = await screen.findByRole('dialog', { name: /Checkout/i });
 
-    // F2 must be ignored while modal is open
-    fireEvent.keyDown(window, { key: 'F2' });
+    // Alt+1 must be ignored while modal is open
+    fireEvent.keyDown(window, { key: '1', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
 
     // Pressing Enter while Cancel button is focused must NOT call settleOrder
-    const cancelBtn = within(checkout).getByRole('button', { name: /Cancel \(Esc\)/i });
+    const cancelBtn = within(checkout).getByRole('button', { name: /^Cancel$/i });
     cancelBtn.focus();
     fireEvent.keyDown(cancelBtn, { key: 'Enter' });
     expect(api.settleOrder).not.toHaveBeenCalled();
@@ -472,6 +596,7 @@ describe('Keyboard-first POS UI', () => {
           base_unit_price_paise: 10000,
           addons_unit_total_paise: 0,
           unit_price_paise: 10000,
+          discount_paise: 0,
           line_total_paise: 10000,
           kot_printed_qty: 1,
           notes: null,
@@ -485,26 +610,26 @@ describe('Keyboard-first POS UI', () => {
     });
 
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
     // Load T1 open order via TableGridModal
-    fireEvent.keyDown(window, { key: 'F2' });
-    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
-    const tableDialog = await screen.findByRole('dialog');
+    fireEvent.click(screen.getByTestId('active-channel'));
+    const tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
     fireEvent.click(within(tableDialog).getByRole('button', { name: /^T1\b/i }));
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    // Open CheckoutModal: initial discount 20 is already approved -> no Owner PIN prompt yet
-    fireEvent.keyDown(window, { key: 'F9' });
-    const checkout = await screen.findByRole('dialog');
+    // Initial discount 20 is already approved -> no Owner PIN prompt yet
+    fireEvent.keyDown(window, { key: 'F8' });
+    const checkout = await screen.findByRole('dialog', { name: /Checkout/i });
     expect(within(checkout).queryByLabelText(/Owner PIN/i)).not.toBeInTheDocument();
 
-    // Lowering discount from 20 to 10 must trigger inline Owner PIN prompt
-    const discountInput = within(checkout).getByLabelText(/Discount/i);
-    fireEvent.change(discountInput, { target: { value: '10' } });
+    // Lowering discount from 20 to 10 triggers Owner PIN prompt
+    fireEvent.change(within(checkout).getByLabelText(/Order Discount/i), {
+      target: { value: '10' },
+    });
     expect(within(checkout).getByLabelText(/Owner PIN/i)).toBeInTheDocument();
   });
 
@@ -527,6 +652,7 @@ describe('Keyboard-first POS UI', () => {
           base_unit_price_paise: 14000,
           addons_unit_total_paise: 0,
           unit_price_paise: 14000,
+          discount_paise: 0,
           line_total_paise: 14000,
           kot_printed_qty: 0,
           notes: null,
@@ -542,6 +668,7 @@ describe('Keyboard-first POS UI', () => {
           base_unit_price_paise: 14000,
           addons_unit_total_paise: 0,
           unit_price_paise: 14000,
+          discount_paise: 0,
           line_total_paise: 28000,
           kot_printed_qty: 2,
           notes: null,
@@ -555,13 +682,11 @@ describe('Keyboard-first POS UI', () => {
     });
 
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    // Load T2 open order
-    fireEvent.keyDown(window, { key: 'F2' });
-    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
-    const tableDialog = await screen.findByRole('dialog');
-    fireEvent.click(within(tableDialog).getByRole('button', { name: /T2/i }));
+    fireEvent.click(screen.getByTestId('active-channel'));
+    const tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T2\b/i }));
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -571,18 +696,18 @@ describe('Keyboard-first POS UI', () => {
     const customizeBtns = within(cartPanel).getAllByRole('button', { name: /Customize/i });
     expect(customizeBtns).toHaveLength(2);
 
-    // 1. Customize printed line (index 1, kotPrintedQty = 2): variant & add-ons must be disabled, qty cannot drop below 2
+    // 1. Printed line (index 1): variant & add-ons disabled, qty min locked
     fireEvent.click(customizeBtns[1]);
-    let dialog = await screen.findByRole('dialog');
+    let dialog = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
     expect(within(dialog).getByRole('button', { name: /Large/i })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: /Add Ice Cream Scoop/i })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: '-' })).toBeDisabled();
     expect(within(dialog).getByText(/Cancel KOT Owner-PIN/i)).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole('button', { name: /Cancel$/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Cancel$/i }));
 
-    // 2. Customize unprinted line (index 0, kotPrintedQty = 0, orderItemId = 910): changing variant clears orderItemId on saveOpenOrder
+    // 2. Unprinted line (index 0): changing variant drops orderItemId on saveOpenOrder
     fireEvent.click(customizeBtns[0]);
-    dialog = await screen.findByRole('dialog');
+    dialog = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
     const largeBtn = within(dialog).getByRole('button', { name: /Large/i });
     expect(largeBtn).not.toBeDisabled();
     fireEvent.click(largeBtn);
@@ -592,7 +717,7 @@ describe('Keyboard-first POS UI', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    fireEvent.click(within(cartPanel).getByRole('button', { name: /Hold \/ Save KOT/i }));
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Hold$/i }));
     await waitFor(() => {
       expect(api.saveOpenOrder).toHaveBeenCalledTimes(1);
     });
@@ -607,31 +732,29 @@ describe('Keyboard-first POS UI', () => {
     expect(printedLine).toBeDefined();
   });
 
-  it('blocks F1-F5, F9, and Esc shortcuts on PosBilling while App OwnerPinModal is open', async () => {
+  it('blocks Alt+1..4, F8, and Esc shortcuts on PosBilling while App OwnerPinModal is open', async () => {
     installMockPosApi();
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    // Switch to Takeaway (F3), add item, and type a search query
-    fireEvent.keyDown(window, { key: 'F3' });
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
     fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
 
     const searchInput = screen.getByLabelText(/search menu items/i) as HTMLInputElement;
     fireEvent.change(searchInput, { target: { value: 'CSF' } });
 
-    // Open App.tsx's OwnerPinModal by clicking Settings & Menu as Cashier
-    fireEvent.click(screen.getByRole('button', { name: /Settings & Menu/i }));
+    // Open App.tsx's OwnerPinModal by choosing Settings in the drawer as Cashier
+    await openDrawerAndSelect(/^Settings$/i);
     const ownerDialog = await screen.findByRole('dialog', { name: /Owner Authorization Required/i });
     expect(ownerDialog).toBeInTheDocument();
 
-    // F2-F5, F9, and Esc must NOT leak to PosBilling behind OwnerPinModal
-    fireEvent.keyDown(window, { key: 'F2' });
-    fireEvent.keyDown(window, { key: 'F4' });
-    fireEvent.keyDown(window, { key: 'F5' });
+    // Shortcuts must NOT leak to PosBilling behind OwnerPinModal
+    fireEvent.keyDown(window, { key: '1', altKey: true });
+    fireEvent.keyDown(window, { key: '3', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
 
-    fireEvent.keyDown(window, { key: 'F9' });
+    fireEvent.keyDown(window, { key: 'F8' });
     expect(screen.queryByRole('dialog', { name: /Checkout/i })).not.toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -650,24 +773,19 @@ describe('Keyboard-first POS UI', () => {
     });
 
     render(<App />);
-    // Log in as Owner ('1234')
-    for (const digit of ['1', '2', '3', '4']) {
-      fireEvent.keyDown(window, { key: digit });
-    }
-    fireEvent.keyDown(window, { key: 'Enter' });
-    await screen.findByLabelText(/search menu items/i);
+    await loginWithPin('1234');
 
-    fireEvent.click(screen.getByRole('button', { name: /Settings & Menu/i }));
-    await screen.findByText(/Menu Management/i);
+    await openDrawerAndSelect(/^Settings$/i);
+    fireEvent.click(await screen.findByRole('tab', { name: /Menu Import & Photos/i }));
 
-    // Click Import Menu JSON / CSV with malformed JSON
     fireEvent.click(screen.getByRole('button', { name: /Import Menu JSON \/ CSV/i }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toMatch(/invalid menu json/i);
     expect(screen.queryByRole('dialog', { name: /Authorize Menu Import/i })).not.toBeInTheDocument();
     expect(api.importMenuFromJson).not.toHaveBeenCalled();
 
-    // Async IPC error on Test Print surfaces in error banner
+    // Switch to ATPOS Printer & Status tab -> async IPC error on Test Print surfaces in error banner
+    fireEvent.click(screen.getByRole('tab', { name: /ATPOS Printer & Status/i }));
     fireEvent.click(screen.getByRole('button', { name: /Test Print Bill \+ KOT/i }));
     const printAlert = await screen.findByRole('alert');
     expect(printAlert.textContent).toMatch(/Spooler IPC failed/i);
@@ -711,6 +829,7 @@ describe('Keyboard-first POS UI', () => {
         directTotalPaise: 0,
         cashTotalPaise: 0,
         upiTotalPaise: 0,
+        cardTotalPaise: 0,
         swiggyOrderCount: 0,
         swiggyTotalPaise: 0,
         zomatoOrderCount: 0,
@@ -718,6 +837,8 @@ describe('Keyboard-first POS UI', () => {
         aggregatorPayoutTotalPaise: 0,
         voidedCount: 0,
         creditNoteTotalPaise: 0,
+        directCreditNoteTotalPaise: 0,
+        aggregatorCreditNoteTotalPaise: 0,
         creditNoteTaxablePaise: 0,
         creditNoteCgstPaise: 0,
         creditNoteSgstPaise: 0,
@@ -748,41 +869,44 @@ describe('Keyboard-first POS UI', () => {
     });
 
     render(<App />);
-    for (const digit of ['1', '2', '3', '4']) {
-      fireEvent.keyDown(window, { key: digit });
-    }
-    fireEvent.keyDown(window, { key: 'Enter' });
-    await screen.findByLabelText(/search menu items/i);
+    await loginWithPin('1234');
 
     // 1. TableGridModal Proforma error
-    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
-    const tableDialog = await screen.findByRole('dialog');
+    fireEvent.click(screen.getByTestId('active-channel'));
+    const tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
     fireEvent.click(within(tableDialog).getByRole('button', { name: /^Proforma$/i }));
-    expect(await within(tableDialog).findByRole('alert')).toHaveTextContent(/Proforma printer offline/i);
+    expect(await within(tableDialog).findByRole('alert')).toHaveTextContent(
+      /Proforma printer offline/i,
+    );
     fireEvent.click(within(tableDialog).getByRole('button', { name: /Close table grid/i }));
 
-    // 2. OrdersHistory Reprint Bill error
-    fireEvent.click(screen.getByRole('button', { name: /^Orders$/i }));
-    const reprintBtn = await screen.findByRole('button', { name: /Reprint Bill/i });
-    fireEvent.click(reprintBtn);
+    // 2. OrdersHistory Slide-Over Reprint error
+    await openDrawerAndSelect(/^Orders$/i);
+    const orderRow = await screen.findByText('RC/26-27/0099');
+    fireEvent.click(orderRow);
+    const detailsPanel = await screen.findByRole('complementary', { name: /Order Details/i });
+    fireEvent.click(within(detailsPanel).getByRole('button', { name: /Reprint \(DUPLICATE\)/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Reprint IPC failed/i);
 
     // 3. ReportsView Export CSV error
-    fireEvent.click(screen.getByRole('button', { name: /^Reports$/i }));
+    await openDrawerAndSelect(/^Reports$/i);
     const exportBtn = await screen.findByRole('button', { name: /Export CSV/i });
     fireEvent.click(exportBtn);
     expect(await screen.findByRole('alert')).toHaveTextContent(/CSV disk full/i);
 
-    // 4. InventoryView Edit disables Current Qty & shows audit-trail guidance
-    fireEvent.click(screen.getByRole('button', { name: /^Inventory$/i }));
+    // 4. InventoryView Raw Stock Edit disables Current Qty & shows audit-trail guidance
+    await openDrawerAndSelect(/^Inventory$/i);
+    fireEvent.click(screen.getByRole('tab', { name: /Raw Stock & Valuation/i }));
     const editBtn = await screen.findByRole('button', { name: /^Edit$/i });
     fireEvent.click(editBtn);
     const invDialog = await screen.findByRole('dialog', { name: /Stock Item Catalog/i });
     expect(within(invDialog).getByDisplayValue('24')).toBeDisabled();
-    expect(within(invDialog).getByText(/Use Purchase \/ Wastage \/ Adjustment to change stock qty/i)).toBeInTheDocument();
+    expect(
+      within(invDialog).getByText(/Use Purchase \/ Wastage \/ Adjustment to change stock qty/i),
+    ).toBeInTheDocument();
   });
 
-  it('gates PosBilling global F1-F5, F9, Esc shortcuts when isActiveTab is false', () => {
+  it('gates PosBilling global Alt+1..4, F8, Esc shortcuts when isActiveTab is false', () => {
     installMockPosApi();
     const { rerender } = render(
       <PosBilling
@@ -800,14 +924,14 @@ describe('Keyboard-first POS UI', () => {
     const searchInput = screen.getByLabelText(/search menu items/i) as HTMLInputElement;
     fireEvent.change(searchInput, { target: { value: 'CSF' } });
 
-    fireEvent.keyDown(window, { key: 'F3' });
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/dine-in/i);
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(searchInput.value).toBe('CSF');
 
     fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
-    fireEvent.keyDown(window, { key: 'F9' });
+    fireEvent.keyDown(window, { key: 'F8' });
     expect(screen.queryByRole('dialog', { name: /Checkout/i })).not.toBeInTheDocument();
 
     rerender(
@@ -823,32 +947,33 @@ describe('Keyboard-first POS UI', () => {
       />,
     );
 
-    fireEvent.keyDown(window, { key: 'F3' });
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/takeaway/i);
   });
 
-  it('focuses modal dialogs on mount, blurs search on modal open, and settles cleanly on F9 then Enter without triggering search', async () => {
+  it('focuses CheckoutModal on mount, blurs search on modal open, and settles cleanly on F8 then Enter without triggering search', async () => {
     const api = installMockPosApi();
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    fireEvent.keyDown(window, { key: 'F3' });
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
 
-    // Focus search input and type 'CCF' (a variant item)
     const searchInput = screen.getByLabelText(/search menu items/i) as HTMLInputElement;
-    fireEvent.keyDown(window, { key: 'F1' });
+    fireEvent.keyDown(window, { key: 'F2' });
     expect(document.activeElement).toBe(searchInput);
     fireEvent.change(searchInput, { target: { value: 'CCF' } });
 
-    // Press F9 -> blurs searchInput, focuses CheckoutModal dialog
-    fireEvent.keyDown(window, { key: 'F9' });
+    fireEvent.keyDown(window, { key: 'F8' });
     const checkoutDialog = await screen.findByRole('dialog', { name: /Checkout/i });
-    expect(document.activeElement).toBe(checkoutDialog);
+    const cashInput = within(checkoutDialog).getByLabelText(/Amount Received/i);
+    expect(document.activeElement).toBe(cashInput);
 
-    // Search input Enter guard must ignore Enter while modal is open
+    // Search input Enter guard ignores Enter while modal is open
     fireEvent.keyDown(searchInput, { key: 'Enter' });
-    expect(screen.queryByRole('dialog', { name: /Customize Classic Cold Coffee/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: /Customize Classic Cold Coffee/i }),
+    ).not.toBeInTheDocument();
 
     // Pressing Enter on window settles CheckoutModal cleanly
     fireEvent.keyDown(window, { key: 'Enter' });
@@ -857,7 +982,7 @@ describe('Keyboard-first POS UI', () => {
     });
   });
 
-  it('exposes Held Orders (N) button in TAKEAWAY channel and loads held takeaway orders', async () => {
+  it('holds Takeaway with skipKot: true, exposes Held (N) popover, and loads held takeaway orders', async () => {
     const heldTakeaway = createSettledOrderMock({
       id: 801,
       channel: 'TAKEAWAY',
@@ -878,32 +1003,44 @@ describe('Keyboard-first POS UI', () => {
           base_unit_price_paise: 11000,
           addons_unit_total_paise: 0,
           unit_price_paise: 11000,
+          discount_paise: 0,
           line_total_paise: 11000,
-          kot_printed_qty: 1,
+          kot_printed_qty: 0,
           notes: null,
           addons: [],
         },
       ],
     });
 
-    installMockPosApi({
+    const api = installMockPosApi({
       getOpenOrders: vi.fn(async () => [heldTakeaway]),
     });
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    fireEvent.keyDown(window, { key: 'F3' });
-    const heldBtn = screen.getByRole('button', { name: /Held Orders \(1\)/i });
+    // Switch to Takeaway (Alt+2), verify Held (1) popover loads Token #7
+    fireEvent.keyDown(window, { key: '2', altKey: true });
+    const heldBtn = screen.getByRole('button', { name: /Held \(1\)/i });
     fireEvent.click(heldBtn);
 
-    const tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
-    expect(document.activeElement).toBe(tableDialog);
-    fireEvent.click(within(tableDialog).getByRole('button', { name: /Token #7/i }));
+    const heldDialog = await screen.findByRole('dialog', { name: /Held Takeaway Orders/i });
+    fireEvent.click(within(heldDialog).getByRole('button', { name: /Token #7/i }));
 
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: /Held Takeaway Orders/i })).not.toBeInTheDocument();
     });
-    expect(within(screen.getByTestId('cart-panel')).getByText(/Open Tab #7/i)).toBeInTheDocument();
+    expect(within(screen.getByTestId('cart-panel')).getByText(/Token #7/i)).toBeInTheDocument();
+
+    // Holding in Takeaway sends skipKot: true
+    fireEvent.click(within(screen.getByTestId('cart-panel')).getByRole('button', { name: /^Hold$/i }));
+    await waitFor(() => {
+      expect(api.saveOpenOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: 'TAKEAWAY',
+          skipKot: true,
+        }),
+      );
+    });
   });
 
   it('preserves unsaved cart lines on cancelKotItem, clears conflicting selectedTable on moveOrMerge, and confirms before discarding unsaved cart', async () => {
@@ -927,6 +1064,7 @@ describe('Keyboard-first POS UI', () => {
           base_unit_price_paise: 10000,
           addons_unit_total_paise: 0,
           unit_price_paise: 10000,
+          discount_paise: 0,
           line_total_paise: 20000,
           kot_printed_qty: 2,
           notes: 'Extra Crispy',
@@ -956,26 +1094,25 @@ describe('Keyboard-first POS UI', () => {
       })),
     });
 
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
-
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
     // Load T1
-    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
-    let tableDialog = await screen.findByRole('dialog');
+    fireEvent.click(screen.getByTestId('active-channel'));
+    const tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
     fireEvent.click(within(tableDialog).getByRole('button', { name: /^T1\b/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    // Discount row appears in PosBilling summary (Minor #2)
     const cartPanel = screen.getByTestId('cart-panel');
     expect(within(cartPanel).getByText('Discount')).toBeInTheDocument();
 
-    // Kitchen notes are locked on KOT-printed line (M6)
+    // Kitchen notes are locked on KOT-printed line
     fireEvent.click(within(cartPanel).getByRole('button', { name: /Customize/i }));
-    const customDialog = await screen.findByRole('dialog');
+    const customDialog = await screen.findByRole('dialog', { name: /Customize Classic Salted Fries/i });
     expect(document.activeElement).toBe(customDialog);
-    expect(within(customDialog).getByText(/Notes locked after KOT print — use Split Line for new items/i)).toBeInTheDocument();
+    expect(
+      within(customDialog).getByText(/Notes locked after KOT print — use Split Line for new items/i),
+    ).toBeInTheDocument();
     expect(within(customDialog).getByLabelText(/Custom kitchen note/i)).toBeDisabled();
     expect(within(customDialog).getByRole('button', { name: /Less Spicy/i })).toBeDisabled();
     fireEvent.click(within(customDialog).getByRole('button', { name: /Update Line/i }));
@@ -983,17 +1120,19 @@ describe('Keyboard-first POS UI', () => {
 
     // Add an unsaved line (Classic Cold Coffee Regular)
     fireEvent.click(screen.getByRole('button', { name: /Classic Cold Coffee/i }));
-    const addDialog = await screen.findByRole('dialog');
+    const addDialog = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
     fireEvent.click(within(addDialog).getByRole('button', { name: /Add to Order/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    // Cancel 1 qty of printed Classic Salted Fries -> unsaved Classic Cold Coffee must remain in cart!
-    fireEvent.click(within(cartPanel).getByRole('button', { name: /Decrease quantity of Classic Salted Fries/i }));
+    // Cancel 1 qty of printed Classic Salted Fries -> unsaved Classic Cold Coffee remains in cart
+    fireEvent.click(
+      within(cartPanel).getByRole('button', { name: /Decrease quantity of Classic Salted Fries/i }),
+    );
     const cancelDialog = await screen.findByRole('dialog', { name: /Cancel KOT Item/i });
     fireEvent.change(within(cancelDialog).getByLabelText(/Cancellation Reason/i), {
       target: { value: 'Guest reduced' },
     });
-    fireEvent.change(within(cancelDialog).getByLabelText(/Owner PIN/i), {
+    fireEvent.change(within(cancelDialog).getByLabelText(/^Owner PIN$/i), {
       target: { value: '1234' },
     });
     fireEvent.click(within(cancelDialog).getByRole('button', { name: /Approve & Print Cancel KOT/i }));
@@ -1002,16 +1141,18 @@ describe('Keyboard-first POS UI', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(within(cartPanel).getByText(/Classic Cold Coffee \(Regular\)/i)).toBeInTheDocument();
 
-    // Switching channel with unsaved line prompts window.confirm; cancelling keeps cart & channel
-    fireEvent.keyDown(window, { key: 'F3' });
-    expect(confirmSpy).toHaveBeenCalled();
+    // Switching channel with unsaved line prompts in-app ConfirmModal; cancelling keeps cart & channel
+    fireEvent.keyDown(window, { key: '2', altKey: true });
+    const confirmDialog = await screen.findByRole('dialog', { name: /Discard unsaved changes\?/i });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /Keep Working/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Discard unsaved changes\?/i })).not.toBeInTheDocument();
+    });
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/dine-in/i);
     expect(within(cartPanel).getByText(/Classic Cold Coffee \(Regular\)/i)).toBeInTheDocument();
-
-    confirmSpy.mockRestore();
   });
 
-  it('locks CheckoutModal close/Esc while submitting, prevents F9 while holdingOrder, and clears cart even if refresh fails', async () => {
+  it('locks CheckoutModal close/Esc while submitting, prevents F8 while holdingOrder, and clears cart even if refresh fails', async () => {
     let resolveSettle!: (val: unknown) => void;
     const settlePromise = new Promise((resolve) => {
       resolveSettle = resolve;
@@ -1028,23 +1169,21 @@ describe('Keyboard-first POS UI', () => {
     });
 
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    fireEvent.keyDown(window, { key: 'F3' });
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
 
-    // Trigger Hold/Save KOT -> disables Checkout (F9) and F9 while in-flight
-    const holdBtn = screen.getByRole('button', { name: /Hold \/ Save KOT/i });
-    const checkoutBtn = screen.getByRole('button', { name: /Checkout \(F9\)/i });
+    const holdBtn = screen.getByRole('button', { name: /^Hold$/i });
+    const confirmBtn = screen.getByRole('button', { name: /^Confirm Order$/i });
     fireEvent.click(holdBtn);
     fireEvent.click(holdBtn);
     expect(api.saveOpenOrder).toHaveBeenCalledTimes(1);
-    expect(checkoutBtn).toBeDisabled();
+    expect(confirmBtn).toBeDisabled();
 
-    fireEvent.keyDown(window, { key: 'F9' });
+    fireEvent.keyDown(window, { key: 'F8' });
     expect(screen.queryByRole('dialog', { name: /Checkout/i })).not.toBeInTheDocument();
 
-    // Make subsequent refresh reject to ensure cart still clears immediately on saveOpenOrder resolution
     api.getOpenOrders.mockRejectedValueOnce(new Error('Refresh failed'));
     resolveHold({
       order: createSettledOrderMock({ id: 999, status: 'OPEN', invoice_number: null, daily_token: 9 }),
@@ -1052,14 +1191,16 @@ describe('Keyboard-first POS UI', () => {
     });
 
     await waitFor(() => {
-      expect(within(screen.getByTestId('cart-panel')).queryByText(/Classic Salted Fries/i)).not.toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('cart-panel')).queryByText(/Classic Salted Fries/i),
+      ).not.toBeInTheDocument();
     });
 
-    // Now test CheckoutModal submitting lock + refresh failure on settle
+    // Test CheckoutModal submitting lock + refresh failure on settle
     fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
-    fireEvent.keyDown(window, { key: 'F9' });
+    fireEvent.keyDown(window, { key: 'F8' });
     const checkout = await screen.findByRole('dialog', { name: /Checkout/i });
-    fireEvent.click(within(checkout).getByRole('button', { name: /Confirm & Settle/i }));
+    fireEvent.click(within(checkout).getByRole('button', { name: /Confirm & Print/i }));
 
     expect(within(checkout).getByRole('button', { name: /Close checkout/i })).toBeDisabled();
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -1074,7 +1215,9 @@ describe('Keyboard-first POS UI', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: /Checkout/i })).not.toBeInTheDocument();
     });
-    expect(within(screen.getByTestId('cart-panel')).queryByText(/Classic Salted Fries/i)).not.toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('cart-panel')).queryByText(/Classic Salted Fries/i),
+    ).not.toBeInTheDocument();
   });
 
   it('handles Split Line cancel without mutating cart, resets aggregator inputs on channel switch, marks variantless items unavailable, and syncs cashTendered until edited', async () => {
@@ -1090,6 +1233,8 @@ describe('Keyboard-first POS UI', () => {
       zomato_price_paise: 10000,
       stock_item_id: null,
       is_available: true,
+      is_veg: false,
+      photo_path: null,
       sort_order: 3,
       created_at: '2026-12-13T10:00:00.000Z',
       variants: [],
@@ -1105,35 +1250,36 @@ describe('Keyboard-first POS UI', () => {
     });
 
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    // Variantless active item must be disabled
     expect(screen.getByRole('button', { name: /Broken Variant Item/i })).toBeDisabled();
 
-    // Swiggy rider code & packaging reset on channel switch
-    fireEvent.keyDown(window, { key: 'F4' });
-    const riderInput = screen.getByLabelText(/Rider Pickup Code/i) as HTMLInputElement;
-    const pkgInput = screen.getByLabelText(/Packaging \/ Adj/i) as HTMLInputElement;
+    // Swiggy pickup code & packaging reset on channel switch
+    fireEvent.keyDown(window, { key: '3', altKey: true });
+    const riderInput = screen.getByLabelText(/4-Digit Pickup Code/i) as HTMLInputElement;
+    const pkgInput = screen.getByLabelText(/Packaging \(₹\)/i) as HTMLInputElement;
     fireEvent.change(riderInput, { target: { value: '1234' } });
     fireEvent.change(pkgInput, { target: { value: '25' } });
-    fireEvent.keyDown(window, { key: 'F3' });
-    fireEvent.keyDown(window, { key: 'F4' });
-    expect((screen.getByLabelText(/Rider Pickup Code/i) as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText(/Packaging \/ Adj/i) as HTMLInputElement).value).toBe('0');
+    fireEvent.keyDown(window, { key: '2', altKey: true });
+    fireEvent.keyDown(window, { key: '3', altKey: true });
+    expect((screen.getByLabelText(/4-Digit Pickup Code/i) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText(/Packaging \(₹\)/i) as HTMLInputElement).value).toBe('0');
 
-    // Split Line Cancel / Esc does NOT insert duplicate line
-    fireEvent.keyDown(window, { key: 'F3' });
+    // Split Line Cancel does NOT insert duplicate line
+    fireEvent.keyDown(window, { key: '2', altKey: true });
     fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
     const cartPanel = screen.getByTestId('cart-panel');
-    fireEvent.click(within(cartPanel).getByRole('button', { name: /Split Line/i }));
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /Customize Classic Salted Fries/i }));
+    const customDialog = await screen.findByRole('dialog', { name: /Customize Classic Salted Fries/i });
+    fireEvent.click(within(customDialog).getByRole('button', { name: /Split Line/i }));
     const splitDialog = await screen.findByRole('dialog', { name: /Split Line Kitchen Notes/i });
     fireEvent.click(within(splitDialog).getByRole('button', { name: /Cancel/i }));
     expect(within(cartPanel).getAllByText(/Classic Salted Fries/i)).toHaveLength(1);
 
-    // CheckoutModal cashTendered syncs with packaging/discount until cash field is edited
-    fireEvent.keyDown(window, { key: 'F9' });
+    // CheckoutModal cashTendered syncs with packaging until edited
+    fireEvent.keyDown(window, { key: 'F8' });
     const checkout = await screen.findByRole('dialog', { name: /Checkout/i });
-    const cashTendered = within(checkout).getByLabelText(/Cash Tendered/i) as HTMLInputElement;
+    const cashTendered = within(checkout).getByLabelText(/Amount Received/i) as HTMLInputElement;
     expect(cashTendered.value).toBe('110');
     fireEvent.change(within(checkout).getByLabelText(/Packaging/i), { target: { value: '20' } });
     expect(cashTendered.value).toBe('130');
@@ -1171,6 +1317,7 @@ describe('Keyboard-first POS UI', () => {
           base_unit_price_paise: 10000,
           addons_unit_total_paise: 0,
           unit_price_paise: 10000,
+          discount_paise: 0,
           line_total_paise: 10000,
           kot_printed_qty: 1,
           notes: null,
@@ -1189,19 +1336,19 @@ describe('Keyboard-first POS UI', () => {
     });
 
     render(<App />);
-    await loginAsCashier();
+    await loginWithPin('0000');
 
-    // 1. Select free table T3 (no activeOpenOrder), then move T1 onto T3 -> selectedTable T3 must clear
-    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
-    let tableDialog = await screen.findByRole('dialog');
+    // 1. Select free table T3 (no activeOpenOrder), then move T1 onto T3 -> selectedTable T3 clears
+    fireEvent.click(screen.getByTestId('active-channel'));
+    let tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
     fireEvent.click(within(tableDialog).getByRole('button', { name: /^T3\b/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.getByTestId('active-channel')).toHaveTextContent(/T3/);
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T3/);
 
-    fireEvent.click(screen.getByRole('button', { name: /Table T3/i }));
-    tableDialog = await screen.findByRole('dialog');
-    const moveBtns = within(tableDialog).getAllByRole('button', { name: /Move/i });
-    fireEvent.click(moveBtns[0]); // T1 Move
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    const moveBtns = within(tableDialog).getAllByRole('button', { name: /^Move$/i });
+    fireEvent.click(moveBtns[0]);
     fireEvent.click(within(tableDialog).getByRole('button', { name: /^T3\b/i }));
     await waitFor(() => expect(api.moveOrMergeTable).toHaveBeenCalledWith(820, 'T3', 2));
     fireEvent.click(within(tableDialog).getByRole('button', { name: /Close table grid/i }));
@@ -1209,22 +1356,306 @@ describe('Keyboard-first POS UI', () => {
     expect(screen.getByTestId('active-channel')).not.toHaveTextContent(/T3/);
 
     // 2. Load T2, add unsaved Cold Coffee, then merge T1 into T2 -> unsaved Cold Coffee stays in cart
-    fireEvent.click(screen.getByRole('button', { name: /Tables \(T1–T12\)/i }));
-    tableDialog = await screen.findByRole('dialog');
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
     fireEvent.click(within(tableDialog).getByRole('button', { name: /^T2\b/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: /Classic Cold Coffee/i }));
-    const addDialog = await screen.findByRole('dialog');
+    const addDialog = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
     fireEvent.click(within(addDialog).getByRole('button', { name: /Add to Order/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: /Table T2/i }));
-    tableDialog = await screen.findByRole('dialog');
-    const moveBtns2 = within(tableDialog).getAllByRole('button', { name: /Move/i });
-    fireEvent.click(moveBtns2[0]); // T1 Move
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    const moveBtns2 = within(tableDialog).getAllByRole('button', { name: /^Move$/i });
+    fireEvent.click(moveBtns2[0]);
     fireEvent.click(within(tableDialog).getByRole('button', { name: /^T2\b/i }));
+    const mergeConfirm = await within(tableDialog).findByRole('button', { name: /Confirm Merge/i });
+    fireEvent.click(mergeConfirm);
     await waitFor(() => expect(api.moveOrMergeTable).toHaveBeenCalledWith(820, 'T2', 2));
     expect(within(screen.getByTestId('cart-panel')).getByText(/Classic Cold Coffee \(Regular\)/i)).toBeInTheDocument();
+  });
+
+  it('opens/closes OrdersHistory Slide-Over panel with Esc, hides Reprint Bill on CANCELLED #id, and triggers retryWhatsappReceipt', async () => {
+    const failedOrder = {
+      ...createSettledOrderMock({ id: 901, invoice_number: 'RC/26-27/0901' }),
+      creditNote: null,
+      kots: [],
+      whatsappOutbox: {
+        id: 77,
+        order_id: 901,
+        phone_e164: '+919876543210',
+        pdf_path: null,
+        status: 'FAILED' as const,
+        retry_count: 10,
+        next_retry_at: null,
+        last_error: 'Relay timeout',
+        provider_message_id: null,
+        created_at: '2026-12-14T10:00:00.000Z',
+        sent_at: null,
+      },
+    };
+    const cancelledOrder = {
+      ...createSettledOrderMock({
+        id: 902,
+        status: 'CANCELLED',
+        invoice_number: null,
+        total_paise: 0,
+      }),
+      creditNote: null,
+      kots: [],
+      whatsappOutbox: null,
+    };
+
+    const api = installMockPosApi({
+      listRecentOrders: vi.fn(async () => [failedOrder, cancelledOrder]),
+    });
+
+    render(<App />);
+    await loginWithPin('0000');
+
+    await openDrawerAndSelect(/^Orders$/i);
+    expect(await screen.findByText('WA: FAILED')).toBeInTheDocument();
+    expect(screen.getByText('CANCELLED #902')).toBeInTheDocument();
+
+    // Open Slide-Over for failedOrder -> Retry WA works, Esc closes panel
+    fireEvent.click(screen.getByText('RC/26-27/0901'));
+    let detailsPanel = await screen.findByRole('complementary', { name: /Order Details/i });
+    expect(within(detailsPanel).getByRole('button', { name: /Reprint \(DUPLICATE\)/i })).toBeInTheDocument();
+    fireEvent.click(within(detailsPanel).getByRole('button', { name: /Retry WA/i }));
+    await waitFor(() => expect(api.retryWhatsappReceipt).toHaveBeenCalledWith(77));
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('complementary', { name: /Order Details/i })).not.toBeInTheDocument();
+    });
+
+    // Open Slide-Over for CANCELLED #902 -> NO Reprint (DUPLICATE) button
+    fireEvent.click(screen.getByText('CANCELLED #902'));
+    detailsPanel = await screen.findByRole('complementary', { name: /Order Details/i });
+    expect(
+      within(detailsPanel).queryByRole('button', { name: /Reprint \(DUPLICATE\)/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('validates PinLock <4 digits on click, supports paste, and humanizes IPC auth errors', async () => {
+    const api = installMockPosApi({
+      verifyPin: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Error invoking remote method 'auth:verifyPin': Error: INVALID_PIN"))
+        .mockResolvedValueOnce({ staffId: 2, name: 'Cashier', role: 'CASHIER' }),
+    });
+
+    render(<App />);
+
+    // Clicking Unlock POS with <4 digits shows inline validation
+    fireEvent.click(screen.getByRole('button', { name: /Unlock POS/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Enter at least 4 digits\./i);
+
+    // Pasting into Staff PIN input populates digits and humanizes IPC error
+    const pinInput = screen.getByLabelText(/Staff PIN/i);
+    fireEvent.paste(pinInput, {
+      clipboardData: { getData: () => '9999' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Unlock POS/i }));
+    const errAlert = await screen.findByRole('alert');
+    expect(errAlert).toHaveTextContent(/Incorrect staff PIN/i);
+    expect(errAlert.textContent).not.toMatch(/Error invoking remote method|INVALID_PIN/);
+
+    // Paste valid PIN and unlock
+    fireEvent.paste(pinInput, {
+      clipboardData: { getData: () => '0000' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Unlock POS/i }));
+    await screen.findByLabelText(/search menu items/i);
+    expect(api.verifyPin).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows startup loading state without empty-category flash and retries failed bootstrap load', async () => {
+    let resolveSecondCatalog!: (data: {
+      categories: Category[];
+      items: MockMenuItem[];
+      addons: Addon[];
+    }) => void;
+    const secondCatalogPromise = new Promise<{
+      categories: Category[];
+      items: MockMenuItem[];
+      addons: Addon[];
+    }>((resolve) => {
+      resolveSecondCatalog = resolve;
+    });
+
+    const api = installMockPosApi({
+      getCatalog: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Error invoking remote method 'catalog:get': Error: Database locked"))
+        .mockImplementationOnce(() => secondCatalogPromise),
+    });
+
+    render(<App />);
+    for (const digit of '0000') {
+      fireEvent.keyDown(window, { key: digit });
+    }
+    fireEvent.keyDown(window, { key: 'Enter' });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/Database locked/i);
+    expect(alert.textContent).not.toMatch(/Error invoking remote method/);
+
+    // Click Retry -> shows loading state instead of "No menu items in this category."
+    fireEvent.click(within(alert).getByRole('button', { name: /^Retry$/i }));
+    expect(await screen.findByText(/Loading menu\.\.\./i)).toBeInTheDocument();
+    expect(screen.queryByText(/No menu items in this category\./i)).not.toBeInTheDocument();
+
+    resolveSecondCatalog({
+      categories: SAMPLE_CATEGORIES,
+      items: SAMPLE_ITEMS,
+      addons: SAMPLE_ADDONS,
+    });
+    await screen.findByRole('button', { name: /Classic Salted Fries/i });
+    expect(api.getCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it('confirms Clear cart and Lock POS with unsaved draft via ConfirmModal, and opens ShortcutsModal on ? outside inputs', async () => {
+    installMockPosApi();
+    render(<App />);
+    await loginWithPin('0000');
+
+    // ? inside search input does NOT open ShortcutsModal; ? outside opens it
+    const searchInput = screen.getByLabelText(/search menu items/i);
+    searchInput.focus();
+    fireEvent.keyDown(searchInput, { key: '?' });
+    expect(screen.queryByRole('dialog', { name: /Keyboard Shortcuts/i })).not.toBeInTheDocument();
+
+    searchInput.blur();
+    fireEvent.keyDown(window, { key: '?' });
+    expect(await screen.findByRole('dialog', { name: /Keyboard Shortcuts/i })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Keyboard Shortcuts/i })).not.toBeInTheDocument();
+    });
+
+    // Add item -> Clear prompts ConfirmModal
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+    const cartPanel = screen.getByTestId('cart-panel');
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Clear$/i }));
+    let confirmDialog = await screen.findByRole('dialog', { name: /Clear current bill\?/i });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /Keep Items/i }));
+    expect(within(cartPanel).getByText(/Classic Salted Fries/i)).toBeInTheDocument();
+
+    // Lock with unsaved draft prompts ConfirmModal; Keep Working keeps session, Lock & Discard resets to PinLock
+    fireEvent.click(screen.getByRole('button', { name: /^Lock$/i }));
+    confirmDialog = await screen.findByRole('dialog', { name: /Discard unsaved bill & lock\?/i });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /Keep Working/i }));
+    expect(screen.getByTestId('cart-panel')).toBeInTheDocument();
+
+    // Clear cart confirm empties cart
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Clear$/i }));
+    confirmDialog = await screen.findByRole('dialog', { name: /Clear current bill\?/i });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /Clear Bill/i }));
+    expect(within(cartPanel).queryByText(/Classic Salted Fries/i)).not.toBeInTheDocument();
+
+    // Re-add item and confirm Lock & Discard Draft
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lock$/i }));
+    confirmDialog = await screen.findByRole('dialog', { name: /Discard unsaved bill & lock\?/i });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /Lock & Discard Draft/i }));
+    expect(await screen.findByText(/Enter Staff PIN/i)).toBeInTheDocument();
+  });
+
+  it('distinguishes empty catalog vs 0 search matches without duplicate Clear search buttons, exposes sr-only veg status, and sanitizes decimal packaging input', async () => {
+    // 1. Empty catalog shows onboarding copy + Open Settings & Menu CTA
+    installMockPosApi({
+      getCatalog: vi.fn(async () => ({ categories: [], items: [], addons: [] })),
+    });
+    render(<App />);
+    for (const digit of '1234') {
+      fireEvent.keyDown(window, { key: digit });
+    }
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(await screen.findByText(/Your menu catalog is empty\./i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Open Settings & Menu/i })).toBeInTheDocument();
+
+    cleanup();
+
+    // 2. Non-empty catalog: sr-only veg indicator, single Clear search button, decimal #agg-packaging
+    installMockPosApi();
+    render(<App />);
+    await loginWithPin('0000');
+
+    const friesTile = screen.getByRole('button', { name: /Classic Salted Fries/i });
+    expect(within(friesTile).getByText('Vegetarian')).toBeInTheDocument();
+
+    const searchInput = screen.getByLabelText(/search menu items/i);
+    fireEvent.change(searchInput, { target: { value: 'zzzzz' } });
+    expect(screen.getAllByRole('button', { name: /Clear search/i })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /View all items/i }));
+    expect(screen.getByRole('button', { name: /Classic Salted Fries/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: '3', altKey: true });
+    const pkgInput = screen.getByLabelText(/Packaging \(₹\)/i) as HTMLInputElement;
+    expect(pkgInput.type).toBe('text');
+    expect(pkgInput.inputMode).toBe('decimal');
+    fireEvent.change(pkgInput, { target: { value: '12.50abc' } });
+    expect(pkgInput.value).toBe('12.50');
+  });
+
+  it('caps visible failed print alerts to 3 with role=alert and gives clear CheckoutModal validation and humanized errors', async () => {
+    installMockPosApi({
+      saveOpenOrder: vi.fn(async () => ({
+        order: createSettledOrderMock({ status: 'OPEN', invoice_number: null, daily_token: 4 }),
+        printResults: [
+          { label: 'KOT #1', ok: false, error: 'Spooler 1' },
+          { label: 'KOT #2', ok: false, error: 'Spooler 2' },
+          { label: 'KOT #3', ok: false, error: 'Spooler 3' },
+          { label: 'KOT #4', ok: false, error: 'Spooler 4' },
+          { label: 'KOT #5', ok: false, error: 'Spooler 5' },
+        ],
+      })),
+      settleOrder: vi.fn(async () => {
+        throw new Error("Error invoking remote method 'orders:settle': Error: INVALID_OWNER_PIN");
+      }),
+    });
+
+    render(<App />);
+    await loginWithPin('0000');
+
+    // Trigger 5 failed print toasts -> max 3 visible alerts + "+2 more failed prints"
+    fireEvent.keyDown(window, { key: '2', altKey: true });
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+    fireEvent.click(within(screen.getByTestId('cart-panel')).getByRole('button', { name: /^Hold$/i }));
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert');
+      expect(alerts).toHaveLength(3);
+    });
+    expect(screen.getByText(/\+2 more failed prints/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Print Failed: KOT #1/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Print Failed: KOT #5/i)).toBeInTheDocument();
+
+    // CheckoutModal: cash underpayment & missing/invalid Owner PIN feedback
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+    fireEvent.keyDown(window, { key: 'F8' });
+    const checkout = await screen.findByRole('dialog', { name: /Checkout/i });
+
+    fireEvent.change(within(checkout).getByLabelText(/Amount Received/i), { target: { value: '20' } });
+    fireEvent.click(within(checkout).getByRole('button', { name: /Confirm & Print/i }));
+    expect(await within(checkout).findByRole('alert')).toHaveTextContent(
+      /Amount received must cover Total Payable/i,
+    );
+
+    fireEvent.click(within(checkout).getByRole('button', { name: /Exact/i }));
+    fireEvent.change(within(checkout).getByLabelText(/Order Discount/i), { target: { value: '10' } });
+    fireEvent.click(within(checkout).getByRole('button', { name: /Confirm & Print/i }));
+    expect(await within(checkout).findByRole('alert')).toHaveTextContent(
+      /Owner PIN is required to approve a discount/i,
+    );
+
+    fireEvent.change(within(checkout).getByLabelText(/Owner PIN/i), { target: { value: '9999' } });
+    fireEvent.click(within(checkout).getByRole('button', { name: /Confirm & Print/i }));
+    const settleErr = await within(checkout).findByRole('alert');
+    expect(settleErr).toHaveTextContent(/Incorrect Owner PIN/i);
+    expect(settleErr.textContent).not.toMatch(/INVALID_OWNER_PIN|Error invoking remote method/);
   });
 });

@@ -8,11 +8,14 @@ import {
   encodeMonochromeBmpToEscPos,
   formatCreditNoteEscPos,
   formatCustomerBillEscPos,
+  formatDailyZReportEscPos,
   formatKotEscPos,
+  validateLogoBmp,
 } from '../printing/escposFormatter';
 import {
   PrintQueue,
   VirtualPreviewTransport,
+  getWindowsPrinterStatus,
   type RawPrintTransport,
 } from '../printing/windowsSpooler';
 
@@ -104,6 +107,7 @@ function makeOrder(overrides: Partial<OrderWithItems> = {}): OrderWithItems {
         base_unit_price_paise: 18000,
         addons_unit_total_paise: 3000,
         unit_price_paise: 21000,
+        discount_paise: 0,
         line_total_paise: 42000,
         kot_printed_qty: 2,
         notes: 'Extra crispy please',
@@ -387,6 +391,7 @@ describe('escposFormatter', () => {
           base_unit_price_paise: 18000,
           addons_unit_total_paise: 3000,
           unit_price_paise: 21000,
+          discount_paise: 0,
           line_total_paise: 42000,
           kot_printed_qty: 2,
           notes: null,
@@ -761,5 +766,94 @@ describe('windowsSpooler PrintQueue', () => {
     const files = fs.readdirSync(previewDir);
     expect(files.some((f) => f.endsWith('.bin'))).toBe(true);
     expect(files.some((f) => f.endsWith('.txt'))).toBe(true);
+  });
+
+  it('formats 48-char Daily Z-Report, validates logo BMPs, and queries printer status safely', async () => {
+    const zBuf = formatDailyZReportEscPos(
+      {
+        periodType: 'DAILY',
+        periodValue: '2026-12-14',
+        directOrderCount: 3,
+        directGrossPaise: 50000,
+        directDiscountPaise: 2000,
+        directTaxablePaise: 45714,
+        directCgstPaise: 1143,
+        directSgstPaise: 1143,
+        directRoundOffPaise: 0,
+        directTotalPaise: 48000,
+        cashTotalPaise: 20000,
+        upiTotalPaise: 18000,
+        cardTotalPaise: 10000,
+        swiggyOrderCount: 1,
+        swiggyTotalPaise: 15000,
+        zomatoOrderCount: 1,
+        zomatoTotalPaise: 12000,
+        aggregatorPayoutTotalPaise: 27000,
+        voidedCount: 1,
+        creditNoteTotalPaise: 10000,
+        directCreditNoteTotalPaise: 10000,
+        aggregatorCreditNoteTotalPaise: 0,
+        creditNoteTaxablePaise: 9524,
+        creditNoteCgstPaise: 238,
+        creditNoteSgstPaise: 238,
+        netPayableGstPaise: 1810,
+        creditNotes: [],
+        topItems: [{ menuItemId: 1, variantId: null, itemName: 'Tea', qty: 4, revenuePaise: 6000 }],
+      },
+      makeSettings(),
+    );
+    expect(zBuf.subarray(-4)).toEqual(Buffer.from([0x1d, 0x56, 0x42, 0x00]));
+    const zLines = extractPrintableLines(zBuf);
+    for (const line of zLines) {
+      expect(line.length).toBeLessThanOrEqual(48);
+    }
+    const zText = zLines.join('\n');
+    expect(zText).toContain('DAILY Z-REPORT');
+    expect(zText).toContain('Card');
+    expect(zText).toContain('Net Payable GST');
+    expect(zText).toContain('4x Tea');
+
+    const dir = createTempDir('retro-bmp-val-');
+    const validBmp = path.join(dir, 'ok.bmp');
+    fs.writeFileSync(validBmp, build1BitBmp(16, 4, new Set(['0,0'])));
+    expect(validateLogoBmp(validBmp)).toEqual({ ok: true, width: 16, height: 4 });
+
+    const invalidBmp = path.join(dir, 'bad.bmp');
+    fs.writeFileSync(invalidBmp, Buffer.from('not-a-bmp'));
+    expect(validateLogoBmp(invalidBmp).ok).toBe(false);
+    expect(validateLogoBmp(path.join(dir, 'missing.bmp')).ok).toBe(false);
+
+    const virtualStatus = await getWindowsPrinterStatus('ATPOS HL-300', { virtualPreview: true });
+    expect(virtualStatus.status).toBe('VIRTUAL_PREVIEW');
+  });
+
+  it('sanitizes embedded newlines in twoCol item names so every line stays <= 48 chars', () => {
+    const order = makeOrder({
+      items: [
+        {
+          id: 99,
+          order_id: 1,
+          menu_item_id: 5,
+          variant_id: null,
+          item_name_snapshot: 'Signature Cold Coffee\nWith Extra Ice Cream\r\nAnd Chocolate Syrup',
+          qty: 1,
+          base_unit_price_paise: 15000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 15000,
+          discount_paise: 0,
+          line_total_paise: 15000,
+          kot_printed_qty: 1,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+    const buf = formatCustomerBillEscPos(order, makeSettings());
+    const lines = extractPrintableLines(buf);
+    for (const line of lines) {
+      expect(line.length).toBeLessThanOrEqual(48);
+    }
+    expect(lines.join('\n')).toContain('1x Signature Cold Coffee With Extra');
+    expect(lines.join('\n')).toContain('Ice Cream And Chocolate Syrup');
   });
 });

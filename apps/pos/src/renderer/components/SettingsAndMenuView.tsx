@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   DatabaseBackup,
   Eye,
   EyeOff,
   FolderOpen,
+  Image as ImageIcon,
   Layers,
   Pencil,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -22,22 +27,34 @@ import {
   type RestaurantSettings,
   type StaffUser,
 } from '@retro/shared';
-import type { CatalogData, MenuItemWithDetails, PrintJobOutcome } from '../../shared/posApi';
+import type {
+  BackupStatusDto,
+  CatalogData,
+  MenuItemWithDetails,
+  PrinterStatusDto,
+  PrintJobOutcome,
+} from '../../shared/posApi';
 import { OwnerPinModal } from './OwnerPinModal';
+import { humanizePosError } from '../utils/posUi';
 
-interface SettingsAndMenuViewProps {
+export interface SettingsAndMenuViewProps {
   ownerPin: string;
   settings: RestaurantSettings;
   catalog: CatalogData;
+  currencySymbol?: string;
   onSettingsUpdated: (updated: RestaurantSettings) => void;
   onCatalogUpdated: () => Promise<void>;
-  onOpenOrdersUpdated: () => Promise<void>;
+  onOpenOrdersUpdated?: () => Promise<void>;
+  onOwnerPinUpdated?: (nextPin: string) => void;
   onPrintResults: (results: PrintJobOutcome[]) => void;
   onBackupCompleted?: (savedPath: string) => void;
   onStatusMessage: (msg: string) => void;
 }
 
+type SettingsTab = 'cafe' | 'menu' | 'printer' | 'backups' | 'staff';
+
 const MENU_PAGE_SIZE = 50;
+const PIN_RE = /^\d{4,8}$/;
 
 function settingsToForm(settings: RestaurantSettings): Record<keyof RestaurantSettings, string> {
   return {
@@ -84,48 +101,72 @@ function parseOptionalPaise(raw: string, fallbackPaise?: number): number | null 
   return Math.round(num * 100);
 }
 
-function formatCatalogError(err: unknown, fallback: string): string {
-  const msg = err instanceof Error ? err.message : fallback;
-  if (msg.includes('SHORT_CODE_ALREADY_EXISTS')) {
-    return `Short code already exists (${msg}). Choose a unique short code or clear it.`;
-  }
-  return msg;
+function formatCutoffHour(raw: string): string {
+  const parsed = parsePositiveInteger(raw, 0, 23);
+  if (parsed === null) return 'Invalid hour';
+  const period = parsed >= 12 ? 'PM' : 'AM';
+  const h12 = parsed % 12 === 0 ? 12 : parsed % 12;
+  return `${String(h12).padStart(2, '0')}:00 ${period}`;
 }
 
 export function SettingsAndMenuView({
   ownerPin,
   settings,
   catalog,
+  currencySymbol: currencySymbolProp,
   onSettingsUpdated,
   onCatalogUpdated,
   onOpenOrdersUpdated,
+  onOwnerPinUpdated,
   onPrintResults,
   onBackupCompleted,
   onStatusMessage,
 }: SettingsAndMenuViewProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>('cafe');
+
   const [form, setForm] = useState<Record<keyof RestaurantSettings, string>>(() =>
     settingsToForm(settings),
   );
+  const [ownerSettingsStatus, setOwnerSettingsStatus] = useState<'loading' | 'loaded' | 'error'>(
+    () => (typeof window.posApi.getOwnerSettings === 'function' ? 'loading' : 'loaded'),
+  );
+  const dirtyFieldsRef = useRef<Set<keyof RestaurantSettings>>(new Set());
   const [showRelaySecret, setShowRelaySecret] = useState(false);
 
   const [staffList, setStaffList] = useState<StaffUser[]>([]);
-  const [pinTargetStaffId, setPinTargetStaffId] = useState<number>(0);
-  const [newStaffPin, setNewStaffPin] = useState('');
+  const [staffLoading, setStaffLoading] = useState(true);
+  const [cashierTargetId, setCashierTargetId] = useState<number>(0);
+  const [cashierNewPin, setCashierNewPin] = useState('');
+  const [cashierConfirmPin, setCashierConfirmPin] = useState('');
+  const [ownerNewPin, setOwnerNewPin] = useState('');
+  const [ownerConfirmPin, setOwnerConfirmPin] = useState('');
+
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
 
+  // Printer status & test print
+  const [printerStatus, setPrinterStatus] = useState<PrinterStatusDto | null>(null);
+  const [checkingPrinter, setCheckingPrinter] = useState(false);
+  const printerStatusReqRef = useRef(0);
   const [testingPrint, setTestingPrint] = useState(false);
-  const [backingUp, setBackingUp] = useState(false);
   const testPrintLockRef = useRef(false);
+
+  // Backup status & action
+  const [backupStatus, setBackupStatus] = useState<BackupStatusDto | null>(null);
+  const [checkingBackup, setCheckingBackup] = useState(false);
+  const backupStatusReqRef = useRef(0);
+  const [backingUp, setBackingUp] = useState(false);
   const backupLockRef = useRef(false);
 
   // Category & Menu Item Quick Add/Edit state
   const [newCategoryName, setNewCategoryName] = useState('');
   const [editingMenuItemId, setEditingMenuItemId] = useState<number | null>(null);
+  const [editingMenuItemIsAvailable, setEditingMenuItemIsAvailable] = useState(true);
   const [menuItemCatId, setMenuItemCatId] = useState<number>(
     catalog.categories[0]?.id ?? 0,
   );
   const [menuItemName, setMenuItemName] = useState('');
   const [menuItemShortCode, setMenuItemShortCode] = useState('');
+  const [menuItemIsVeg, setMenuItemIsVeg] = useState(true);
   const [menuItemDineInRs, setMenuItemDineInRs] = useState('100');
   const [menuItemTakeawayRs, setMenuItemTakeawayRs] = useState('110');
   const [menuItemSwiggyRs, setMenuItemSwiggyRs] = useState('120');
@@ -133,11 +174,14 @@ export function SettingsAndMenuView({
   const [menuItemStockItemId, setMenuItemStockItemId] = useState<string>('');
   const [menuItemAddonIds, setMenuItemAddonIds] = useState<number[]>([]);
 
-  // Menu search, category filter & pagination
+  // Menu search, category filter, pagination & photos
   const [menuSearch, setMenuSearch] = useState('');
   const [menuCategoryFilter, setMenuCategoryFilter] = useState<string>('ALL');
   const [menuPage, setMenuPage] = useState(0);
   const [showAllMenuItems, setShowAllMenuItems] = useState(false);
+  const [photoUrlsByPath, setPhotoUrlsByPath] = useState<Record<string, string>>({});
+  const [photoBusyItemId, setPhotoBusyItemId] = useState<number | null>(null);
+  const photoLockRef = useRef(false);
 
   // Variant management modal state
   const [variantTargetItemId, setVariantTargetItemId] = useState<number | null>(null);
@@ -168,24 +212,49 @@ export function SettingsAndMenuView({
     onConfirm: (pin: string) => Promise<void>;
   } | null>(null);
 
+  // Sync non-dirty public settings without ever overwriting relay_secret or user edits
   useEffect(() => {
-    setForm(settingsToForm(settings));
+    setForm((prev) => {
+      const next = settingsToForm(settings);
+      const merged = { ...prev };
+      for (const key of Object.keys(next) as Array<keyof RestaurantSettings>) {
+        if (key === 'relay_secret') continue;
+        if (!dirtyFieldsRef.current.has(key)) {
+          merged[key] = next[key];
+        }
+      }
+      return merged;
+    });
   }, [settings]);
 
+  // Load unmasked owner settings (including relay_secret) safely without clobbering typed edits
   useEffect(() => {
-    if (typeof window.posApi.getOwnerSettings !== 'function') return;
+    if (typeof window.posApi.getOwnerSettings !== 'function') {
+      setOwnerSettingsStatus('loaded');
+      return;
+    }
     let cancelled = false;
+    setOwnerSettingsStatus('loading');
     void window.posApi
       .getOwnerSettings(ownerPin)
       .then((full) => {
-        if (!cancelled) {
-          setForm(settingsToForm(full));
-        }
+        if (cancelled) return;
+        setForm((prev) => {
+          const next = settingsToForm(full);
+          const merged = { ...prev };
+          for (const key of Object.keys(next) as Array<keyof RestaurantSettings>) {
+            if (!dirtyFieldsRef.current.has(key)) {
+              merged[key] = next[key];
+            }
+          }
+          return merged;
+        });
+        setOwnerSettingsStatus('loaded');
       })
       .catch((err) => {
-        if (!cancelled) {
-          setErrorBanner(err instanceof Error ? err.message : 'Failed to load owner settings');
-        }
+        if (cancelled) return;
+        setOwnerSettingsStatus('error');
+        setErrorBanner(humanizePosError(err, 'Failed to load owner settings'));
       });
     return () => {
       cancelled = true;
@@ -204,22 +273,29 @@ export function SettingsAndMenuView({
 
   useEffect(() => {
     let cancelled = false;
+    setStaffLoading(true);
     void window.posApi
       .listStaff(ownerPin)
       .then((list) => {
         if (cancelled) return;
         setStaffList(list);
-        if (list.length > 0) {
-          setPinTargetStaffId((prev) =>
-            list.some((s) => s.id === prev) ? prev : list[0].id,
+        const cashiers = list.filter((s) => s.role === 'CASHIER');
+        if (cashiers.length > 0) {
+          setCashierTargetId((prev) =>
+            cashiers.some((c) => c.id === prev) ? prev : cashiers[0].id,
           );
         } else {
-          setPinTargetStaffId(0);
+          setCashierTargetId(0);
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setErrorBanner(err instanceof Error ? err.message : 'Failed to load staff users');
+          setErrorBanner(humanizePosError(err, 'Failed to load staff users'));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setStaffLoading(false);
         }
       });
     return () => {
@@ -239,7 +315,7 @@ export function SettingsAndMenuView({
       })
       .catch((err) => {
         if (!cancelled) {
-          setErrorBanner(err instanceof Error ? err.message : 'Failed to load inventory items');
+          setErrorBanner(humanizePosError(err, 'Failed to load inventory items'));
         }
       });
     return () => {
@@ -250,6 +326,78 @@ export function SettingsAndMenuView({
   useEffect(() => {
     setMenuPage(0);
   }, [menuSearch, menuCategoryFilter]);
+
+  // Esc closes Variant Manager modal when OwnerPinModal is not open on top
+  useEffect(() => {
+    if (variantTargetItemId === null || ownerActionModal !== null) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setVariantTargetItemId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [variantTargetItemId, ownerActionModal]);
+
+  const refreshPrinterStatus = useCallback(
+    async (printerNameOverride?: string) => {
+      if (typeof window.posApi.getPrinterStatus !== 'function') return;
+      const reqId = ++printerStatusReqRef.current;
+      setCheckingPrinter(true);
+      try {
+        const status = await window.posApi.getPrinterStatus(
+          printerNameOverride ?? form.printer_name,
+        );
+        if (reqId !== printerStatusReqRef.current) return;
+        setPrinterStatus(status);
+      } catch (err) {
+        if (reqId !== printerStatusReqRef.current) return;
+        setErrorBanner(humanizePosError(err, 'Failed to query printer status'));
+      } finally {
+        if (reqId === printerStatusReqRef.current) {
+          setCheckingPrinter(false);
+        }
+      }
+    },
+    [form.printer_name],
+  );
+
+  const refreshBackupStatus = useCallback(
+    async (dirOverride?: string) => {
+      if (typeof window.posApi.getBackupStatus !== 'function') return;
+      const reqId = ++backupStatusReqRef.current;
+      setCheckingBackup(true);
+      try {
+        const status = await window.posApi.getBackupStatus(
+          ownerPin,
+          dirOverride ?? form.backup_dir,
+        );
+        if (reqId !== backupStatusReqRef.current) return;
+        setBackupStatus(status);
+      } catch (err) {
+        if (reqId !== backupStatusReqRef.current) return;
+        setErrorBanner(humanizePosError(err, 'Failed to load backup status'));
+      } finally {
+        if (reqId === backupStatusReqRef.current) {
+          setCheckingBackup(false);
+        }
+      }
+    },
+    [ownerPin, form.backup_dir],
+  );
+
+  // Query Windows Spooler status automatically when ATPOS Printer & Status tab opens
+  useEffect(() => {
+    if (activeTab !== 'printer') return;
+    void refreshPrinterStatus();
+  }, [activeTab, refreshPrinterStatus]);
+
+  // Query backup status automatically when Backups tab opens
+  useEffect(() => {
+    if (activeTab !== 'backups') return;
+    void refreshBackupStatus();
+  }, [activeTab, refreshBackupStatus]);
 
   const inventoryById = useMemo(
     () => new Map(inventoryItems.map((inv) => [inv.id, inv])),
@@ -278,15 +426,67 @@ export function SettingsAndMenuView({
         (safeMenuPage + 1) * MENU_PAGE_SIZE,
       );
 
+  // Load photo data URLs for displayed menu items that have a photo_path
+  useEffect(() => {
+    if (activeTab !== 'menu') return;
+    if (typeof window.posApi.getMenuPhotoDataUrl !== 'function') return;
+    const missingPaths = Array.from(
+      new Set(
+        displayedMenuItems
+          .map((item) => item.photo_path)
+          .filter((p): p is string => Boolean(p) && !(p! in photoUrlsByPath)),
+      ),
+    );
+    if (missingPaths.length === 0) return;
+
+    let cancelled = false;
+    void Promise.all(
+      missingPaths.map(async (photoPath) => {
+        try {
+          const dataUrl = await window.posApi.getMenuPhotoDataUrl(photoPath);
+          return [photoPath, dataUrl] as const;
+        } catch {
+          return [photoPath, null] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      setPhotoUrlsByPath((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [photoPath, url] of entries) {
+          if (url && !next[photoPath]) {
+            next[photoPath] = url;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, displayedMenuItems, photoUrlsByPath]);
+
   const variantTargetItem = useMemo(
     () => catalog.items.find((i) => i.id === variantTargetItemId) ?? null,
     [catalog.items, variantTargetItemId],
   );
 
-  const currencySymbol = form.currency_symbol || 'Rs.';
-  const selectedStaffExists = staffList.some((s) => s.id === pinTargetStaffId);
+  const cashierUsers = useMemo(
+    () => staffList.filter((s) => s.role === 'CASHIER'),
+    [staffList],
+  );
+  const ownerUser = useMemo(
+    () => staffList.find((s) => s.role === 'OWNER') ?? null,
+    [staffList],
+  );
+
+  const currencySymbol = currencySymbolProp || form.currency_symbol || '₹';
 
   function updateField(key: keyof RestaurantSettings, value: string) {
+    dirtyFieldsRef.current.add(key);
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
@@ -308,9 +508,11 @@ export function SettingsAndMenuView({
 
   function resetMenuItemForm() {
     setEditingMenuItemId(null);
+    setEditingMenuItemIsAvailable(true);
     setMenuItemCatId(catalog.categories[0]?.id ?? 0);
     setMenuItemName('');
     setMenuItemShortCode('');
+    setMenuItemIsVeg(true);
     setMenuItemDineInRs('100');
     setMenuItemTakeawayRs('110');
     setMenuItemSwiggyRs('120');
@@ -322,9 +524,11 @@ export function SettingsAndMenuView({
   function startEditMenuItem(item: MenuItemWithDetails) {
     setErrorBanner(null);
     setEditingMenuItemId(item.id);
+    setEditingMenuItemIsAvailable(item.is_available);
     setMenuItemCatId(item.category_id);
     setMenuItemName(item.name);
     setMenuItemShortCode(item.short_code ?? '');
+    setMenuItemIsVeg(item.is_veg !== false);
     setMenuItemDineInRs(String(item.dine_in_price_paise / 100));
     setMenuItemTakeawayRs(String(item.takeaway_price_paise / 100));
     setMenuItemSwiggyRs(String(item.swiggy_price_paise / 100));
@@ -397,7 +601,7 @@ export function SettingsAndMenuView({
         updateField('logo_path', picked.path);
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to select logo file');
+      setErrorBanner(humanizePosError(err, 'Failed to select logo file'));
     }
   }
 
@@ -407,9 +611,12 @@ export function SettingsAndMenuView({
       const dir = await window.posApi.selectFolder(form.backup_dir || undefined);
       if (dir) {
         updateField('backup_dir', dir);
+        if (activeTab === 'backups') {
+          void refreshBackupStatus(dir);
+        }
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to select backup folder');
+      setErrorBanner(humanizePosError(err, 'Failed to select backup folder'));
     }
   }
 
@@ -426,7 +633,7 @@ export function SettingsAndMenuView({
         allOk ? 'Test Bill + KOT sent to printer' : 'Test print queued with printer error',
       );
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Test print failed');
+      setErrorBanner(humanizePosError(err, 'Test print failed'));
     } finally {
       testPrintLockRef.current = false;
       setTestingPrint(false);
@@ -447,13 +654,14 @@ export function SettingsAndMenuView({
     try {
       const savedPath = await window.posApi.runBackupNow(
         ownerPin,
-        form.backup_dir.trim() || undefined,
+        form.backup_dir.trim(),
         retention,
       );
       onBackupCompleted?.(savedPath);
       onStatusMessage(`Backup created: ${savedPath}`);
+      void refreshBackupStatus();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Backup failed');
+      setErrorBanner(humanizePosError(err, 'Backup failed'));
     } finally {
       backupLockRef.current = false;
       setBackingUp(false);
@@ -468,14 +676,29 @@ export function SettingsAndMenuView({
       return;
     }
 
+    if (ownerSettingsStatus === 'loading' && !dirtyFieldsRef.current.has('relay_secret')) {
+      setErrorBanner(
+        'Secure WhatsApp relay settings are still loading. Wait a moment and click Save Settings again.',
+      );
+      return;
+    }
+
+    const patch: Partial<Record<keyof RestaurantSettings, string>> = { ...form };
+    if (ownerSettingsStatus !== 'loaded' && !dirtyFieldsRef.current.has('relay_secret')) {
+      delete patch.relay_secret;
+    }
+
     setOwnerActionModal({
       title: 'Save Restaurant Settings',
       description: 'Enter Owner PIN to save settings changes.',
       confirmLabel: 'Save Settings',
       onConfirm: async (pin) => {
-        const updated = await window.posApi.updateSettings(form, pin);
-        setForm(settingsToForm(updated));
-        onSettingsUpdated(updated);
+        const updated = await window.posApi.updateSettings(patch, pin);
+        const retainedSecret =
+          patch.relay_secret !== undefined ? patch.relay_secret : form.relay_secret;
+        dirtyFieldsRef.current.clear();
+        setForm({ ...settingsToForm(updated), relay_secret: retainedSecret });
+        onSettingsUpdated({ ...updated, relay_secret: '' });
         setOwnerActionModal(null);
         onStatusMessage('Settings saved');
       },
@@ -524,7 +747,7 @@ export function SettingsAndMenuView({
       );
       if (clash) {
         setErrorBanner(
-          `Short code "${normalizedShortCode}" is already used by "${clash.name}" (SHORT_CODE_ALREADY_EXISTS).`,
+          `Short code "${normalizedShortCode}" is already used by "${clash.name}". Choose a unique short code or clear it.`,
         );
         return;
       }
@@ -532,6 +755,7 @@ export function SettingsAndMenuView({
 
     const stockItemId = menuItemStockItemId ? Number(menuItemStockItemId) : null;
     const isEditing = editingMenuItemId !== null;
+    const preservedAvailable = isEditing ? editingMenuItemIsAvailable : true;
 
     setOwnerActionModal({
       title: isEditing ? 'Update Menu Item' : 'Add Menu Item',
@@ -550,11 +774,12 @@ export function SettingsAndMenuView({
             zomatoPricePaise: zomato,
             stockItemId,
             addonIds: menuItemAddonIds,
-            isAvailable: true,
+            isAvailable: preservedAvailable,
+            isVeg: menuItemIsVeg,
             ownerPin: pin,
           });
         } catch (err) {
-          throw new Error(formatCatalogError(err, 'Failed to save menu item'));
+          throw new Error(humanizePosError(err, 'Failed to save menu item'));
         }
         resetMenuItemForm();
         await onCatalogUpdated();
@@ -562,6 +787,51 @@ export function SettingsAndMenuView({
         onStatusMessage(isEditing ? 'Menu item updated' : 'Menu item saved');
       },
     });
+  }
+
+  async function handleUploadItemPhoto(item: MenuItemWithDetails) {
+    if (photoLockRef.current) return;
+    setErrorBanner(null);
+    let picked: { path: string; contentText?: string } | null = null;
+    try {
+      picked = await window.posApi.selectFile([
+        { name: 'Food Photo', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] },
+      ]);
+    } catch (err) {
+      setErrorBanner(humanizePosError(err, 'Failed to open photo file'));
+      return;
+    }
+    if (!picked) return;
+
+    photoLockRef.current = true;
+    setPhotoBusyItemId(item.id);
+    try {
+      await window.posApi.uploadMenuPhoto(item.id, picked.path, ownerPin);
+      await onCatalogUpdated();
+      onStatusMessage(`Photo uploaded for "${item.name}"`);
+    } catch (err) {
+      setErrorBanner(humanizePosError(err, 'Failed to upload item photo'));
+    } finally {
+      photoLockRef.current = false;
+      setPhotoBusyItemId(null);
+    }
+  }
+
+  async function handleRemoveItemPhoto(item: MenuItemWithDetails) {
+    if (photoLockRef.current) return;
+    setErrorBanner(null);
+    photoLockRef.current = true;
+    setPhotoBusyItemId(item.id);
+    try {
+      await window.posApi.removeMenuPhoto(item.id, ownerPin);
+      await onCatalogUpdated();
+      onStatusMessage(`Photo removed for "${item.name}"`);
+    } catch (err) {
+      setErrorBanner(humanizePosError(err, 'Failed to remove item photo'));
+    } finally {
+      photoLockRef.current = false;
+      setPhotoBusyItemId(null);
+    }
   }
 
   function handleSaveVariantClick() {
@@ -669,7 +939,7 @@ export function SettingsAndMenuView({
         { name: 'Menu JSON or CSV', extensions: ['json', 'csv'] },
       ]);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to open menu file');
+      setErrorBanner(humanizePosError(err, 'Failed to open menu file'));
       return;
     }
 
@@ -689,7 +959,9 @@ export function SettingsAndMenuView({
         parsedJson = JSON.parse(contentText) as MenuImportPayload;
       } catch (err) {
         setErrorBanner(
-          err instanceof Error ? `Invalid menu JSON: ${err.message}` : 'Invalid menu JSON file',
+          err instanceof Error
+            ? `Invalid menu JSON: ${humanizePosError(err, 'Could not parse JSON')}`
+            : 'Invalid menu JSON file',
         );
         return;
       }
@@ -706,6 +978,9 @@ export function SettingsAndMenuView({
           ? await window.posApi.importMenuFromJson(parsedJson as MenuImportPayload, pin)
           : await window.posApi.importMenuFromCsv(contentText, pin);
 
+        resetMenuItemForm();
+        resetAddonForm();
+        setVariantTargetItemId(null);
         await onCatalogUpdated();
         setOwnerActionModal(null);
         onStatusMessage(
@@ -715,1042 +990,1650 @@ export function SettingsAndMenuView({
     });
   }
 
+  function handleUpdatePinSubmit(
+    targetUser: StaffUser | null,
+    pinValue: string,
+    confirmPinValue: string,
+    roleLabel: 'Cashier' | 'Owner',
+    onCleared: () => void,
+  ) {
+    setErrorBanner(null);
+    if (!targetUser) {
+      setErrorBanner(`No active ${roleLabel} account found.`);
+      return;
+    }
+    if (!PIN_RE.test(pinValue)) {
+      setErrorBanner(`${roleLabel} PIN must be 4 to 8 digits.`);
+      return;
+    }
+    if (pinValue !== confirmPinValue) {
+      setErrorBanner(`${roleLabel} PIN and Confirm New PIN do not match.`);
+      return;
+    }
+
+    setOwnerActionModal({
+      title: `Update ${roleLabel} PIN`,
+      description: `Authorize ${roleLabel} PIN update for "${targetUser.name}" with current Owner PIN.`,
+      confirmLabel: `Update ${roleLabel} PIN`,
+      onConfirm: async (pin) => {
+        await window.posApi.updateStaffPin(targetUser.id, pinValue, pin);
+        if (targetUser.role === 'OWNER') {
+          onOwnerPinUpdated?.(pinValue);
+        }
+        onCleared();
+        setOwnerActionModal(null);
+        onStatusMessage(`${roleLabel} PIN updated`);
+      },
+    });
+  }
+
+  const cashierTarget =
+    cashierUsers.find((u) => u.id === cashierTargetId) ?? cashierUsers[0] ?? null;
+
+  const tabs: Array<{ id: SettingsTab; label: string }> = [
+    { id: 'cafe', label: 'Café & GST' },
+    { id: 'menu', label: 'Menu Import & Photos' },
+    { id: 'printer', label: 'ATPOS Printer & Status' },
+    { id: 'backups', label: 'Backups' },
+    { id: 'staff', label: 'Staff PINs' },
+  ];
+
+  const inputCls =
+    'w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-xs text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none';
+
   return (
-    <div className="flex-1 overflow-y-auto p-5 space-y-6">
+    <div className="flex-1 flex flex-col min-h-0 bg-[#FBF6EE] text-[#2B1E16] overflow-y-auto p-5 gap-4">
+      {/* Header & 5-Tab Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#2B1E16]">Settings &amp; Menu</h2>
+          <p className="text-xs text-[#6E5A4B]">
+            Configure café GST details, menu catalog &amp; photos, ATPOS HL-300 printer, backups, and staff PINs.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSaveSettingsClick}
+          className="px-4 py-2 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] text-xs font-bold text-[#FFFFFF] flex items-center gap-1.5 shadow-[0_2px_8px_rgba(43,30,22,0.08)]"
+        >
+          <Save className="w-4 h-4" /> Save Settings
+        </button>
+      </div>
+
+      <div
+        role="tablist"
+        aria-label="Settings sections"
+        className="flex flex-wrap gap-1.5 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-1 shadow-[0_2px_8px_rgba(43,30,22,0.06)] shrink-0"
+      >
+        {tabs.map((tab) => {
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                active
+                  ? 'bg-[#D98A1F] text-[#FFFFFF]'
+                  : 'text-[#6E5A4B] hover:bg-[#F3EADA] hover:text-[#2B1E16]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Sticky Error Banner */}
       {errorBanner && (
         <div
           role="alert"
-          className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-300"
+          className="sticky top-0 z-20 rounded-lg border border-[#C62828]/40 bg-[#FFFFFF] shadow-[0_2px_8px_rgba(43,30,22,0.12)] px-4 py-2.5 text-xs text-[#C62828] flex items-center justify-between gap-3"
         >
-          {errorBanner}
-        </div>
-      )}
-
-      {/* Restaurant, Printer & Backup Settings */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-white">Restaurant, Printer & Backup Settings</h2>
-            <p className="text-xs text-slate-400">
-              Configure GST/invoicing prefixes, business-day cutoff, ATPOS HL-300 printer, WhatsApp relay, and backups.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={testingPrint}
-              onClick={() => void handleTestPrint()}
-              className="px-3.5 py-2 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 text-xs font-bold text-sky-300 flex items-center gap-1.5"
-            >
-              <Printer className="w-4 h-4" />
-              {testingPrint ? 'Printing...' : 'Test Print Bill + KOT'}
-            </button>
-            <button
-              type="button"
-              disabled={backingUp}
-              onClick={() => void handleBackupNow()}
-              className="px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 text-xs font-bold text-emerald-300 flex items-center gap-1.5"
-            >
-              <DatabaseBackup className="w-4 h-4" />
-              {backingUp ? 'Backing Up...' : 'Backup Now'}
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveSettingsClick}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950 flex items-center gap-1.5"
-            >
-              <Save className="w-4 h-4" /> Save Settings
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div>
-            <label htmlFor="set-restaurant-name" className="block text-slate-300 mb-1">
-              Restaurant Name
-            </label>
-            <input
-              id="set-restaurant-name"
-              type="text"
-              value={form.restaurant_name}
-              onChange={(e) => updateField('restaurant_name', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-phone" className="block text-slate-300 mb-1">
-              Phone
-            </label>
-            <input
-              id="set-phone"
-              type="text"
-              value={form.phone}
-              onChange={(e) => updateField('phone', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-address" className="block text-slate-300 mb-1">
-              Address
-            </label>
-            <input
-              id="set-address"
-              type="text"
-              value={form.address}
-              onChange={(e) => updateField('address', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="set-gstin" className="block text-slate-300 mb-1">
-              GSTIN
-            </label>
-            <input
-              id="set-gstin"
-              type="text"
-              value={form.gstin}
-              onChange={(e) => updateField('gstin', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-fssai" className="block text-slate-300 mb-1">
-              FSSAI License
-            </label>
-            <input
-              id="set-fssai"
-              type="text"
-              value={form.fssai_license}
-              onChange={(e) => updateField('fssai_license', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-sac-code" className="block text-slate-300 mb-1">
-              SAC Code
-            </label>
-            <input
-              id="set-sac-code"
-              type="text"
-              value={form.sac_code}
-              onChange={(e) => updateField('sac_code', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="set-pos" className="block text-slate-300 mb-1">
-              Place of Supply
-            </label>
-            <input
-              id="set-pos"
-              type="text"
-              value={form.place_of_supply}
-              onChange={(e) => updateField('place_of_supply', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-invoice-prefix" className="block text-slate-300 mb-1">
-              Invoice Prefix
-            </label>
-            <input
-              id="set-invoice-prefix"
-              type="text"
-              value={form.invoice_prefix}
-              onChange={(e) => updateField('invoice_prefix', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-cn-prefix" className="block text-slate-300 mb-1">
-              Credit Note Prefix
-            </label>
-            <input
-              id="set-cn-prefix"
-              type="text"
-              value={form.credit_note_prefix}
-              onChange={(e) => updateField('credit_note_prefix', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="set-agg-prefix" className="block text-slate-300 mb-1">
-              Aggregator Prefix
-            </label>
-            <input
-              id="set-agg-prefix"
-              type="text"
-              value={form.aggregator_prefix}
-              onChange={(e) => updateField('aggregator_prefix', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-cutoff-hour" className="block text-slate-300 mb-1">
-              Business Day Cutoff Hour (0–23)
-            </label>
-            <input
-              id="set-cutoff-hour"
-              type="number"
-              min="0"
-              max="23"
-              step="1"
-              value={form.business_day_cutoff_hour}
-              onChange={(e) => updateField('business_day_cutoff_hour', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-printer-name" className="block text-slate-300 mb-1">
-              Windows Printer Name
-            </label>
-            <input
-              id="set-printer-name"
-              type="text"
-              value={form.printer_name}
-              onChange={(e) => updateField('printer_name', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-
-          <div>
-            <label className="block text-slate-300 mb-1">Currency Symbol (Receipt & UI)</label>
-            <div className="flex gap-2">
-              {(['Rs.', '₹'] as const).map((sym) => (
-                <button
-                  key={sym}
-                  type="button"
-                  onClick={() => updateField('currency_symbol', sym)}
-                  className={`flex-1 py-2 rounded-lg border font-bold ${
-                    form.currency_symbol === sym
-                      ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                      : 'border-slate-700 bg-slate-950 text-slate-300'
-                  }`}
-                >
-                  {sym}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="set-logo-path" className="block text-slate-300 mb-1">
-              1-Bit Monochrome BMP Logo Path
-            </label>
-            <div className="flex gap-1.5">
-              <input
-                id="set-logo-path"
-                type="text"
-                value={form.logo_path}
-                onChange={(e) => updateField('logo_path', e.target.value)}
-                placeholder="C:\RetroPOS\logo.bmp"
-                className="flex-1 min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-              />
-              <button
-                type="button"
-                aria-label="Browse logo file"
-                onClick={() => void handleBrowseLogo()}
-                className="px-3 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200"
-              >
-                <FolderOpen className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="set-backup-retention" className="block text-slate-300 mb-1">
-              Backup Retention (Days)
-            </label>
-            <input
-              id="set-backup-retention"
-              type="number"
-              min="1"
-              step="1"
-              value={form.backup_retention_days}
-              onChange={(e) => updateField('backup_retention_days', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-
-          <div className="md:col-span-3">
-            <label htmlFor="set-backup-dir" className="block text-slate-300 mb-1">
-              SQLite Backup Folder
-            </label>
-            <div className="flex gap-1.5">
-              <input
-                id="set-backup-dir"
-                type="text"
-                value={form.backup_dir}
-                onChange={(e) => updateField('backup_dir', e.target.value)}
-                className="flex-1 min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-              />
-              <button
-                type="button"
-                aria-label="Browse backup folder"
-                onClick={() => void handleBrowseBackupDir()}
-                className="px-3 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200"
-              >
-                <FolderOpen className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="set-relay-url" className="block text-slate-300 mb-1">
-              WhatsApp Relay URL
-            </label>
-            <input
-              id="set-relay-url"
-              type="text"
-              value={form.relay_url}
-              onChange={(e) => updateField('relay_url', e.target.value)}
-              placeholder="https://relay.example.com"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-relay-secret" className="block text-slate-300 mb-1">
-              WhatsApp Relay Secret
-            </label>
-            <div className="flex gap-1.5">
-              <input
-                id="set-relay-secret"
-                type={showRelaySecret ? 'text' : 'password'}
-                value={form.relay_secret}
-                onChange={(e) => updateField('relay_secret', e.target.value)}
-                className="flex-1 min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-              />
-              <button
-                type="button"
-                aria-label={showRelaySecret ? 'Hide relay secret' : 'Show relay secret'}
-                onClick={() => setShowRelaySecret((prev) => !prev)}
-                className="px-3 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200"
-              >
-                {showRelaySecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-          <div>
-            <label htmlFor="set-whatsapp-template" className="block text-slate-300 mb-1">
-              WhatsApp Template Name
-            </label>
-            <input
-              id="set-whatsapp-template"
-              type="text"
-              value={form.whatsapp_template_name}
-              onChange={(e) => updateField('whatsapp_template_name', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* Menu Importer & CRUD */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-white">Menu Management & Importer</h2>
-            <p className="text-xs text-slate-400">
-              {catalog.categories.length} categories • {catalog.items.length} menu items •{' '}
-              {catalog.addons.length} add-ons loaded.
-            </p>
+          <div className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{errorBanner}</span>
           </div>
           <button
             type="button"
-            onClick={() => void handleImportMenuFile()}
-            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950 flex items-center gap-1.5"
+            aria-label="Dismiss error"
+            onClick={() => setErrorBanner(null)}
+            className="text-[#C62828] hover:text-[#2B1E16] p-0.5"
           >
-            <Upload className="w-4 h-4" /> Import Menu JSON / CSV
+            <X className="w-4 h-4" />
           </button>
         </div>
+      )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
-          {/* Quick Add Category */}
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2.5">
-            <h3 className="font-bold text-slate-200">Quick Add Category</h3>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                aria-label="New category name"
-                value={newCategoryName}
-                onChange={(e) => setNewCategoryName(e.target.value)}
-                placeholder="Category name"
-                className="flex-1 min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
-              />
-              <button
-                type="button"
-                disabled={!newCategoryName.trim()}
-                onClick={() =>
-                  setOwnerActionModal({
-                    title: 'Add / Update Category',
-                    description: `Create category "${newCategoryName.trim()}"`,
-                    confirmLabel: 'Save Category',
-                    onConfirm: async (pin) => {
-                      await window.posApi.upsertCategory({
-                        name: newCategoryName.trim(),
-                        ownerPin: pin,
-                      });
-                      setNewCategoryName('');
-                      await onCatalogUpdated();
-                      setOwnerActionModal(null);
-                      onStatusMessage('Category saved');
-                    },
-                  })
-                }
-                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 font-semibold text-white"
-              >
-                Add
-              </button>
+      {/* TAB 1: Café & GST */}
+      {activeTab === 'cafe' && (
+        <div className="space-y-4">
+          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#2B1E16]">Café Identity &amp; GST Invoicing</h3>
+                <p className="text-xs text-[#6E5A4B]">
+                  Printed on 80mm thermal receipts, Credit Notes, and WhatsApp PDF bills.
+                </p>
+              </div>
+              <span className="rounded-full border border-[#E3D7C5] bg-[#F3EADA] px-3 py-1 text-[11px] font-medium text-[#6E5A4B] tabular-nums">
+                Operational Cutoff: {formatCutoffHour(form.business_day_cutoff_hour)}
+              </span>
             </div>
-          </div>
 
-          {/* Quick Add / Edit Menu Item */}
-          <div className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-bold text-slate-200">
-                {editingMenuItemId !== null ? 'Edit Menu Item' : 'Quick Add Menu Item'}
-              </h3>
-              {editingMenuItemId !== null && (
-                <button
-                  type="button"
-                  onClick={resetMenuItemForm}
-                  className="text-slate-400 hover:text-white underline"
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label htmlFor="set-restaurant-name" className="block font-medium text-[#6E5A4B] mb-1">
+                  Restaurant Name
+                </label>
+                <input
+                  id="set-restaurant-name"
+                  type="text"
+                  value={form.restaurant_name}
+                  onChange={(e) => updateField('restaurant_name', e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label htmlFor="set-phone" className="block font-medium text-[#6E5A4B] mb-1">
+                  Phone
+                </label>
+                <input
+                  id="set-phone"
+                  type="text"
+                  value={form.phone}
+                  onChange={(e) => updateField('phone', e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label htmlFor="set-address" className="block font-medium text-[#6E5A4B] mb-1">
+                  Address
+                </label>
+                <input
+                  id="set-address"
+                  type="text"
+                  value={form.address}
+                  onChange={(e) => updateField('address', e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="set-gstin" className="block font-medium text-[#6E5A4B] mb-1">
+                  GSTIN
+                </label>
+                <input
+                  id="set-gstin"
+                  type="text"
+                  value={form.gstin}
+                  onChange={(e) => updateField('gstin', e.target.value)}
+                  className={`${inputCls} font-mono tabular-nums`}
+                />
+              </div>
+              <div>
+                <label htmlFor="set-fssai" className="block font-medium text-[#6E5A4B] mb-1">
+                  FSSAI License
+                </label>
+                <input
+                  id="set-fssai"
+                  type="text"
+                  value={form.fssai_license}
+                  onChange={(e) => updateField('fssai_license', e.target.value)}
+                  className={`${inputCls} font-mono tabular-nums`}
+                />
+              </div>
+              <div>
+                <label htmlFor="set-sac-code" className="block font-medium text-[#6E5A4B] mb-1">
+                  SAC Code
+                </label>
+                <input
+                  id="set-sac-code"
+                  type="text"
+                  value={form.sac_code}
+                  onChange={(e) => updateField('sac_code', e.target.value)}
+                  className={`${inputCls} font-mono tabular-nums`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="set-pos" className="block font-medium text-[#6E5A4B] mb-1">
+                  Place of Supply
+                </label>
+                <input
+                  id="set-pos"
+                  type="text"
+                  value={form.place_of_supply}
+                  onChange={(e) => updateField('place_of_supply', e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label htmlFor="set-invoice-prefix" className="block font-medium text-[#6E5A4B] mb-1">
+                  Invoice Prefix
+                </label>
+                <input
+                  id="set-invoice-prefix"
+                  type="text"
+                  value={form.invoice_prefix}
+                  onChange={(e) => updateField('invoice_prefix', e.target.value)}
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+              <div>
+                <label htmlFor="set-cn-prefix" className="block font-medium text-[#6E5A4B] mb-1">
+                  Credit Note Prefix
+                </label>
+                <input
+                  id="set-cn-prefix"
+                  type="text"
+                  value={form.credit_note_prefix}
+                  onChange={(e) => updateField('credit_note_prefix', e.target.value)}
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="set-agg-prefix" className="block font-medium text-[#6E5A4B] mb-1">
+                  Aggregator Prefix
+                </label>
+                <input
+                  id="set-agg-prefix"
+                  type="text"
+                  value={form.aggregator_prefix}
+                  onChange={(e) => updateField('aggregator_prefix', e.target.value)}
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+              <div>
+                <label htmlFor="set-cutoff-hour" className="block font-medium text-[#6E5A4B] mb-1">
+                  Business Day Cutoff Hour (0–23)
+                </label>
+                <input
+                  id="set-cutoff-hour"
+                  type="text"
+                  inputMode="numeric"
+                  value={form.business_day_cutoff_hour}
+                  onChange={(e) => updateField('business_day_cutoff_hour', e.target.value)}
+                  className={`${inputCls} tabular-nums`}
+                />
+                <p className="mt-1 text-[11px] text-[#6E5A4B]">
+                  Orders before {formatCutoffHour(form.business_day_cutoff_hour)} count toward the
+                  previous business day.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#2B1E16]">
+                  WhatsApp Cloud Relay (Phase 2)
+                </h3>
+                <p className="text-xs text-[#6E5A4B]">
+                  Automated PDF receipt delivery endpoint and shared secret.
+                </p>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  ownerSettingsStatus === 'loaded'
+                    ? 'bg-[#2E7D4F]/10 text-[#2E7D4F]'
+                    : ownerSettingsStatus === 'loading'
+                      ? 'bg-[#D98A1F]/15 text-[#2B1E16]'
+                      : 'bg-[#C62828]/10 text-[#C62828]'
+                }`}
+              >
+                {ownerSettingsStatus === 'loaded'
+                  ? 'Relay Secret Loaded'
+                  : ownerSettingsStatus === 'loading'
+                    ? 'Loading Relay Secret...'
+                    : 'Secret Preserved (Reload Required)'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label htmlFor="set-relay-url" className="block font-medium text-[#6E5A4B] mb-1">
+                  WhatsApp Relay URL
+                </label>
+                <input
+                  id="set-relay-url"
+                  type="text"
+                  value={form.relay_url}
+                  onChange={(e) => updateField('relay_url', e.target.value)}
+                  placeholder="https://relay.example.com"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label htmlFor="set-relay-secret" className="block font-medium text-[#6E5A4B] mb-1">
+                  WhatsApp Relay Secret
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    id="set-relay-secret"
+                    type={showRelaySecret ? 'text' : 'password'}
+                    value={form.relay_secret}
+                    onChange={(e) => updateField('relay_secret', e.target.value)}
+                    placeholder={
+                      ownerSettingsStatus === 'loading' ? 'Loading secret...' : 'Enter relay secret'
+                    }
+                    className={`${inputCls} flex-1 min-w-0`}
+                  />
+                  <button
+                    type="button"
+                    aria-label={showRelaySecret ? 'Hide relay secret' : 'Show relay secret'}
+                    onClick={() => setShowRelaySecret((prev) => !prev)}
+                    className="px-3 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[#2B1E16]"
+                  >
+                    {showRelaySecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="set-whatsapp-template"
+                  className="block font-medium text-[#6E5A4B] mb-1"
                 >
-                  Cancel Edit
-                </button>
+                  WhatsApp Template Name
+                </label>
+                <input
+                  id="set-whatsapp-template"
+                  type="text"
+                  value={form.whatsapp_template_name}
+                  onChange={(e) => updateField('whatsapp_template_name', e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: Menu Import & Photos */}
+      {activeTab === 'menu' && (
+        <div className="space-y-4">
+          {/* Monochrome BMP Receipt Logo */}
+          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-4 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#2B1E16]">Thermal Receipt Logo (1-Bit BMP)</h3>
+                <p className="text-xs text-[#6E5A4B]">
+                  Select a 1-bit monochrome <code>.bmp</code> logo for the top of 80mm ATPOS bills (remember to click Save Settings).
+                </p>
+              </div>
+              {form.logo_path.trim() && (
+                <span className="rounded-full bg-[#2E7D4F]/10 border border-[#2E7D4F]/30 px-2.5 py-0.5 text-[11px] font-semibold text-[#2E7D4F]">
+                  BMP Logo Configured
+                </span>
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div>
-                <label htmlFor="menu-cat-select" className="block text-[11px] text-slate-400 mb-1">
-                  Category
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="w-12 h-12 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] flex items-center justify-center shrink-0 overflow-hidden">
+                {form.logo_path.trim() ? (
+                  <span className="text-[10px] font-bold text-[#2B1E16] text-center px-1">
+                    BMP
+                  </span>
+                ) : (
+                  <ImageIcon className="w-5 h-5 text-[#6E5A4B]" />
+                )}
+              </div>
+              <div className="flex-1 min-w-[220px]">
+                <label htmlFor="set-logo-path" className="block font-medium text-[#6E5A4B] mb-1">
+                  1-Bit Monochrome BMP Logo Path
                 </label>
+                <div className="flex gap-1.5">
+                  <input
+                    id="set-logo-path"
+                    type="text"
+                    value={form.logo_path}
+                    onChange={(e) => updateField('logo_path', e.target.value)}
+                    placeholder="C:\RetroPOS\logo.bmp"
+                    className={`${inputCls} flex-1 min-w-0`}
+                  />
+                  <button
+                    type="button"
+                    aria-label="Browse logo file"
+                    onClick={() => void handleBrowseLogo()}
+                    className="px-3 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[#2B1E16] font-semibold inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-4 h-4" /> Browse
+                  </button>
+                  {form.logo_path.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => updateField('logo_path', '')}
+                      className="px-3 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-[#6E5A4B] font-semibold"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Menu Management & Importer */}
+          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#2B1E16]">Menu Management &amp; Importer</h3>
+                <p className="text-xs text-[#6E5A4B] tabular-nums">
+                  {catalog.categories.length} categories • {catalog.items.length} menu items •{' '}
+                  {catalog.addons.length} add-ons loaded.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleImportMenuFile()}
+                className="px-3.5 py-2 rounded-lg bg-[#D98A1F] hover:bg-[#C27816] text-xs font-bold text-[#FFFFFF] flex items-center gap-1.5"
+              >
+                <Upload className="w-4 h-4" /> Import Menu JSON / CSV
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+              {/* Quick Add Category */}
+              <div className="rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] p-4 space-y-2.5">
+                <h4 className="font-bold text-[#2B1E16]">Quick Add Category</h4>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    aria-label="New category name"
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    placeholder="Category name"
+                    className={`${inputCls} flex-1 min-w-0`}
+                  />
+                  <button
+                    type="button"
+                    disabled={!newCategoryName.trim()}
+                    onClick={() =>
+                      setOwnerActionModal({
+                        title: 'Add / Update Category',
+                        description: `Create category "${newCategoryName.trim()}"`,
+                        confirmLabel: 'Save Category',
+                        onConfirm: async (pin) => {
+                          await window.posApi.upsertCategory({
+                            name: newCategoryName.trim(),
+                            ownerPin: pin,
+                          });
+                          setNewCategoryName('');
+                          await onCatalogUpdated();
+                          setOwnerActionModal(null);
+                          onStatusMessage('Category saved');
+                        },
+                      })
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-[#2B1E16] hover:bg-[#3F2D22] disabled:opacity-40 font-semibold text-[#FFFFFF]"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Add / Edit Menu Item */}
+              <div className="lg:col-span-2 rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-bold text-[#2B1E16]">
+                    {editingMenuItemId !== null ? 'Edit Menu Item' : 'Quick Add Menu Item'}
+                  </h4>
+                  {editingMenuItemId !== null && (
+                    <button
+                      type="button"
+                      onClick={resetMenuItemForm}
+                      className="text-[#6E5A4B] hover:text-[#2B1E16] underline"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div>
+                    <label htmlFor="menu-cat-select" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                      Category
+                    </label>
+                    <select
+                      id="menu-cat-select"
+                      value={menuItemCatId}
+                      onChange={(e) => setMenuItemCatId(Number(e.target.value))}
+                      className={inputCls}
+                    >
+                      {catalog.categories.length === 0 && <option value={0}>No categories</option>}
+                      {catalog.categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="menu-item-name" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                      Item Name
+                    </label>
+                    <input
+                      id="menu-item-name"
+                      type="text"
+                      value={menuItemName}
+                      onChange={(e) => setMenuItemName(e.target.value)}
+                      placeholder="Item name"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="menu-item-code" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                      Short Code
+                    </label>
+                    <input
+                      id="menu-item-code"
+                      type="text"
+                      value={menuItemShortCode}
+                      onChange={(e) => setMenuItemShortCode(e.target.value)}
+                      placeholder="e.g. CCF"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="menu-item-stock" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                      Linked Stock Item
+                    </label>
+                    <select
+                      id="menu-item-stock"
+                      value={menuItemStockItemId}
+                      onChange={(e) => setMenuItemStockItemId(e.target.value)}
+                      className={inputCls}
+                    >
+                      <option value="">None (Manual / No Link)</option>
+                      {inventoryItems.map((inv) => (
+                        <option key={inv.id} value={String(inv.id)}>
+                          {inv.name} ({inv.tracking_mode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="menu-dinein-price" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                      Dine-In ({currencySymbol})
+                    </label>
+                    <input
+                      id="menu-dinein-price"
+                      type="text"
+                      inputMode="decimal"
+                      value={menuItemDineInRs}
+                      onChange={(e) => setMenuItemDineInRs(e.target.value)}
+                      placeholder="Dine-In"
+                      className={`${inputCls} tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="menu-takeaway-price"
+                      className="block text-[11px] font-medium text-[#6E5A4B] mb-1"
+                    >
+                      Takeaway ({currencySymbol})
+                    </label>
+                    <input
+                      id="menu-takeaway-price"
+                      type="text"
+                      inputMode="decimal"
+                      value={menuItemTakeawayRs}
+                      onChange={(e) => setMenuItemTakeawayRs(e.target.value)}
+                      placeholder="Optional"
+                      className={`${inputCls} tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="menu-swiggy-price" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                      Swiggy ({currencySymbol})
+                    </label>
+                    <input
+                      id="menu-swiggy-price"
+                      type="text"
+                      inputMode="decimal"
+                      value={menuItemSwiggyRs}
+                      onChange={(e) => setMenuItemSwiggyRs(e.target.value)}
+                      placeholder="Optional"
+                      className={`${inputCls} tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="menu-zomato-price" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                      Zomato ({currencySymbol})
+                    </label>
+                    <input
+                      id="menu-zomato-price"
+                      type="text"
+                      inputMode="decimal"
+                      value={menuItemZomatoRs}
+                      onChange={(e) => setMenuItemZomatoRs(e.target.value)}
+                      placeholder="Optional"
+                      className={`${inputCls} tabular-nums`}
+                    />
+                  </div>
+                </div>
+
+                {/* Veg / Non-Veg Toggle */}
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-[11px] font-medium text-[#6E5A4B]">Dietary Tag:</span>
+                  <div className="inline-flex rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setMenuItemIsVeg(true)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1.5 ${
+                        menuItemIsVeg
+                          ? 'bg-[#2E7D4F]/15 text-[#2E7D4F]'
+                          : 'text-[#6E5A4B]'
+                      }`}
+                    >
+                      <span className="w-2 h-2 rounded-full bg-[#2E7D4F]" /> Veg
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMenuItemIsVeg(false)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1.5 ${
+                        !menuItemIsVeg
+                          ? 'bg-[#C62828]/15 text-[#C62828]'
+                          : 'text-[#6E5A4B]'
+                      }`}
+                    >
+                      <span className="w-2 h-2 rounded-full bg-[#C62828]" /> Non-Veg
+                    </button>
+                  </div>
+                </div>
+
+                {catalog.addons.length > 0 && (
+                  <div>
+                    <div className="text-[11px] font-medium text-[#6E5A4B] mb-1.5">Allowed Add-ons</div>
+                    <div className="flex flex-wrap gap-2">
+                      {catalog.addons.map((addon) => {
+                        const checked = menuItemAddonIds.includes(addon.id);
+                        return (
+                          <label
+                            key={addon.id}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 cursor-pointer ${
+                              checked
+                                ? 'border-[#D98A1F] bg-[#D98A1F]/15 text-[#2B1E16] font-semibold'
+                                : 'border-[#E3D7C5] bg-[#FFFFFF] text-[#6E5A4B]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleMenuItemAddon(addon.id)}
+                              className="accent-[#D98A1F]"
+                            />
+                            <span>
+                              {addon.name} ({formatCurrency(addon.price_paise, currencySymbol)})
+                              {addon.is_global ? ' • Global' : ''}
+                              {!addon.is_active ? ' (Inactive)' : ''}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-3">
+                  {!menuItemName.trim() && (
+                    <span className="text-[11px] text-[#6E5A4B]">
+                      Enter an item name to enable saving.
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!menuItemName.trim()}
+                    onClick={handleSaveMenuItemClick}
+                    className="px-4 py-2 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-40 font-bold text-[#FFFFFF]"
+                  >
+                    {editingMenuItemId !== null ? 'Update Menu Item' : 'Add Menu Item'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Search, Filter & Pagination Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-1 min-w-[240px] items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-[#6E5A4B] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    aria-label="Search catalog items"
+                    value={menuSearch}
+                    onChange={(e) => setMenuSearch(e.target.value)}
+                    placeholder="Search by item name or short code..."
+                    className={`${inputCls} pl-8`}
+                  />
+                </div>
                 <select
-                  id="menu-cat-select"
-                  value={menuItemCatId}
-                  onChange={(e) => setMenuItemCatId(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
+                  aria-label="Filter menu by category"
+                  value={menuCategoryFilter}
+                  onChange={(e) => setMenuCategoryFilter(e.target.value)}
+                  className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-2.5 py-2 text-xs text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                 >
-                  {catalog.categories.length === 0 && <option value={0}>No categories</option>}
+                  <option value="ALL">All Categories ({catalog.items.length})</option>
                   {catalog.categories.map((c) => (
-                    <option key={c.id} value={c.id}>
+                    <option key={c.id} value={String(c.id)}>
                       {c.name}
                     </option>
                   ))}
                 </select>
               </div>
+
+              <div className="flex items-center gap-2 text-[#6E5A4B] tabular-nums">
+                <span>
+                  Showing {displayedMenuItems.length} of {filteredMenuItems.length}
+                </span>
+                {!showAllMenuItems && totalPages > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={safeMenuPage === 0}
+                      onClick={() => setMenuPage((p) => Math.max(0, p - 1))}
+                      className="px-2.5 py-1 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-40 text-[#2B1E16]"
+                    >
+                      Prev
+                    </button>
+                    <span>
+                      Page {safeMenuPage + 1} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeMenuPage >= totalPages - 1}
+                      onClick={() => setMenuPage((p) => Math.min(totalPages - 1, p + 1))}
+                      className="px-2.5 py-1 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-40 text-[#2B1E16]"
+                    >
+                      Next
+                    </button>
+                  </>
+                )}
+                {filteredMenuItems.length > MENU_PAGE_SIZE && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllMenuItems((prev) => !prev)}
+                    className="px-2.5 py-1 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[#2B1E16] font-semibold"
+                  >
+                    {showAllMenuItems ? 'Paginate (50/page)' : `Show All (${filteredMenuItems.length})`}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Menu items table with Photos, Veg/Non-Veg & Separate Swiggy/Zomato Columns */}
+            <div className="max-h-96 overflow-auto rounded-lg border border-[#E3D7C5]">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 z-10 bg-[#F3EADA] text-[#6E5A4B] border-b border-[#E3D7C5] font-semibold">
+                  <tr>
+                    <th scope="col" className="px-3 py-2">Photo</th>
+                    <th scope="col" className="px-3 py-2">Code</th>
+                    <th scope="col" className="px-3 py-2">Name</th>
+                    <th scope="col" className="px-3 py-2 text-right">Dine-In</th>
+                    <th scope="col" className="px-3 py-2 text-right">Takeaway</th>
+                    <th scope="col" className="px-3 py-2 text-right">Swiggy</th>
+                    <th scope="col" className="px-3 py-2 text-right">Zomato</th>
+                    <th scope="col" className="px-3 py-2 text-right">Status</th>
+                    <th scope="col" className="px-3 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E3D7C5]">
+                  {displayedMenuItems.map((item) => {
+                    const linkedStock = item.stock_item_id
+                      ? inventoryById.get(item.stock_item_id)
+                      : undefined;
+                    const photoUrl = item.photo_path ? photoUrlsByPath[item.photo_path] : undefined;
+                    const inactiveVariants = item.variants.filter((v) => !v.is_active).length;
+                    const isPhotoBusy = photoBusyItemId === item.id;
+
+                    return (
+                      <tr key={item.id} className="hover:bg-[#F3EADA]/40">
+                        <td className="px-3 py-2">
+                          <div className="flex items-center gap-1.5">
+                            <div className="w-9 h-9 rounded border border-[#E3D7C5] bg-[#FBF6EE] flex items-center justify-center overflow-hidden shrink-0">
+                              {photoUrl ? (
+                                <img
+                                  src={photoUrl}
+                                  alt={item.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <ImageIcon className="w-4 h-4 text-[#6E5A4B]/60" />
+                              )}
+                            </div>
+                            <div className="flex flex-col gap-0.5">
+                              <button
+                                type="button"
+                                disabled={isPhotoBusy}
+                                onClick={() => void handleUploadItemPhoto(item)}
+                                className="px-1.5 py-0.5 rounded border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-[10px] font-semibold text-[#2B1E16] disabled:opacity-50"
+                              >
+                                {item.photo_path ? 'Replace' : 'Upload'}
+                              </button>
+                              {item.photo_path && (
+                                <button
+                                  type="button"
+                                  disabled={isPhotoBusy}
+                                  onClick={() => void handleRemoveItemPhoto(item)}
+                                  className="px-1.5 py-0.5 rounded border border-[#C62828]/30 bg-[#C62828]/10 hover:bg-[#C62828]/20 text-[10px] font-semibold text-[#C62828] inline-flex items-center gap-0.5 disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-2.5 h-2.5" /> Remove
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[#6E5A4B] tabular-nums">
+                          {item.short_code ?? '—'}
+                        </td>
+                        <td className="px-3 py-2 text-[#2B1E16]">
+                          <div className="font-semibold flex items-center gap-1.5">
+                            <span
+                              aria-label={item.is_veg === false ? 'Non-Veg' : 'Veg'}
+                              className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                                item.is_veg === false ? 'bg-[#C62828]' : 'bg-[#2E7D4F]'
+                              }`}
+                            />
+                            <span>{item.name}</span>
+                          </div>
+                          {(linkedStock || item.variants.length > 0) && (
+                            <div className="text-[10px] text-[#6E5A4B] tabular-nums">
+                              {linkedStock ? `Stock: ${linkedStock.name}` : ''}
+                              {linkedStock && item.variants.length > 0 ? ' • ' : ''}
+                              {item.variants.length > 0
+                                ? `${item.variants.length} variants${
+                                    inactiveVariants > 0 ? ` (${inactiveVariants} inactive)` : ''
+                                  }`
+                                : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {formatCurrency(item.dine_in_price_paise, currencySymbol)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {formatCurrency(item.takeaway_price_paise, currencySymbol)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {formatCurrency(item.swiggy_price_paise, currencySymbol)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {formatCurrency(item.zomato_price_paise, currencySymbol)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOwnerActionModal({
+                                title: 'Toggle Item Availability',
+                                description: `Mark "${item.name}" as ${
+                                  item.is_available ? 'Sold Out' : 'In Stock'
+                                }?`,
+                                confirmLabel: 'Confirm',
+                                onConfirm: async (pin) => {
+                                  const nextAvail = !item.is_available;
+                                  await window.posApi.toggleMenuItemAvailability(
+                                    item.id,
+                                    nextAvail,
+                                    pin,
+                                  );
+                                  await onCatalogUpdated();
+                                  setOwnerActionModal(null);
+                                  onStatusMessage(
+                                    `"${item.name}" marked ${nextAvail ? 'In Stock' : 'Sold Out'}`,
+                                  );
+                                },
+                              })
+                            }
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              item.is_available
+                                ? 'bg-[#2E7D4F]/15 border-[#2E7D4F]/30 text-[#2E7D4F]'
+                                : 'bg-[#C62828]/15 border-[#C62828]/30 text-[#C62828]'
+                            }`}
+                          >
+                            {item.is_available ? 'Available' : 'Unavailable'}
+                          </button>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <div className="inline-flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => startEditMenuItem(item)}
+                              className="px-2 py-1 rounded border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[#2B1E16] font-semibold inline-flex items-center gap-1"
+                            >
+                              <Pencil className="w-3 h-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openVariantManager(item)}
+                              className="px-2 py-1 rounded border border-[#D98A1F]/40 bg-[#D98A1F]/15 hover:bg-[#D98A1F]/25 text-[#2B1E16] font-semibold inline-flex items-center gap-1"
+                            >
+                              <Layers className="w-3 h-3" /> Variants ({item.variants.length})
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {displayedMenuItems.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="px-3 py-8 text-center text-[#6E5A4B]">
+                        {catalog.items.length === 0 ? (
+                          'No menu items loaded yet.'
+                        ) : (
+                          <div className="flex flex-col items-center gap-2.5">
+                            <span>No menu items match the current search/filter.</span>
+                            {(menuSearch.trim() || menuCategoryFilter !== 'ALL') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMenuSearch('');
+                                  setMenuCategoryFilter('ALL');
+                                }}
+                                className="px-3 py-1.5 rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] text-xs font-semibold text-[#2B1E16]"
+                              >
+                                Clear filters
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Add-ons Management */}
+            <div className="rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-bold text-[#2B1E16]">
+                  {editingAddonId !== null ? 'Edit Add-on' : 'Add-ons Management'}
+                </h4>
+                {editingAddonId !== null && (
+                  <button
+                    type="button"
+                    onClick={resetAddonForm}
+                    className="text-[#6E5A4B] hover:text-[#2B1E16] underline"
+                  >
+                    Cancel Add-on Edit
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
+                <div>
+                  <label htmlFor="addon-name-input" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                    Add-on Name
+                  </label>
+                  <input
+                    id="addon-name-input"
+                    type="text"
+                    value={addonName}
+                    onChange={(e) => setAddonName(e.target.value)}
+                    placeholder="e.g. Extra Cheese"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="addon-price-input" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                    Price ({currencySymbol})
+                  </label>
+                  <input
+                    id="addon-price-input"
+                    type="text"
+                    inputMode="decimal"
+                    value={addonPriceRs}
+                    onChange={(e) => setAddonPriceRs(e.target.value)}
+                    className={`${inputCls} tabular-nums`}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="addon-stock-select" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
+                    Linked Stock Item
+                  </label>
+                  <select
+                    id="addon-stock-select"
+                    value={addonStockItemId}
+                    onChange={(e) => setAddonStockItemId(e.target.value)}
+                    className={inputCls}
+                  >
+                    <option value="">None</option>
+                    {inventoryItems.map((inv) => (
+                      <option key={inv.id} value={String(inv.id)}>
+                        {inv.name} ({inv.tracking_mode})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1.5 py-1">
+                  <label className="inline-flex items-center gap-1.5 text-[#2B1E16]">
+                    <input
+                      type="checkbox"
+                      checked={addonIsGlobal}
+                      onChange={(e) => setAddonIsGlobal(e.target.checked)}
+                      className="accent-[#D98A1F]"
+                    />
+                    Global add-on
+                  </label>
+                  {editingAddonId !== null && (
+                    <label className="inline-flex items-center gap-1.5 text-[#2B1E16]">
+                      <input
+                        type="checkbox"
+                        checked={addonIsActive}
+                        onChange={(e) => setAddonIsActive(e.target.checked)}
+                        className="accent-[#D98A1F]"
+                      />
+                      Active
+                    </label>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    disabled={!addonName.trim()}
+                    onClick={handleSaveAddonClick}
+                    className="w-full px-3 py-2 rounded-lg bg-[#2B1E16] hover:bg-[#3F2D22] disabled:opacity-40 font-semibold text-[#FFFFFF]"
+                  >
+                    {editingAddonId !== null ? 'Update Add-on' : 'Save Add-on'}
+                  </button>
+                  {!addonName.trim() && (
+                    <p className="text-[11px] text-[#6E5A4B]">Enter an add-on name to save.</p>
+                  )}
+                </div>
+              </div>
+
+              {catalog.addons.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {catalog.addons.map((addon) => {
+                    const stock = addon.stock_item_id
+                      ? inventoryById.get(addon.stock_item_id)
+                      : undefined;
+                    return (
+                      <div
+                        key={addon.id}
+                        className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
+                          addon.is_active
+                            ? 'border-[#E3D7C5] bg-[#FFFFFF]'
+                            : 'border-[#C62828]/30 bg-[#C62828]/5 opacity-80'
+                        }`}
+                      >
+                        <span className="text-[#2B1E16] font-medium">{addon.name}</span>
+                        <span className="text-[#2E7D4F] font-semibold tabular-nums">
+                          {formatCurrency(addon.price_paise, currencySymbol)}
+                        </span>
+                        {addon.is_global && (
+                          <span className="rounded bg-[#2E7D4F]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#2E7D4F]">
+                            Global
+                          </span>
+                        )}
+                        {!addon.is_active && (
+                          <span className="rounded bg-[#C62828]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#C62828]">
+                            (Inactive)
+                          </span>
+                        )}
+                        {stock && (
+                          <span className="text-[10px] text-[#6E5A4B]">Stock: {stock.name}</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => startEditAddon(addon)}
+                          className="text-[#B83B2A] hover:underline font-semibold"
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: ATPOS Printer & Status */}
+      {activeTab === 'printer' && (
+        <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#2B1E16]">
+                ATPOS HL-300 Windows Spooler &amp; Receipt Formatting
+              </h3>
+              <p className="text-xs text-[#6E5A4B]">
+                80mm USB thermal printer queue, live spooler status, receipt currency glyph, and test print.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={checkingPrinter}
+                onClick={() => void refreshPrinterStatus()}
+                className="px-3 py-2 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] disabled:opacity-50 text-xs font-semibold text-[#2B1E16] inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingPrinter ? 'animate-spin' : ''}`} />
+                Refresh Status
+              </button>
+              <button
+                type="button"
+                disabled={testingPrint}
+                onClick={() => void handleTestPrint()}
+                className="px-3.5 py-2 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-50 text-xs font-bold text-[#FFFFFF] flex items-center gap-1.5"
+              >
+                <Printer className="w-4 h-4" />
+                {testingPrint ? 'Printing...' : 'Test Print Bill + KOT'}
+              </button>
+            </div>
+          </div>
+
+          {/* Live Windows Spooler Status Card */}
+          <div className="rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-[#6E5A4B]">Live Spooler Status</div>
+              <div className="text-sm font-bold text-[#2B1E16]">
+                {printerStatus?.printerName ?? (form.printer_name || 'ATPOS HL-300')}
+              </div>
+              {printerStatus?.detail && (
+                <div className="text-xs text-[#6E5A4B]">{printerStatus.detail}</div>
+              )}
+            </div>
+
+            <div>
+              {checkingPrinter && !printerStatus ? (
+                <span className="rounded-full bg-[#F3EADA] border border-[#E3D7C5] px-3 py-1 text-xs font-semibold text-[#6E5A4B]">
+                  Checking Spooler...
+                </span>
+              ) : printerStatus?.status === 'READY' ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2E7D4F]/15 border border-[#2E7D4F]/30 px-3 py-1 text-xs font-bold text-[#2E7D4F]">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                </span>
+              ) : printerStatus?.status === 'VIRTUAL_PREVIEW' ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D98A1F]/15 border border-[#D98A1F]/40 px-3 py-1 text-xs font-bold text-[#2B1E16]">
+                  Virtual Preview
+                </span>
+              ) : printerStatus?.status === 'OFFLINE' || printerStatus?.status === 'NOT_FOUND' ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#C62828]/15 border border-[#C62828]/30 px-3 py-1 text-xs font-bold text-[#C62828]">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  {printerStatus.status === 'OFFLINE' ? 'Offline' : 'Not Found'}
+                </span>
+              ) : (
+                <span className="rounded-full bg-[#F3EADA] border border-[#E3D7C5] px-3 py-1 text-xs font-semibold text-[#6E5A4B]">
+                  Unknown
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div>
+              <label htmlFor="set-printer-name" className="block font-medium text-[#6E5A4B] mb-1">
+                Windows Printer Queue Name
+              </label>
+              <input
+                id="set-printer-name"
+                type="text"
+                value={form.printer_name}
+                onChange={(e) => updateField('printer_name', e.target.value)}
+                className={inputCls}
+              />
+              <p className="mt-1 text-[11px] text-[#6E5A4B]">
+                Must match the exact Windows Raw Print Spooler queue name (default: ATPOS HL-300).
+              </p>
+            </div>
+
+            <div>
+              <span className="block font-medium text-[#6E5A4B] mb-1">
+                Receipt Currency Symbol (Thermal ESC/POS &amp; PDF)
+              </span>
+              <div className="flex gap-2">
+                {(['Rs.', '₹'] as const).map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => updateField('currency_symbol', sym)}
+                    className={`flex-1 py-2 rounded-lg border font-bold text-xs transition-colors ${
+                      form.currency_symbol === sym
+                        ? 'border-[#D98A1F] bg-[#D98A1F]/15 text-[#2B1E16]'
+                        : 'border-[#E3D7C5] bg-[#FFFFFF] text-[#6E5A4B] hover:bg-[#F3EADA]'
+                    }`}
+                  >
+                    {sym}
+                  </button>
+                ))}
+              </div>
+              {form.currency_symbol === '₹' && (
+                <p className="mt-1.5 rounded-lg border border-[#D98A1F]/40 bg-[#D98A1F]/10 px-2.5 py-1.5 text-[11px] text-[#2B1E16]">
+                  Note: Thermal ESC/POS printers typically cannot print the Unicode ₹ symbol and
+                  may substitute a blank or garbled character. Use <strong>Rs.</strong> for ATPOS
+                  HL-300 receipts; the POS screen always displays ₹.
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* TAB 4: Backups */}
+      {activeTab === 'backups' && (
+        <div className="space-y-4">
+          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <label htmlFor="menu-item-name" className="block text-[11px] text-slate-400 mb-1">
-                  Item Name
-                </label>
-                <input
-                  id="menu-item-name"
-                  type="text"
-                  value={menuItemName}
-                  onChange={(e) => setMenuItemName(e.target.value)}
-                  placeholder="Item name"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                />
+                <h3 className="text-sm font-bold text-[#2B1E16]">SQLite Rolling Backups</h3>
+                <p className="text-xs text-[#6E5A4B]">
+                  Atomic online snapshots via SQLite <code>.backup()</code> with configurable folder and retention.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={backingUp}
+                onClick={() => void handleBackupNow()}
+                className="px-4 py-2 rounded-lg bg-[#2E7D4F] hover:bg-[#256640] disabled:opacity-50 text-xs font-bold text-[#FFFFFF] flex items-center gap-1.5"
+              >
+                <DatabaseBackup className="w-4 h-4" />
+                {backingUp ? 'Backing Up...' : 'Run Backup Now'}
+              </button>
+            </div>
+
+            {/* Backup Status Summary */}
+            <div className="rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] p-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div>
+                <div className="text-[#6E5A4B] font-medium">Last Backup</div>
+                <div className="font-bold text-[#2B1E16] mt-0.5 tabular-nums">
+                  {checkingBackup && !backupStatus
+                    ? 'Checking...'
+                    : backupStatus?.lastBackupAt
+                      ? new Date(backupStatus.lastBackupAt).toLocaleString()
+                      : 'No backups found yet'}
+                </div>
               </div>
               <div>
-                <label htmlFor="menu-item-code" className="block text-[11px] text-slate-400 mb-1">
-                  Short Code
-                </label>
-                <input
-                  id="menu-item-code"
-                  type="text"
-                  value={menuItemShortCode}
-                  onChange={(e) => setMenuItemShortCode(e.target.value)}
-                  placeholder="e.g. CCF"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                />
+                <div className="text-[#6E5A4B] font-medium">Snapshots in Folder</div>
+                <div className="font-bold text-[#2B1E16] mt-0.5 tabular-nums">
+                  {backupStatus?.count ?? 0}
+                </div>
               </div>
               <div>
-                <label htmlFor="menu-item-stock" className="block text-[11px] text-slate-400 mb-1">
-                  Linked Stock Item
+                <div className="text-[#6E5A4B] font-medium">Latest File</div>
+                <div className="font-mono text-[11px] text-[#2B1E16] mt-0.5 truncate">
+                  {backupStatus?.lastBackupPath ?? '—'}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="md:col-span-2">
+                <label htmlFor="set-backup-dir" className="block font-medium text-[#6E5A4B] mb-1">
+                  SQLite Backup Folder
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    id="set-backup-dir"
+                    type="text"
+                    value={form.backup_dir}
+                    onChange={(e) => updateField('backup_dir', e.target.value)}
+                    placeholder="Leave blank for default userData backups folder"
+                    className={`${inputCls} flex-1 min-w-0`}
+                  />
+                  <button
+                    type="button"
+                    aria-label="Browse backup folder"
+                    onClick={() => void handleBrowseBackupDir()}
+                    className="px-3 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[#2B1E16] font-semibold inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-4 h-4" /> Browse
+                  </button>
+                  {form.backup_dir.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateField('backup_dir', '');
+                        void refreshBackupStatus('');
+                      }}
+                      className="px-3 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-[#6E5A4B] font-semibold"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="set-backup-retention"
+                  className="block font-medium text-[#6E5A4B] mb-1"
+                >
+                  Backup Retention (Days)
+                </label>
+                <input
+                  id="set-backup-retention"
+                  type="text"
+                  inputMode="numeric"
+                  value={form.backup_retention_days}
+                  onChange={(e) => updateField('backup_retention_days', e.target.value)}
+                  className={`${inputCls} tabular-nums`}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Launch Day Reset */}
+          <section className="rounded-lg border border-[#C62828]/35 bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-3 text-xs">
+            <h3 className="text-sm font-bold text-[#C62828]">Launch Day Reset</h3>
+            <p className="text-[#6E5A4B]">
+              Deletes all test orders, KOTs, payments, credit notes, and resets invoice/token
+              counters while preserving menu, settings, staff PINs, and inventory quantities.
+            </p>
+            <button
+              type="button"
+              onClick={() =>
+                setOwnerActionModal({
+                  title: 'Reset Test Orders for Launch Day',
+                  description:
+                    'This permanently clears all orders, KOTs, payments, and invoice counters. Menu, staff, settings, and inventory remain intact.',
+                  confirmLabel: 'Reset All Test Orders',
+                  onConfirm: async (pin) => {
+                    await window.posApi.resetTestOrdersForLaunchDay(pin);
+                    await onOpenOrdersUpdated?.();
+                    setOwnerActionModal(null);
+                    onStatusMessage('Test orders cleared & invoice counters reset for launch day');
+                  },
+                })
+              }
+              className="px-4 py-2.5 rounded-lg bg-[#C62828] hover:bg-[#A61E1E] text-xs font-bold text-[#FFFFFF] inline-flex items-center gap-1.5"
+            >
+              <RotateCcw className="w-4 h-4" /> Reset Test Orders for Launch Day
+            </button>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 5: Staff PINs */}
+      {activeTab === 'staff' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Cashier PIN Card */}
+          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-3 text-xs">
+            <div>
+              <h3 className="text-sm font-bold text-[#2B1E16]">Cashier PIN</h3>
+              <p className="text-[#6E5A4B] mt-0.5">
+                Used by counter staff to unlock billing, Orders, and Menu Availability.
+              </p>
+            </div>
+
+            {cashierUsers.length > 1 && (
+              <div>
+                <label htmlFor="cashier-user-select" className="block font-medium text-[#6E5A4B] mb-1">
+                  Select Cashier
                 </label>
                 <select
-                  id="menu-item-stock"
-                  value={menuItemStockItemId}
-                  onChange={(e) => setMenuItemStockItemId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
+                  id="cashier-user-select"
+                  value={cashierTarget?.id ?? 0}
+                  onChange={(e) => setCashierTargetId(Number(e.target.value))}
+                  className={inputCls}
                 >
-                  <option value="">None (Manual / No Link)</option>
-                  {inventoryItems.map((inv) => (
-                    <option key={inv.id} value={String(inv.id)}>
-                      {inv.name} ({inv.tracking_mode})
+                  {cashierUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.role})
                     </option>
                   ))}
                 </select>
               </div>
-
-              <div>
-                <label htmlFor="menu-dinein-price" className="block text-[11px] text-slate-400 mb-1">
-                  Dine-In ({currencySymbol})
-                </label>
-                <input
-                  id="menu-dinein-price"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={menuItemDineInRs}
-                  onChange={(e) => setMenuItemDineInRs(e.target.value)}
-                  placeholder="Dine-In"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="menu-takeaway-price"
-                  className="block text-[11px] text-slate-400 mb-1"
-                >
-                  Takeaway ({currencySymbol})
-                </label>
-                <input
-                  id="menu-takeaway-price"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={menuItemTakeawayRs}
-                  onChange={(e) => setMenuItemTakeawayRs(e.target.value)}
-                  placeholder="Optional"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                />
-              </div>
-              <div>
-                <label htmlFor="menu-swiggy-price" className="block text-[11px] text-slate-400 mb-1">
-                  Swiggy ({currencySymbol})
-                </label>
-                <input
-                  id="menu-swiggy-price"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={menuItemSwiggyRs}
-                  onChange={(e) => setMenuItemSwiggyRs(e.target.value)}
-                  placeholder="Optional"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                />
-              </div>
-              <div>
-                <label htmlFor="menu-zomato-price" className="block text-[11px] text-slate-400 mb-1">
-                  Zomato ({currencySymbol})
-                </label>
-                <input
-                  id="menu-zomato-price"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={menuItemZomatoRs}
-                  onChange={(e) => setMenuItemZomatoRs(e.target.value)}
-                  placeholder="Optional"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                />
-              </div>
-            </div>
-
-            {catalog.addons.length > 0 && (
-              <div>
-                <div className="text-[11px] text-slate-400 mb-1.5">Allowed Add-ons</div>
-                <div className="flex flex-wrap gap-2">
-                  {catalog.addons.map((addon) => {
-                    const checked = menuItemAddonIds.includes(addon.id);
-                    return (
-                      <label
-                        key={addon.id}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 cursor-pointer ${
-                          checked
-                            ? 'border-amber-500 bg-amber-500/15 text-amber-200'
-                            : 'border-slate-700 bg-slate-900 text-slate-300'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleMenuItemAddon(addon.id)}
-                          className="accent-amber-500"
-                        />
-                        <span>
-                          {addon.name} ({formatCurrency(addon.price_paise, currencySymbol)})
-                          {addon.is_global ? ' • Global' : ''}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
             )}
 
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={!menuItemName.trim()}
-                onClick={handleSaveMenuItemClick}
-                className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 font-bold text-slate-950"
-              >
-                {editingMenuItemId !== null ? 'Update Menu Item' : 'Add Menu Item'}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Search, Filter & Pagination Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-1 min-w-[240px] items-center gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                aria-label="Search catalog items"
-                value={menuSearch}
-                onChange={(e) => setMenuSearch(e.target.value)}
-                placeholder="Search by item name or short code..."
-                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 pl-8 pr-3 py-1.5 text-white"
-              />
-            </div>
-            <select
-              aria-label="Filter menu by category"
-              value={menuCategoryFilter}
-              onChange={(e) => setMenuCategoryFilter(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
-            >
-              <option value="ALL">All Categories ({catalog.items.length})</option>
-              {catalog.categories.map((c) => (
-                <option key={c.id} value={String(c.id)}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2 text-slate-300">
-            <span>
-              Showing {displayedMenuItems.length} of {filteredMenuItems.length}
-            </span>
-            {!showAllMenuItems && totalPages > 1 && (
-              <>
-                <button
-                  type="button"
-                  disabled={safeMenuPage === 0}
-                  onClick={() => setMenuPage((p) => Math.max(0, p - 1))}
-                  className="px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 disabled:opacity-40"
-                >
-                  Prev
-                </button>
-                <span>
-                  Page {safeMenuPage + 1} / {totalPages}
-                </span>
-                <button
-                  type="button"
-                  disabled={safeMenuPage >= totalPages - 1}
-                  onClick={() => setMenuPage((p) => Math.min(totalPages - 1, p + 1))}
-                  className="px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 disabled:opacity-40"
-                >
-                  Next
-                </button>
-              </>
-            )}
-            {filteredMenuItems.length > MENU_PAGE_SIZE && (
-              <button
-                type="button"
-                onClick={() => setShowAllMenuItems((prev) => !prev)}
-                className="px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold"
-              >
-                {showAllMenuItems ? 'Paginate (50/page)' : `Show All (${filteredMenuItems.length})`}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Menu availability & actions table */}
-        <div className="max-h-80 overflow-auto rounded-xl border border-slate-800">
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
-              <tr>
-                <th className="px-3 py-2">Code</th>
-                <th className="px-3 py-2">Name</th>
-                <th className="px-3 py-2 text-right">Dine-In</th>
-                <th className="px-3 py-2 text-right">Takeaway</th>
-                <th className="px-3 py-2 text-right">Swiggy/Zomato</th>
-                <th className="px-3 py-2 text-right">Status</th>
-                <th className="px-3 py-2 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {displayedMenuItems.map((item) => {
-                const linkedStock = item.stock_item_id
-                  ? inventoryById.get(item.stock_item_id)
-                  : undefined;
-                return (
-                  <tr key={item.id}>
-                    <td className="px-3 py-2 font-mono text-amber-300">{item.short_code ?? '-'}</td>
-                    <td className="px-3 py-2 text-white">
-                      <div>{item.name}</div>
-                      {(linkedStock || item.variants.length > 0) && (
-                        <div className="text-[10px] text-slate-400">
-                          {linkedStock ? `Stock: ${linkedStock.name}` : ''}
-                          {linkedStock && item.variants.length > 0 ? ' • ' : ''}
-                          {item.variants.length > 0 ? `${item.variants.length} variants` : ''}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      {formatCurrency(item.dine_in_price_paise, currencySymbol)}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      {formatCurrency(item.takeaway_price_paise, currencySymbol)}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      {formatCurrency(item.swiggy_price_paise, currencySymbol)}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOwnerActionModal({
-                            title: 'Toggle Item Availability',
-                            description: `Mark "${item.name}" as ${
-                              item.is_available ? 'Out of Stock' : 'Available'
-                            }?`,
-                            confirmLabel: 'Confirm',
-                            onConfirm: async (pin) => {
-                              await window.posApi.toggleMenuItemAvailability(
-                                item.id,
-                                !item.is_available,
-                                pin,
-                              );
-                              await onCatalogUpdated();
-                              setOwnerActionModal(null);
-                            },
-                          })
-                        }
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          item.is_available
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-rose-500/20 text-rose-300'
-                        }`}
-                      >
-                        {item.is_available ? 'Available' : 'Unavailable'}
-                      </button>
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <div className="inline-flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => startEditMenuItem(item)}
-                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 inline-flex items-center gap-1"
-                        >
-                          <Pencil className="w-3 h-3" /> Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openVariantManager(item)}
-                          className="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 inline-flex items-center gap-1"
-                        >
-                          <Layers className="w-3 h-3" /> Variants ({item.variants.length})
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {displayedMenuItems.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
-                    No menu items match the current search/filter.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Add-ons Management */}
-        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-bold text-slate-200">
-              {editingAddonId !== null ? 'Edit Add-on' : 'Add-ons Management'}
-            </h3>
-            {editingAddonId !== null && (
-              <button
-                type="button"
-                onClick={resetAddonForm}
-                className="text-slate-400 hover:text-white underline"
-              >
-                Cancel Add-on Edit
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
             <div>
-              <label htmlFor="addon-name-input" className="block text-[11px] text-slate-400 mb-1">
-                Add-on Name
+              <label htmlFor="cashier-new-pin" className="block font-medium text-[#6E5A4B] mb-1">
+                New Cashier PIN (4–8 digits)
               </label>
               <input
-                id="addon-name-input"
-                type="text"
-                value={addonName}
-                onChange={(e) => setAddonName(e.target.value)}
-                placeholder="e.g. Extra Cheese"
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
+                id="cashier-new-pin"
+                type="password"
+                inputMode="numeric"
+                value={cashierNewPin}
+                onChange={(e) => setCashierNewPin(e.target.value)}
+                placeholder="Enter 4–8 digit Cashier PIN"
+                className={inputCls}
               />
             </div>
+
             <div>
-              <label htmlFor="addon-price-input" className="block text-[11px] text-slate-400 mb-1">
-                Price ({currencySymbol})
+              <label htmlFor="cashier-confirm-pin" className="block font-medium text-[#6E5A4B] mb-1">
+                Confirm New Cashier PIN
               </label>
               <input
-                id="addon-price-input"
-                type="number"
-                min="0"
-                step="0.01"
-                value={addonPriceRs}
-                onChange={(e) => setAddonPriceRs(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
+                id="cashier-confirm-pin"
+                type="password"
+                inputMode="numeric"
+                value={cashierConfirmPin}
+                onChange={(e) => setCashierConfirmPin(e.target.value)}
+                placeholder="Re-enter Cashier PIN"
+                className={inputCls}
               />
             </div>
-            <div>
-              <label htmlFor="addon-stock-select" className="block text-[11px] text-slate-400 mb-1">
-                Linked Stock Item
-              </label>
-              <select
-                id="addon-stock-select"
-                value={addonStockItemId}
-                onChange={(e) => setAddonStockItemId(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-              >
-                <option value="">None</option>
-                {inventoryItems.map((inv) => (
-                  <option key={inv.id} value={String(inv.id)}>
-                    {inv.name} ({inv.tracking_mode})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5 py-1">
-              <label className="inline-flex items-center gap-1.5 text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={addonIsGlobal}
-                  onChange={(e) => setAddonIsGlobal(e.target.checked)}
-                  className="accent-amber-500"
-                />
-                Global add-on
-              </label>
-              {editingAddonId !== null && (
-                <label className="inline-flex items-center gap-1.5 text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={addonIsActive}
-                    onChange={(e) => setAddonIsActive(e.target.checked)}
-                    className="accent-amber-500"
-                  />
-                  Active
-                </label>
-              )}
-            </div>
-            <div>
-              <button
-                type="button"
-                disabled={!addonName.trim()}
-                onClick={handleSaveAddonClick}
-                className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 font-semibold text-white"
-              >
-                {editingAddonId !== null ? 'Update Add-on' : 'Save Add-on'}
-              </button>
-            </div>
-          </div>
 
-          {catalog.addons.length > 0 && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              {catalog.addons.map((addon) => {
-                const stock = addon.stock_item_id
-                  ? inventoryById.get(addon.stock_item_id)
-                  : undefined;
-                return (
-                  <div
-                    key={addon.id}
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5"
-                  >
-                    <span className="text-slate-200 font-medium">{addon.name}</span>
-                    <span className="text-amber-300">
-                      {formatCurrency(addon.price_paise, currencySymbol)}
-                    </span>
-                    {addon.is_global && (
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                        Global
-                      </span>
-                    )}
-                    {stock && (
-                      <span className="text-[10px] text-slate-400">Stock: {stock.name}</span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => startEditAddon(addon)}
-                      className="text-sky-300 hover:text-sky-200 font-semibold"
-                    >
-                      Edit
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </section>
+            {cashierNewPin && !PIN_RE.test(cashierNewPin) && (
+              <p className="text-[11px] font-medium text-[#C62828]">
+                Cashier PIN must be 4 to 8 digits.
+              </p>
+            )}
 
-      {/* Staff PINs & Launch-Day Reset */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-3 text-xs">
-          <h3 className="text-base font-bold text-white">Staff PIN Management</h3>
-          <div className="flex flex-wrap gap-2">
-            <select
-              aria-label="Select staff member"
-              value={pinTargetStaffId}
-              disabled={staffList.length === 0}
-              onChange={(e) => setPinTargetStaffId(Number(e.target.value))}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-50"
-            >
-              {staffList.length === 0 && <option value={0}>No active staff</option>}
-              {staffList.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.role})
-                </option>
-              ))}
-            </select>
-            <input
-              type="password"
-              inputMode="numeric"
-              value={newStaffPin}
-              onChange={(e) => setNewStaffPin(e.target.value)}
-              placeholder="New 4-8 digit PIN"
-              className="flex-1 min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
-            />
+            {PIN_RE.test(cashierNewPin) && !cashierConfirmPin && (
+              <p className="text-[11px] text-[#6E5A4B]">
+                Re-enter the new Cashier PIN to confirm.
+              </p>
+            )}
+
+            {cashierConfirmPin && cashierNewPin !== cashierConfirmPin && (
+              <p className="text-[11px] font-medium text-[#C62828]">
+                Cashier PINs do not match.
+              </p>
+            )}
+
             <button
               type="button"
-              disabled={!selectedStaffExists || !/^\d{4,8}$/.test(newStaffPin)}
-              onClick={() =>
-                setOwnerActionModal({
-                  title: 'Update Staff PIN',
-                  description: 'Authorize PIN update with current Owner PIN.',
-                  confirmLabel: 'Update PIN',
-                  onConfirm: async (pin) => {
-                    await window.posApi.updateStaffPin(pinTargetStaffId, newStaffPin, pin);
-                    setNewStaffPin('');
-                    setOwnerActionModal(null);
-                    onStatusMessage('Staff PIN updated');
-                  },
-                })
+              disabled={
+                staffLoading ||
+                !cashierTarget ||
+                !PIN_RE.test(cashierNewPin) ||
+                cashierNewPin !== cashierConfirmPin
               }
-              className="px-4 py-2 rounded-lg bg-amber-500 disabled:opacity-40 font-bold text-slate-950"
+              onClick={() =>
+                handleUpdatePinSubmit(
+                  cashierTarget,
+                  cashierNewPin,
+                  cashierConfirmPin,
+                  'Cashier',
+                  () => {
+                    setCashierNewPin('');
+                    setCashierConfirmPin('');
+                  },
+                )
+              }
+              className="px-4 py-2 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-40 font-bold text-[#FFFFFF]"
             >
-              Change PIN
+              {staffLoading ? 'Loading Staff...' : 'Update Cashier PIN'}
             </button>
-          </div>
-          {staffList.length === 0 && (
-            <p className="text-[11px] text-slate-400">No active staff users loaded.</p>
-          )}
-        </section>
 
-        <section className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-5 space-y-3 text-xs">
-          <h3 className="text-base font-bold text-rose-300">Launch Day Reset</h3>
-          <p className="text-slate-400">
-            Deletes all test orders, KOTs, payments, credit notes, and resets invoice/token
-            counters while preserving menu, settings, staff PINs, and inventory quantities.
-          </p>
-          <button
-            type="button"
-            onClick={() =>
-              setOwnerActionModal({
-                title: 'Reset Test Orders for Launch Day',
-                description:
-                  'This permanently clears all orders, KOTs, payments, and invoice counters. Menu, staff, settings, and inventory remain intact.',
-                confirmLabel: 'Reset All Test Orders',
-                onConfirm: async (pin) => {
-                  await window.posApi.resetTestOrdersForLaunchDay(pin);
-                  await onOpenOrdersUpdated();
-                  setOwnerActionModal(null);
-                  onStatusMessage('Test orders cleared & invoice counters reset for launch day');
-                },
-              })
-            }
-            className="px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-xs font-bold text-slate-950 flex items-center gap-1.5"
-          >
-            <RotateCcw className="w-4 h-4" /> Reset Test Orders for Launch Day
-          </button>
-        </section>
-      </div>
+            {staffLoading ? (
+              <p className="text-[11px] text-[#6E5A4B]">Loading staff accounts...</p>
+            ) : (
+              !cashierTarget && (
+                <p className="text-[11px] text-[#6E5A4B]">No active Cashier account loaded.</p>
+              )
+            )}
+          </section>
+
+          {/* Owner PIN Card */}
+          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-3 text-xs">
+            <div>
+              <h3 className="text-sm font-bold text-[#2B1E16]">Owner PIN</h3>
+              <p className="text-[#6E5A4B] mt-0.5">
+                Authorizes Raw Stock, Reports, Settings, Voids, Cancel KOT, and Discounts. Updating
+                immediately syncs your active session PIN.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="owner-new-pin" className="block font-medium text-[#6E5A4B] mb-1">
+                New Owner PIN (4–8 digits)
+              </label>
+              <input
+                id="owner-new-pin"
+                type="password"
+                inputMode="numeric"
+                value={ownerNewPin}
+                onChange={(e) => setOwnerNewPin(e.target.value)}
+                placeholder="Enter 4–8 digit Owner PIN"
+                className={inputCls}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="owner-confirm-pin" className="block font-medium text-[#6E5A4B] mb-1">
+                Confirm New Owner PIN
+              </label>
+              <input
+                id="owner-confirm-pin"
+                type="password"
+                inputMode="numeric"
+                value={ownerConfirmPin}
+                onChange={(e) => setOwnerConfirmPin(e.target.value)}
+                placeholder="Re-enter Owner PIN"
+                className={inputCls}
+              />
+            </div>
+
+            {ownerNewPin && !PIN_RE.test(ownerNewPin) && (
+              <p className="text-[11px] font-medium text-[#C62828]">
+                Owner PIN must be 4 to 8 digits.
+              </p>
+            )}
+
+            {PIN_RE.test(ownerNewPin) && !ownerConfirmPin && (
+              <p className="text-[11px] text-[#6E5A4B]">
+                Re-enter the new Owner PIN to confirm.
+              </p>
+            )}
+
+            {ownerConfirmPin && ownerNewPin !== ownerConfirmPin && (
+              <p className="text-[11px] font-medium text-[#C62828]">
+                Owner PINs do not match.
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={
+                staffLoading ||
+                !ownerUser ||
+                !PIN_RE.test(ownerNewPin) ||
+                ownerNewPin !== ownerConfirmPin
+              }
+              onClick={() =>
+                handleUpdatePinSubmit(
+                  ownerUser,
+                  ownerNewPin,
+                  ownerConfirmPin,
+                  'Owner',
+                  () => {
+                    setOwnerNewPin('');
+                    setOwnerConfirmPin('');
+                  },
+                )
+              }
+              className="px-4 py-2 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-40 font-bold text-[#FFFFFF]"
+            >
+              {staffLoading ? 'Loading Staff...' : 'Update Owner PIN'}
+            </button>
+
+            {staffLoading ? (
+              <p className="text-[11px] text-[#6E5A4B]">Loading staff accounts...</p>
+            ) : (
+              !ownerUser && (
+                <p className="text-[11px] text-[#6E5A4B]">No active Owner account loaded.</p>
+              )
+            )}
+          </section>
+        </div>
+      )}
 
       {/* Variant Manager Modal */}
       {variantTargetItem && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-xs p-4">
           <div
             role="dialog"
             aria-modal="true"
             aria-label={`Manage Variants — ${variantTargetItem.name}`}
-            className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-4 text-xs"
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)] space-y-4 text-xs"
           >
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-base font-bold text-white">
+                <h3 className="text-base font-bold text-[#2B1E16]">
                   Variants — {variantTargetItem.name}
                 </h3>
-                <p className="text-slate-400">
-                  Add, edit, or link variants to AUTO_SALE inventory items.
+                <p className="text-[#6E5A4B]">
+                  Add, edit, or reactivate variants and link AUTO_SALE inventory items.
                 </p>
               </div>
               <button
                 type="button"
                 aria-label="Close variant manager"
                 onClick={() => setVariantTargetItemId(null)}
-                className="text-slate-400 hover:text-white p-1"
+                className="text-[#6E5A4B] hover:text-[#2B1E16] p-1"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="max-h-48 overflow-auto rounded-xl border border-slate-800">
+            <div className="max-h-48 overflow-auto rounded-lg border border-[#E3D7C5]">
               <table className="w-full text-left">
-                <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                <thead className="bg-[#F3EADA] text-[#6E5A4B] border-b border-[#E3D7C5] font-semibold">
                   <tr>
-                    <th className="px-3 py-2">Variant</th>
-                    <th className="px-3 py-2 text-right">Dine-In</th>
-                    <th className="px-3 py-2 text-right">Takeaway</th>
-                    <th className="px-3 py-2 text-right">Swiggy</th>
-                    <th className="px-3 py-2 text-right">Zomato</th>
-                    <th className="px-3 py-2">Stock</th>
-                    <th className="px-3 py-2 text-right">Action</th>
+                    <th scope="col" className="px-3 py-2">Variant</th>
+                    <th scope="col" className="px-3 py-2 text-right">Dine-In</th>
+                    <th scope="col" className="px-3 py-2 text-right">Takeaway</th>
+                    <th scope="col" className="px-3 py-2 text-right">Swiggy</th>
+                    <th scope="col" className="px-3 py-2 text-right">Zomato</th>
+                    <th scope="col" className="px-3 py-2">Stock</th>
+                    <th scope="col" className="px-3 py-2 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-[#E3D7C5]">
                   {variantTargetItem.variants.map((v) => {
                     const inv = v.stock_item_id ? inventoryById.get(v.stock_item_id) : undefined;
                     return (
-                      <tr key={v.id}>
-                        <td className="px-3 py-2 text-white font-medium">{v.name}</td>
-                        <td className="px-3 py-2 text-right">
+                      <tr key={v.id} className={!v.is_active ? 'bg-[#C62828]/5' : ''}>
+                        <td className="px-3 py-2 text-[#2B1E16] font-medium">
+                          <span>{v.name}</span>
+                          {!v.is_active && (
+                            <span className="ml-1.5 rounded bg-[#C62828]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#C62828]">
+                              (Inactive)
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
                           {formatCurrency(v.dine_in_price_paise, currencySymbol)}
                         </td>
-                        <td className="px-3 py-2 text-right">
+                        <td className="px-3 py-2 text-right tabular-nums">
                           {formatCurrency(v.takeaway_price_paise, currencySymbol)}
                         </td>
-                        <td className="px-3 py-2 text-right">
+                        <td className="px-3 py-2 text-right tabular-nums">
                           {formatCurrency(v.swiggy_price_paise, currencySymbol)}
                         </td>
-                        <td className="px-3 py-2 text-right">
+                        <td className="px-3 py-2 text-right tabular-nums">
                           {formatCurrency(v.zomato_price_paise, currencySymbol)}
                         </td>
-                        <td className="px-3 py-2 text-slate-400">{inv ? inv.name : '-'}</td>
+                        <td className="px-3 py-2 text-[#6E5A4B]">{inv ? inv.name : '—'}</td>
                         <td className="px-3 py-2 text-right">
                           <button
                             type="button"
                             onClick={() => startEditVariant(v)}
-                            className="text-sky-300 hover:text-sky-200 font-semibold"
+                            className="text-[#B83B2A] hover:underline font-semibold"
                           >
                             Edit
                           </button>
@@ -1760,7 +2643,7 @@ export function SettingsAndMenuView({
                   })}
                   {variantTargetItem.variants.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-3 py-4 text-center text-slate-500">
+                      <td colSpan={7} className="px-3 py-4 text-center text-[#6E5A4B]">
                         No variants yet.
                       </td>
                     </tr>
@@ -1769,16 +2652,16 @@ export function SettingsAndMenuView({
               </table>
             </div>
 
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
+            <div className="rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] p-3 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-200">
+                <span className="font-bold text-[#2B1E16]">
                   {editingVariantId !== null ? 'Edit Variant' : 'Add Variant'}
                 </span>
                 {editingVariantId !== null && (
                   <button
                     type="button"
                     onClick={resetVariantForm}
-                    className="text-slate-400 hover:text-white underline"
+                    className="text-[#6E5A4B] hover:text-[#2B1E16] underline"
                   >
                     Cancel Variant Edit
                   </button>
@@ -1787,7 +2670,7 @@ export function SettingsAndMenuView({
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <div>
-                  <label htmlFor="var-name" className="block text-[11px] text-slate-400 mb-1">
+                  <label htmlFor="var-name" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
                     Variant Name
                   </label>
                   <input
@@ -1796,77 +2679,73 @@ export function SettingsAndMenuView({
                     value={variantName}
                     onChange={(e) => setVariantName(e.target.value)}
                     placeholder="e.g. Large"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+                    className={inputCls}
                   />
                 </div>
                 <div>
-                  <label htmlFor="var-dinein" className="block text-[11px] text-slate-400 mb-1">
+                  <label htmlFor="var-dinein" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
                     Dine-In ({currencySymbol})
                   </label>
                   <input
                     id="var-dinein"
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     value={variantDineInRs}
                     onChange={(e) => setVariantDineInRs(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+                    className={`${inputCls} tabular-nums`}
                   />
                 </div>
                 <div>
-                  <label htmlFor="var-takeaway" className="block text-[11px] text-slate-400 mb-1">
+                  <label htmlFor="var-takeaway" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
                     Takeaway ({currencySymbol})
                   </label>
                   <input
                     id="var-takeaway"
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     value={variantTakeawayRs}
                     onChange={(e) => setVariantTakeawayRs(e.target.value)}
                     placeholder="Optional"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+                    className={`${inputCls} tabular-nums`}
                   />
                 </div>
                 <div>
-                  <label htmlFor="var-swiggy" className="block text-[11px] text-slate-400 mb-1">
+                  <label htmlFor="var-swiggy" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
                     Swiggy ({currencySymbol})
                   </label>
                   <input
                     id="var-swiggy"
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     value={variantSwiggyRs}
                     onChange={(e) => setVariantSwiggyRs(e.target.value)}
                     placeholder="Optional"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+                    className={`${inputCls} tabular-nums`}
                   />
                 </div>
                 <div>
-                  <label htmlFor="var-zomato" className="block text-[11px] text-slate-400 mb-1">
+                  <label htmlFor="var-zomato" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
                     Zomato ({currencySymbol})
                   </label>
                   <input
                     id="var-zomato"
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     value={variantZomatoRs}
                     onChange={(e) => setVariantZomatoRs(e.target.value)}
                     placeholder="Optional"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+                    className={`${inputCls} tabular-nums`}
                   />
                 </div>
                 <div>
-                  <label htmlFor="var-stock" className="block text-[11px] text-slate-400 mb-1">
+                  <label htmlFor="var-stock" className="block text-[11px] font-medium text-[#6E5A4B] mb-1">
                     Linked Stock Item
                   </label>
                   <select
                     id="var-stock"
                     value={variantStockItemId}
                     onChange={(e) => setVariantStockItemId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+                    className={inputCls}
                   >
                     <option value="">None</option>
                     {inventoryItems.map((inv) => (
@@ -1879,12 +2758,12 @@ export function SettingsAndMenuView({
               </div>
 
               {editingVariantId !== null && (
-                <label className="inline-flex items-center gap-1.5 text-slate-300">
+                <label className="inline-flex items-center gap-1.5 text-[#2B1E16]">
                   <input
                     type="checkbox"
                     checked={variantIsActive}
                     onChange={(e) => setVariantIsActive(e.target.checked)}
-                    className="accent-amber-500"
+                    className="accent-[#D98A1F]"
                   />
                   Variant Active
                 </label>
@@ -1893,7 +2772,7 @@ export function SettingsAndMenuView({
               {variantError && (
                 <div
                   role="alert"
-                  className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300"
+                  className="rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-[#C62828]"
                 >
                   {variantError}
                 </div>
@@ -1903,14 +2782,14 @@ export function SettingsAndMenuView({
                 <button
                   type="button"
                   onClick={() => setVariantTargetItemId(null)}
-                  className="px-3.5 py-1.5 rounded-lg border border-slate-700 text-slate-300"
+                  className="px-3.5 py-1.5 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-[#6E5A4B] font-semibold"
                 >
                   Close
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveVariantClick}
-                  className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 font-bold text-slate-950"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] font-bold text-[#FFFFFF]"
                 >
                   {editingVariantId !== null ? 'Update Variant' : 'Save Variant'}
                 </button>
@@ -1926,7 +2805,13 @@ export function SettingsAndMenuView({
           description={ownerActionModal.description}
           confirmLabel={ownerActionModal.confirmLabel}
           onCancel={() => setOwnerActionModal(null)}
-          onConfirm={(pin) => ownerActionModal.onConfirm(pin)}
+          onConfirm={async (pin) => {
+            try {
+              await ownerActionModal.onConfirm(pin);
+            } catch (err) {
+              throw new Error(humanizePosError(err, 'Action failed'));
+            }
+          }}
         />
       )}
     </div>

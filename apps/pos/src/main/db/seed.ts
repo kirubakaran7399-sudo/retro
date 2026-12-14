@@ -202,6 +202,15 @@ function normalizeMenuImportPayload(raw: MenuImportPayload): MenuImportPayload {
               : typeof e.is_available === 'boolean'
                 ? e.is_available
                 : undefined,
+          isVeg:
+            typeof e.isVeg === 'boolean'
+              ? e.isVeg
+              : typeof e.is_veg === 'boolean'
+                ? e.is_veg
+                : typeof e.is_veg === 'number'
+                  ? e.is_veg !== 0
+                  : undefined,
+          photoPath: (e.photoPath ?? e.photo_path) as string | null | undefined,
           variants,
           addonNames: (e.addonNames ?? e.allowed_addons) as string[] | undefined,
         };
@@ -334,8 +343,8 @@ export function importMenuFromJson(
       INSERT INTO menu_items (
         category_id, name, short_code, has_variants,
         dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
-        is_available, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        is_available, is_veg, photo_path, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(category_id, name) DO UPDATE SET
         short_code = excluded.short_code,
         has_variants = excluded.has_variants,
@@ -344,6 +353,8 @@ export function importMenuFromJson(
         swiggy_price_paise = excluded.swiggy_price_paise,
         zomato_price_paise = excluded.zomato_price_paise,
         is_available = excluded.is_available,
+        is_veg = CASE WHEN ? = 1 THEN excluded.is_veg ELSE menu_items.is_veg END,
+        photo_path = COALESCE(excluded.photo_path, menu_items.photo_path),
         sort_order = excluded.sort_order
       RETURNING id
     `);
@@ -430,7 +441,10 @@ export function importMenuFromJson(
         swiggy,
         zomato,
         entry.isAvailable === false ? 0 : 1,
+        entry.isVeg === false ? 0 : 1,
+        entry.photoPath?.trim() ? entry.photoPath.trim() : null,
         entry.sortOrder ?? idx + 1,
+        entry.isVeg !== undefined ? 1 : 0,
       ) as { id: number };
       importedItemIds.add(itemRow.id);
       itemsCount += 1;
@@ -595,6 +609,18 @@ function parseOptionalInt(raw: string | undefined): number | undefined {
   return num;
 }
 
+function parseOptionalBool(raw: string | undefined): boolean | undefined {
+  if (!raw || raw.trim() === '') return undefined;
+  const norm = raw.trim().toLowerCase();
+  if (norm === '0' || norm === 'false' || norm === 'no' || norm === 'non-veg' || norm === 'nonveg') {
+    return false;
+  }
+  if (norm === '1' || norm === 'true' || norm === 'yes' || norm === 'veg') {
+    return true;
+  }
+  throw new Error(`Invalid boolean is_veg value in CSV: "${raw}"`);
+}
+
 /**
  * Parses a menu CSV string and delegates idempotent upsert to importMenuFromJson.
  */
@@ -618,6 +644,8 @@ export function importMenuFromCsv(db: Database.Database, csvText: string): Impor
   const takeawayIdx = col('takeaway_price_paise');
   const swiggyIdx = col('swiggy_price_paise');
   const zomatoIdx = col('zomato_price_paise');
+  const isVegIdx = col('is_veg');
+  const photoPathIdx = col('photo_path');
   const variantIdx = col('variant_name');
   const addonsIdx = col('addon_names') >= 0 ? col('addon_names') : col('addons');
 
@@ -635,6 +663,9 @@ export function importMenuFromCsv(db: Database.Database, csvText: string): Impor
     const takeaway = takeawayIdx >= 0 ? parseOptionalInt(r[takeawayIdx]) : undefined;
     const swiggy = swiggyIdx >= 0 ? parseOptionalInt(r[swiggyIdx]) : undefined;
     const zomato = zomatoIdx >= 0 ? parseOptionalInt(r[zomatoIdx]) : undefined;
+    const isVeg = isVegIdx >= 0 ? parseOptionalBool(r[isVegIdx]) : undefined;
+    const photoPath =
+      photoPathIdx >= 0 && r[photoPathIdx]?.trim() ? r[photoPathIdx].trim() : undefined;
     const shortCode = shortCodeIdx >= 0 && r[shortCodeIdx] ? r[shortCodeIdx] : null;
     const variantName = variantIdx >= 0 ? (r[variantIdx] ?? '').trim() : '';
     const addonList =
@@ -656,13 +687,23 @@ export function importMenuFromCsv(db: Database.Database, csvText: string): Impor
         takeawayPricePaise: takeaway,
         swiggyPricePaise: swiggy,
         zomatoPricePaise: zomato,
+        isVeg,
+        photoPath,
         addonNames: addonList,
         variants: variantName ? [] : undefined,
       };
       itemsMap.set(key, existing);
-    } else if (addonList && addonList.length > 0) {
-      const merged = new Set([...(existing.addonNames ?? []), ...addonList]);
-      existing.addonNames = Array.from(merged);
+    } else {
+      if (isVeg !== undefined) {
+        existing.isVeg = isVeg;
+      }
+      if (photoPath !== undefined) {
+        existing.photoPath = photoPath;
+      }
+      if (addonList && addonList.length > 0) {
+        const merged = new Set([...(existing.addonNames ?? []), ...addonList]);
+        existing.addonNames = Array.from(merged);
+      }
     }
 
     if (variantName) {

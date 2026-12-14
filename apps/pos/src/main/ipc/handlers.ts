@@ -1,7 +1,8 @@
 import fs from 'node:fs';
-import { BrowserWindow, dialog, ipcMain } from 'electron';
+import path from 'node:path';
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
-import type { Kot, MenuImportPayload, OrderWithItems, RestaurantSettings } from '@retro/shared';
+import type { Kot, MenuImportPayload, OrderStatus, OrderWithItems, RestaurantSettings } from '@retro/shared';
 import type {
   PrintJobOutcome,
   SaveOpenOrderInputDto,
@@ -14,12 +15,17 @@ import { importMenuFromCsv, importMenuFromJson } from '../db/seed';
 import {
   formatCreditNoteEscPos,
   formatCustomerBillEscPos,
+  formatDailyZReportEscPos,
   formatKotEscPos,
   LogoRasterCache,
 } from '../printing/escposFormatter';
-import { createDefaultPrintTransport, PrintQueue } from '../printing/windowsSpooler';
+import {
+  createDefaultPrintTransport,
+  getWindowsPrinterStatus,
+  PrintQueue,
+} from '../printing/windowsSpooler';
 import { updateStaffPin, verifyOwnerPin, verifyPin } from '../services/authService';
-import { runBackupNow } from '../services/backupService';
+import { getBackupStatus, runBackupNow } from '../services/backupService';
 import {
   getInventorySummary,
   recordStockMovement,
@@ -37,26 +43,35 @@ import {
 } from '../services/orderService';
 import {
   getCatalog,
+  getMenuPhotoDataUrl,
   getOpenOrders,
   getOrderById,
   getRestaurantSettings,
   listActiveStaff,
   listRecentOrders,
   lookupCustomerByPhone,
+  removeMenuItemPhoto,
   toggleMenuItemAvailability,
   updateRestaurantSettings,
+  uploadMenuItemPhoto,
   upsertAddon,
   upsertCategory,
   upsertMenuItem,
   upsertMenuItemVariant,
 } from '../services/posQueryService';
 import { exportReportCsv, getDailyReport, getMonthlyReport } from '../services/reportService';
+import { buildReceiptPdf } from '../services/pdfBuilder';
+import { retryOutboxItem } from '../services/whatsappService';
 
 export interface RegisterIpcOptions {
   printQueue?: PrintQueue;
   logoCache?: LogoRasterCache;
   getWindow?: () => BrowserWindow | null;
   defaultBackupDir?: string;
+  receiptsDir?: string;
+  menuPhotosDir?: string;
+  virtualPreview?: boolean;
+  triggerWhatsappWorker?: () => void;
 }
 
 const REGISTERED_CHANNELS = [
@@ -70,6 +85,9 @@ const REGISTERED_CHANNELS = [
   'menu:upsertVariant',
   'menu:upsertAddon',
   'menu:toggleAvailability',
+  'menu:uploadPhoto',
+  'menu:removePhoto',
+  'menu:getPhotoDataUrl',
   'menu:importJson',
   'menu:importCsv',
   'orders:getOpen',
@@ -92,12 +110,16 @@ const REGISTERED_CHANNELS = [
   'reports:getMonthly',
   'reports:exportCsv',
   'backup:runNow',
+  'backup:getStatus',
   'print:proforma',
   'print:reprintBill',
   'print:reprintKot',
   'print:reprintCreditNote',
+  'print:dailyZReport',
+  'print:getPrinterStatus',
   'print:testPrint',
   'print:retry',
+  'whatsapp:retry',
   'dialog:selectFolder',
   'dialog:selectFile',
 ] as const;
@@ -114,6 +136,11 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   const logoCache = options.logoCache ?? new LogoRasterCache();
   const printQueue = options.printQueue ?? new PrintQueue(createDefaultPrintTransport());
   const getWindow = options.getWindow ?? (() => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null);
+  const menuPhotosDir =
+    options.menuPhotosDir ??
+    (options.defaultBackupDir
+      ? path.resolve(options.defaultBackupDir, '..', 'menu-photos')
+      : path.join(app?.getPath?.('userData') ?? process.cwd(), 'menu-photos'));
 
   async function enqueueEscPos(
     settings: RestaurantSettings,
@@ -173,9 +200,36 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   );
   ipcMain.handle(
     'menu:toggleAvailability',
-    (_event, menuItemId: number, isAvailable: boolean, ownerPin: string) => {
-      toggleMenuItemAvailability(db, menuItemId, isAvailable, ownerPin);
+    (
+      _event,
+      arg1: number | { menuItemId: number; isAvailable: boolean; staffId?: number; ownerPin?: string },
+      isAvailableArg?: boolean,
+      authArg?: string | { staffId?: number; ownerPin?: string },
+    ) => {
+      if (typeof arg1 === 'object' && arg1 !== null) {
+        toggleMenuItemAvailability(db, arg1.menuItemId, arg1.isAvailable, {
+          staffId: arg1.staffId,
+          ownerPin: arg1.ownerPin,
+        });
+        return;
+      }
+      const auth =
+        typeof authArg === 'string'
+          ? { ownerPin: authArg }
+          : (authArg ?? {});
+      toggleMenuItemAvailability(db, arg1, Boolean(isAvailableArg), auth);
     },
+  );
+  ipcMain.handle(
+    'menu:uploadPhoto',
+    (_event, menuItemId: number, sourcePath: string, ownerPin: string) =>
+      uploadMenuItemPhoto(db, menuItemId, sourcePath, menuPhotosDir, ownerPin),
+  );
+  ipcMain.handle('menu:removePhoto', (_event, menuItemId: number, ownerPin: string) =>
+    removeMenuItemPhoto(db, menuItemId, menuPhotosDir, ownerPin),
+  );
+  ipcMain.handle('menu:getPhotoDataUrl', (_event, photoPath: string) =>
+    getMenuPhotoDataUrl(photoPath, menuPhotosDir),
   );
   ipcMain.handle(
     'menu:importJson',
@@ -203,7 +257,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   ipcMain.handle('orders:getById', (_event, orderId: number) => getOrderById(db, orderId));
   ipcMain.handle(
     'orders:listRecent',
-    (_event, opts?: { businessDate?: string; query?: string; limit?: number }) =>
+    (_event, opts?: { businessDate?: string; query?: string; status?: OrderStatus; limit?: number }) =>
       listRecentOrders(db, opts),
   );
 
@@ -270,6 +324,25 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     const settings = getRestaurantSettings(db);
     const logoRaster = getCachedLogo(settings);
 
+    if (result.outboxItem) {
+      const receiptsDir =
+        options.receiptsDir ??
+        (options.defaultBackupDir
+          ? path.resolve(options.defaultBackupDir, '..', 'receipts')
+          : path.join(app?.getPath?.('userData') ?? process.cwd(), 'receipts'));
+      try {
+        const pdfPath = await buildReceiptPdf(result, settings, receiptsDir);
+        db.prepare(`UPDATE whatsapp_outbox SET pdf_path = ? WHERE id = ?`).run(
+          pdfPath,
+          result.outboxItem.id,
+        );
+        result.outboxItem.pdf_path = pdfPath;
+      } catch (err) {
+        console.error('[POS] Receipt PDF generation failed (worker will retry):', err);
+      }
+      options.triggerWhatsappWorker?.();
+    }
+
     const printResults: PrintJobOutcome[] = [];
 
     const newKots = result.kots.filter((k) => k.id > beforeMaxKotId);
@@ -320,7 +393,10 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     (_event, patch: Partial<Record<keyof RestaurantSettings, string>>, ownerPin: string) => {
       const updated = updateRestaurantSettings(db, patch, ownerPin);
       logoCache.clear();
-      return updated;
+      return {
+        ...updated,
+        relay_secret: '',
+      };
     },
   );
 
@@ -359,7 +435,8 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
         periodType === 'DAILY'
           ? getDailyReport(db, periodValue)
           : getMonthlyReport(db, periodValue);
-      const csv = exportReportCsv(report);
+      const settings = getRestaurantSettings(db);
+      const csv = exportReportCsv(report, settings.currency_symbol);
 
       if (!saveWithDialog) {
         return { csv };
@@ -386,11 +463,19 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     async (_event, ownerPin: string, backupDir?: string, retentionDays?: number) => {
       requireOwnerAuth(ownerPin);
       const settings = getRestaurantSettings(db);
-      const targetDir = (backupDir ?? settings.backup_dir) || options.defaultBackupDir || '';
+      const requestedDir = backupDir !== undefined ? backupDir.trim() : settings.backup_dir.trim();
+      const targetDir = requestedDir || options.defaultBackupDir || '';
       const retention = retentionDays ?? settings.backup_retention_days;
       return runBackupNow(db, targetDir, retention);
     },
   );
+  ipcMain.handle('backup:getStatus', (_event, ownerPin: string, backupDir?: string) => {
+    requireOwnerAuth(ownerPin);
+    const settings = getRestaurantSettings(db);
+    const requestedDir = backupDir !== undefined ? backupDir.trim() : settings.backup_dir.trim();
+    const targetDir = requestedDir || options.defaultBackupDir || '';
+    return getBackupStatus(targetDir);
+  });
 
   // Printing utilities
   ipcMain.handle('print:proforma', async (_event, orderId: number) => {
@@ -407,12 +492,15 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   ipcMain.handle('print:reprintBill', async (_event, orderId: number) => {
     const order = getOrderById(db, orderId);
     if (!order) throw new Error(`ORDER_NOT_FOUND: ${orderId}`);
+    if ((order.status !== 'SETTLED' && order.status !== 'VOIDED') || !order.invoice_number) {
+      throw new Error('ORDER_NOT_INVOICED');
+    }
     const settings = getRestaurantSettings(db);
     const buf = formatCustomerBillEscPos(order, settings, {
       isDuplicate: true,
       logoRaster: getCachedLogo(settings),
     });
-    return [await enqueueEscPos(settings, `Duplicate Bill ${order.invoice_number ?? order.id}`, buf)];
+    return [await enqueueEscPos(settings, `Duplicate Bill ${order.invoice_number}`, buf)];
   });
 
   ipcMain.handle('print:reprintKot', async (_event, orderId: number, kotId: number) => {
@@ -441,6 +529,20 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       settings,
     );
     return [await enqueueEscPos(settings, `Credit Note ${cnRow.credit_note_number}`, buf)];
+  });
+
+  ipcMain.handle('print:dailyZReport', async (_event, businessDate: string, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    const report = getDailyReport(db, businessDate);
+    const settings = getRestaurantSettings(db);
+    const buf = formatDailyZReportEscPos(report, settings);
+    return [await enqueueEscPos(settings, `Z-Report ${businessDate}`, buf)];
+  });
+
+  ipcMain.handle('print:getPrinterStatus', async (_event, printerName?: string) => {
+    const settings = getRestaurantSettings(db);
+    const targetName = (printerName ?? settings.printer_name).trim() || 'ATPOS HL-300';
+    return getWindowsPrinterStatus(targetName, { virtualPreview: options.virtualPreview });
   });
 
   ipcMain.handle('print:testPrint', async () => {
@@ -483,6 +585,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
           base_unit_price_paise: 18000,
           addons_unit_total_paise: 0,
           unit_price_paise: 18000,
+          discount_paise: 0,
           line_total_paise: 18000,
           kot_printed_qty: 1,
           notes: 'Extra Crispy',
@@ -498,6 +601,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
           base_unit_price_paise: 6000,
           addons_unit_total_paise: 0,
           unit_price_paise: 6000,
+          discount_paise: 0,
           line_total_paise: 6000,
           kot_printed_qty: 1,
           notes: null,
@@ -563,6 +667,12 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     const settings = getRestaurantSettings(db);
     const buf = Buffer.from(rawBase64, 'base64');
     return enqueueEscPos(settings, label, buf);
+  });
+
+  ipcMain.handle('whatsapp:retry', (_event, outboxId: number) => {
+    const updated = retryOutboxItem(db, outboxId);
+    options.triggerWhatsappWorker?.();
+    return updated;
   });
 
   // Native Electron File/Folder Pickers

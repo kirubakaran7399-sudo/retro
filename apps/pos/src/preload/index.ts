@@ -13,8 +13,14 @@ const posApi: PosApi = {
   upsertMenuItem: (input) => ipcRenderer.invoke('menu:upsertMenuItem', input),
   upsertMenuItemVariant: (input) => ipcRenderer.invoke('menu:upsertVariant', input),
   upsertAddon: (input) => ipcRenderer.invoke('menu:upsertAddon', input),
-  toggleMenuItemAvailability: (menuItemId, isAvailable, ownerPin) =>
-    ipcRenderer.invoke('menu:toggleAvailability', menuItemId, isAvailable, ownerPin),
+  toggleMenuItemAvailability: (menuItemId, isAvailable, auth) =>
+    ipcRenderer.invoke('menu:toggleAvailability', menuItemId, isAvailable, auth),
+  uploadMenuPhoto: (menuItemId, sourcePath, ownerPin) =>
+    ipcRenderer.invoke('menu:uploadPhoto', menuItemId, sourcePath, ownerPin),
+  removeMenuPhoto: (menuItemId, ownerPin) =>
+    ipcRenderer.invoke('menu:removePhoto', menuItemId, ownerPin),
+  getMenuPhotoDataUrl: (photoPath) =>
+    ipcRenderer.invoke('menu:getPhotoDataUrl', photoPath),
   importMenuFromJson: (payload, ownerPin) =>
     ipcRenderer.invoke('menu:importJson', { payload, ownerPin }),
   importMenuFromCsv: (csvText, ownerPin) =>
@@ -51,13 +57,19 @@ const posApi: PosApi = {
 
   runBackupNow: (ownerPin, backupDir, retentionDays) =>
     ipcRenderer.invoke('backup:runNow', ownerPin, backupDir, retentionDays),
+  getBackupStatus: (ownerPin, backupDir) =>
+    ipcRenderer.invoke('backup:getStatus', ownerPin, backupDir),
 
   printProforma: (orderId) => ipcRenderer.invoke('print:proforma', orderId),
   reprintBill: (orderId) => ipcRenderer.invoke('print:reprintBill', orderId),
   reprintKot: (orderId, kotId) => ipcRenderer.invoke('print:reprintKot', orderId, kotId),
   reprintCreditNote: (orderId) => ipcRenderer.invoke('print:reprintCreditNote', orderId),
+  printDailyZReport: (businessDate, ownerPin) =>
+    ipcRenderer.invoke('print:dailyZReport', businessDate, ownerPin),
+  getPrinterStatus: (printerName) => ipcRenderer.invoke('print:getPrinterStatus', printerName),
   testPrint: () => ipcRenderer.invoke('print:testPrint'),
   retryPrint: (rawBase64, label) => ipcRenderer.invoke('print:retry', rawBase64, label),
+  retryWhatsappReceipt: (outboxId) => ipcRenderer.invoke('whatsapp:retry', outboxId),
 
   selectFolder: (defaultPath) => ipcRenderer.invoke('dialog:selectFolder', defaultPath),
   selectFile: (filters) => ipcRenderer.invoke('dialog:selectFile', filters),
