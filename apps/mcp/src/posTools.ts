@@ -45,6 +45,7 @@ import {
 } from '../../pos/src/main/services/orderService';
 import { buildReceiptPdf } from '../../pos/src/main/services/pdfBuilder';
 import {
+  countRecentOrders,
   getCatalog,
   getMenuPhotoDataUrl,
   getOpenOrders,
@@ -110,7 +111,7 @@ const TOOL_METADATA: Record<string, { title: string; annotations: McpToolAnnotat
   pos_get_settings: { title: 'Get Public Settings', annotations: ANNOT_READ_ONLY },
   pos_get_owner_settings: { title: 'Get Owner Settings', annotations: ANNOT_READ_ONLY },
   pos_update_settings: { title: 'Update POS Settings', annotations: ANNOT_WRITE_IDEM },
-  pos_run_backup_now: { title: 'Run Database Backup Now', annotations: ANNOT_WRITE_IDEM },
+  pos_run_backup_now: { title: 'Run Database Backup Now', annotations: ANNOT_DESTRUCTIVE },
   pos_get_backup_status: { title: 'Get Backup Status', annotations: ANNOT_READ_ONLY },
   pos_list_whatsapp_outbox: { title: 'List WhatsApp Outbox', annotations: ANNOT_READ_ONLY },
   pos_retry_whatsapp: { title: 'Retry WhatsApp Receipt', annotations: ANNOT_EXT_WRITE },
@@ -123,15 +124,15 @@ const TOOL_METADATA: Record<string, { title: string; annotations: McpToolAnnotat
   pos_upload_menu_photo: { title: 'Upload Menu Item Photo', annotations: ANNOT_WRITE_IDEM },
   pos_remove_menu_photo: { title: 'Remove Menu Item Photo', annotations: ANNOT_DESTRUCTIVE },
   pos_get_menu_photo: { title: 'Get Menu Item Photo', annotations: ANNOT_READ_ONLY },
-  pos_import_menu_json: { title: 'Import Menu from JSON', annotations: ANNOT_WRITE_IDEM },
-  pos_import_menu_csv: { title: 'Import Menu from CSV', annotations: ANNOT_WRITE_IDEM },
+  pos_import_menu_json: { title: 'Import Menu from JSON', annotations: ANNOT_DESTRUCTIVE },
+  pos_import_menu_csv: { title: 'Import Menu from CSV', annotations: ANNOT_DESTRUCTIVE },
   pos_get_open_orders: { title: 'Get Running Tables & Held Orders', annotations: ANNOT_READ_ONLY },
   pos_get_order: { title: 'Get Order Details', annotations: ANNOT_READ_ONLY },
   pos_list_orders: { title: 'Search Order History', annotations: ANNOT_READ_ONLY },
-  pos_save_open_order: { title: 'Hold or Update Open Order', annotations: ANNOT_WRITE },
+  pos_save_open_order: { title: 'Hold or Update Open Order', annotations: ANNOT_EXT_WRITE },
   pos_move_or_merge_table: { title: 'Move or Merge Table', annotations: ANNOT_WRITE },
   pos_cancel_kot_item: { title: 'Cancel Printed KOT Item', annotations: ANNOT_DESTRUCTIVE },
-  pos_settle_order: { title: 'Settle & Pay Order', annotations: ANNOT_WRITE },
+  pos_settle_order: { title: 'Settle & Pay Order', annotations: ANNOT_EXT_WRITE },
   pos_void_order: { title: 'Void Order & Issue Credit Note', annotations: ANNOT_DESTRUCTIVE },
   pos_lookup_customer: { title: 'Lookup Customer by Phone', annotations: ANNOT_READ_ONLY },
   pos_reset_launch_day: { title: 'Reset Test Orders for Launch Day', annotations: ANNOT_DESTRUCTIVE },
@@ -140,24 +141,26 @@ const TOOL_METADATA: Record<string, { title: string; annotations: McpToolAnnotat
   pos_record_stock_movement: { title: 'Record Stock Movement', annotations: ANNOT_WRITE },
   pos_get_daily_report: { title: 'Get Daily GST Sales Report', annotations: ANNOT_READ_ONLY },
   pos_get_monthly_report: { title: 'Get Monthly GST Sales Report', annotations: ANNOT_READ_ONLY },
-  pos_export_report_csv: { title: 'Export GST Report CSV', annotations: ANNOT_WRITE_IDEM },
+  pos_export_report_csv: { title: 'Export GST Report CSV', annotations: ANNOT_DESTRUCTIVE },
   pos_get_printer_status: { title: 'Check Thermal Printer Status', annotations: ANNOT_READ_HW },
-  pos_print_proforma: { title: 'Preview or Print Proforma Bill', annotations: ANNOT_WRITE },
-  pos_reprint_bill: { title: 'Preview or Reprint Bill', annotations: ANNOT_WRITE },
-  pos_reprint_kot: { title: 'Preview or Reprint KOT', annotations: ANNOT_WRITE },
-  pos_reprint_credit_note: { title: 'Preview or Reprint Credit Note', annotations: ANNOT_WRITE },
-  pos_print_daily_zreport: { title: 'Preview or Print Daily Z-Report', annotations: ANNOT_WRITE },
-  pos_test_print: { title: 'Preview or Run Printer Test Print', annotations: ANNOT_WRITE },
-  pos_retry_print: { title: 'Retry Failed Print Job', annotations: ANNOT_WRITE },
+  pos_print_proforma: { title: 'Preview or Print Proforma Bill', annotations: ANNOT_EXT_WRITE },
+  pos_reprint_bill: { title: 'Preview or Reprint Bill', annotations: ANNOT_EXT_WRITE },
+  pos_reprint_kot: { title: 'Preview or Reprint KOT', annotations: ANNOT_EXT_WRITE },
+  pos_reprint_credit_note: { title: 'Preview or Reprint Credit Note', annotations: ANNOT_EXT_WRITE },
+  pos_print_daily_zreport: { title: 'Preview or Print Daily Z-Report', annotations: ANNOT_EXT_WRITE },
+  pos_test_print: { title: 'Preview or Run Printer Test Print', annotations: ANNOT_EXT_WRITE },
+  pos_retry_print: { title: 'Retry Failed Print Job', annotations: ANNOT_EXT_WRITE },
 };
 
 type RawToolDef = Omit<McpToolDefinition, 'title' | 'annotations'>;
 
 export interface PosRuntimeContext {
   db: Database.Database;
+  userDataDir: string;
   defaultBackupDir: string;
   receiptsDir: string;
   menuPhotosDir: string;
+  exportsDir: string;
   logoCache: LogoRasterCache;
   printQueue: PrintQueue;
   virtualPreview?: boolean;
@@ -250,9 +253,47 @@ async function emitPrintOutput(
   };
 }
 
+function resolveConfinedPath(baseDir: string, requestedPath: string, requiredExt?: string): string {
+  const base = path.resolve(baseDir);
+  const resolved = path.resolve(base, requestedPath);
+  const normBase = process.platform === 'win32' ? base.toLowerCase() : base;
+  const normTarget = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  if (normTarget !== normBase && !normTarget.startsWith(normBase + path.sep)) {
+    throw new Error(`INVALID_PATH: Path must stay inside ${base}`);
+  }
+  if (requiredExt && path.extname(resolved).toLowerCase() !== requiredExt) {
+    throw new Error(`INVALID_PATH: Expected ${requiredExt} file extension.`);
+  }
+  return resolved;
+}
+
+function validateRelayUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('INVALID_RELAY_URL');
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isLocalHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]');
+  if (!isHttps && !isLocalHttp) {
+    throw new Error('INVALID_RELAY_URL');
+  }
+  return trimmed;
+}
+
 function resolveBackupDir(ctx: PosRuntimeContext, settings: RestaurantSettings, explicitDir?: string): string {
-  const requested = explicitDir !== undefined ? explicitDir.trim() : settings.backup_dir.trim();
-  return requested || ctx.defaultBackupDir;
+  if (explicitDir !== undefined) {
+    const trimmed = explicitDir.trim();
+    if (!trimmed) return ctx.defaultBackupDir;
+    return resolveConfinedPath(ctx.userDataDir, trimmed);
+  }
+  const configured = settings.backup_dir.trim();
+  return configured || ctx.defaultBackupDir;
 }
 
 function buildTestPrintSamples(settings: RestaurantSettings): { order: OrderWithItems; kot: Kot } {
@@ -423,7 +464,8 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
     },
     {
       name: 'pos_get_owner_settings',
-      description: 'Read full Owner Settings including relay_secret and local paths. Requires Owner PIN.',
+      description:
+        'Read Owner Settings (relay_secret masked with relay_secret_configured indicator). Requires Owner PIN.',
       inputSchema: {
         type: 'object',
         properties: { ownerPin: { type: 'string', description: 'Owner PIN' } },
@@ -431,7 +473,12 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       },
       handler: (args) => {
         requireOwnerAuth(db, args.ownerPin);
-        return getRestaurantSettings(db);
+        const settings = getRestaurantSettings(db);
+        return {
+          ...settings,
+          relay_secret: '',
+          relay_secret_configured: Boolean(settings.relay_secret.trim()),
+        };
       },
     },
     {
@@ -503,12 +550,23 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
             throw new Error(`INVALID_SETTING_KEY: ${k}`);
           }
           if (v !== undefined && v !== null) {
-            patch[k as keyof RestaurantSettings] = String(v);
+            const val = String(v);
+            if (k === 'relay_url') {
+              patch.relay_url = validateRelayUrl(val);
+            } else if ((k === 'backup_dir' || k === 'logo_path') && val.trim()) {
+              patch[k] = resolveConfinedPath(ctx.userDataDir, val.trim());
+            } else {
+              patch[k as keyof RestaurantSettings] = val;
+            }
           }
         }
         const updated = updateRestaurantSettings(db, patch, pin);
         ctx.logoCache.clear();
-        return { ...updated, relay_secret: '' };
+        return {
+          ...updated,
+          relay_secret: '',
+          relay_secret_configured: Boolean(updated.relay_secret.trim()),
+        };
       },
     },
     {
@@ -568,6 +626,12 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       handler: (args) => {
         requireOwnerAuth(db, args.ownerPin);
         const status = asOptionalString(args, 'status');
+        if (
+          status !== undefined &&
+          !['PENDING', 'PROCESSING', 'SENT', 'FAILED', 'SKIPPED'].includes(status)
+        ) {
+          throw new Error(`INVALID_ARGUMENT: Invalid WhatsApp outbox status "${status}".`);
+        }
         const limit = Math.max(1, Math.min(200, Math.round(asOptionalNumber(args, 'limit') ?? 50)));
         const offset = Math.max(0, Math.round(asOptionalNumber(args, 'offset') ?? 0));
         const totalRow = (status
@@ -595,22 +659,35 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
     },
     {
       name: 'pos_retry_whatsapp',
-      description: 'Re-queue a WhatsApp receipt outbox item and optionally attempt immediate delivery via relay.',
+      description:
+        'Re-queue a WhatsApp receipt outbox item and optionally attempt delivery via relay. Requires Owner PIN.',
       inputSchema: {
         type: 'object',
         properties: {
           outboxId: { type: 'number' },
+          ownerPin: { type: 'string' },
           deliverNow: { type: 'boolean', description: 'Attempt immediate HTTP send if relay_url is configured' },
         },
-        required: ['outboxId'],
+        required: ['outboxId', 'ownerPin'],
       },
       handler: async (args) => {
-        const item = retryOutboxItem(db, asNumber(args, 'outboxId'));
-        let deliveredCount = 0;
+        requireOwnerAuth(db, args.ownerPin);
+        const outboxId = asNumber(args, 'outboxId');
+        const item = retryOutboxItem(db, outboxId);
+        let attemptedCount = 0;
+        let updatedItem: WhatsappOutboxItem = item;
         if (asBoolean(args, 'deliverNow', false)) {
-          deliveredCount = await processOutboxOnce(db, getRestaurantSettings(db), ctx.receiptsDir);
+          attemptedCount = await processOutboxOnce(db, getRestaurantSettings(db), ctx.receiptsDir);
+          const refreshed = db
+            .prepare(`SELECT * FROM whatsapp_outbox WHERE id = ?`)
+            .get(outboxId) as WhatsappOutboxItem | undefined;
+          if (refreshed) updatedItem = refreshed;
         }
-        return { item, deliveredCount };
+        return {
+          item: updatedItem,
+          attemptedCount,
+          delivered: updatedItem.status === 'SENT',
+        };
       },
     },
 
@@ -809,24 +886,29 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
     },
     {
       name: 'pos_upload_menu_photo',
-      description: 'Set/replace a menu item photo from a local file path or base64 data URL. Requires Owner PIN.',
+      description: 'Set/replace a menu item photo from a base64 image data URL (data:image/...;base64,...). Requires Owner PIN.',
       inputSchema: {
         type: 'object',
         properties: {
           menuItemId: { type: 'number' },
-          sourcePathOrDataUrl: { type: 'string', description: 'Local image file path or data:image/...;base64,...' },
+          sourcePathOrDataUrl: { type: 'string', description: 'Base64 data URL (data:image/png|jpeg|jpg|webp;base64,...)' },
           ownerPin: { type: 'string' },
         },
         required: ['menuItemId', 'sourcePathOrDataUrl', 'ownerPin'],
       },
-      handler: (args) =>
-        uploadMenuItemPhoto(
+      handler: (args) => {
+        const source = asString(args, 'sourcePathOrDataUrl').trim();
+        if (!source.startsWith('data:image/')) {
+          throw new Error('INVALID_ARGUMENT: MCP menu photo upload accepts data:image/...;base64,... URLs only.');
+        }
+        return uploadMenuItemPhoto(
           db,
           asNumber(args, 'menuItemId'),
-          asString(args, 'sourcePathOrDataUrl'),
+          source,
           ctx.menuPhotosDir,
           requireOwnerAuth(db, args.ownerPin),
-        ),
+        );
+      },
     },
     {
       name: 'pos_remove_menu_photo',
@@ -933,19 +1015,29 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       },
       handler: (args) => {
         const rawStatus = asOptionalString(args, 'status');
-        const allMatched = listRecentOrders(db, {
-          businessDate: asOptionalString(args, 'businessDate'),
-          query: asOptionalString(args, 'query'),
-          status: rawStatus && rawStatus !== 'ALL' ? (rawStatus as OrderStatus) : undefined,
-          limit: 500,
-        });
+        if (
+          rawStatus !== undefined &&
+          !['ALL', 'OPEN', 'SETTLED', 'VOIDED', 'CANCELLED'].includes(rawStatus)
+        ) {
+          throw new Error(`INVALID_ARGUMENT: Invalid order status "${rawStatus}".`);
+        }
+        const statusFilter = rawStatus && rawStatus !== 'ALL' ? (rawStatus as OrderStatus) : undefined;
+        const businessDate = asOptionalString(args, 'businessDate');
+        const query = asOptionalString(args, 'query');
         const limit = Math.max(1, Math.min(500, Math.round(asOptionalNumber(args, 'limit') ?? 50)));
         const offset = Math.max(0, Math.round(asOptionalNumber(args, 'offset') ?? 0));
-        const page = allMatched.slice(offset, offset + limit);
-        const hasMore = offset + page.length < allMatched.length;
+        const total = countRecentOrders(db, { businessDate, query, status: statusFilter });
+        const page = listRecentOrders(db, {
+          businessDate,
+          query,
+          status: statusFilter,
+          limit,
+          offset,
+        });
+        const hasMore = offset + page.length < total;
         return {
           orders: page,
-          total: allMatched.length,
+          total,
           count: page.length,
           offset,
           has_more: hasMore,
@@ -1433,7 +1525,7 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         const csv = exportReportCsv(report, settings.currency_symbol);
         const outputPath = asOptionalString(args, 'outputPath')?.trim();
         if (outputPath) {
-          const resolved = path.resolve(outputPath);
+          const resolved = resolveConfinedPath(ctx.exportsDir, outputPath, '.csv');
           fs.mkdirSync(path.dirname(resolved), { recursive: true });
           fs.writeFileSync(resolved, csv, 'utf8');
           return { csv, savedPath: resolved };
@@ -1626,16 +1718,18 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
     },
     {
       name: 'pos_retry_print',
-      description: 'Retry a failed raw ESC/POS print payload (base64) against the configured thermal printer.',
+      description: 'Retry a failed raw ESC/POS print payload (base64) against the configured thermal printer. Requires Owner PIN.',
       inputSchema: {
         type: 'object',
         properties: {
           rawBase64: { type: 'string' },
           label: { type: 'string' },
+          ownerPin: { type: 'string' },
         },
-        required: ['rawBase64', 'label'],
+        required: ['rawBase64', 'label', 'ownerPin'],
       },
       handler: async (args) => {
+        requireOwnerAuth(db, args.ownerPin);
         const settings = getRestaurantSettings(db);
         const buf = Buffer.from(asString(args, 'rawBase64'), 'base64');
         return emitPrintOutput(ctx, settings, asString(args, 'label'), buf, true);

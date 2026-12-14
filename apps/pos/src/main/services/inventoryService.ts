@@ -195,7 +195,7 @@ export function recordStockMovement(
     };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 function updateExistingInventoryItem(
@@ -323,5 +323,5 @@ export function upsertInventoryItem(
     return mapInventoryRow(inserted);
   });
 
-  return tx();
+  return tx.immediate();
 }

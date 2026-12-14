@@ -11,12 +11,54 @@ interface StaffRow {
   created_at: string;
 }
 
+const MAX_PIN_FAILURES = 8;
+const PIN_LOCKOUT_MS = 30_000;
+
+function readSettingInt(db: Database.Database, key: string): number {
+  const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as
+    | { value: string }
+    | undefined;
+  const parsed = Number(row?.value ?? 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function writeSettingValue(db: Database.Database, key: string, value: string): void {
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(key, value);
+}
+
+function assertPinNotRateLimited(db: Database.Database): void {
+  const lockedUntilMs = readSettingInt(db, 'auth_locked_until_ms');
+  if (lockedUntilMs > Date.now()) {
+    throw new Error('PIN_RATE_LIMITED');
+  }
+}
+
+function recordPinSuccess(db: Database.Database): void {
+  if (readSettingInt(db, 'auth_failed_attempts') > 0 || readSettingInt(db, 'auth_locked_until_ms') > 0) {
+    writeSettingValue(db, 'auth_failed_attempts', '0');
+    writeSettingValue(db, 'auth_locked_until_ms', '0');
+  }
+}
+
+function recordPinFailure(db: Database.Database): void {
+  const attempts = readSettingInt(db, 'auth_failed_attempts') + 1;
+  writeSettingValue(db, 'auth_failed_attempts', String(attempts));
+  if (attempts >= MAX_PIN_FAILURES) {
+    writeSettingValue(db, 'auth_locked_until_ms', String(Date.now() + PIN_LOCKOUT_MS));
+  }
+}
+
 /**
  * Verifies a plaintext staff PIN against active staff accounts.
  * Returns a sanitized StaffSession or null if no active account matches.
  */
 export function verifyPin(db: Database.Database, pin: string): StaffSession | null {
+  assertPinNotRateLimited(db);
   if (!pin) {
+    recordPinFailure(db);
     return null;
   }
 
@@ -26,6 +68,7 @@ export function verifyPin(db: Database.Database, pin: string): StaffSession | nu
 
   for (const row of rows) {
     if (verifyPinHash(pin, row.pin_hash)) {
+      recordPinSuccess(db);
       return {
         staffId: row.id,
         name: row.name,
@@ -34,6 +77,7 @@ export function verifyPin(db: Database.Database, pin: string): StaffSession | nu
     }
   }
 
+  recordPinFailure(db);
   return null;
 }
 
@@ -42,7 +86,9 @@ export function verifyPin(db: Database.Database, pin: string): StaffSession | nu
  * Returns a sanitized StaffUser (without pin_hash) or null.
  */
 export function verifyOwnerPin(db: Database.Database, pin: string): StaffUser | null {
+  assertPinNotRateLimited(db);
   if (!pin) {
+    recordPinFailure(db);
     return null;
   }
 
@@ -57,6 +103,7 @@ export function verifyOwnerPin(db: Database.Database, pin: string): StaffUser | 
 
   for (const row of rows) {
     if (verifyPinHash(pin, row.pin_hash)) {
+      recordPinSuccess(db);
       return {
         id: row.id,
         name: row.name,
@@ -67,6 +114,7 @@ export function verifyOwnerPin(db: Database.Database, pin: string): StaffUser | 
     }
   }
 
+  recordPinFailure(db);
   return null;
 }
 
@@ -109,5 +157,5 @@ export function updateStaffPin(
     db.prepare(`UPDATE staff_users SET pin_hash = ? WHERE id = ?`).run(hashPin(newPin), targetStaffId);
   });
 
-  tx();
+  tx.immediate();
 }

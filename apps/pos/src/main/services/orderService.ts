@@ -800,7 +800,7 @@ export function saveOpenOrder(db: Database.Database, input: SaveOpenOrderInput):
     return hydrateOrder(db, orderId);
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 /**
@@ -918,7 +918,7 @@ export function moveOrMergeTable(
     return hydrateOrder(db, targetOrder.id);
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 /**
@@ -1061,7 +1061,7 @@ export function cancelKotItem(
     };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 /**
@@ -1341,7 +1341,7 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
     };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 /**
@@ -1453,7 +1453,7 @@ export function voidOrderWithCreditNote(
     };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 /**
@@ -1485,5 +1485,5 @@ export function resetTestOrdersForLaunchDay(db: Database.Database, ownerPin: str
     ).run();
   });
 
-  tx();
+  tx.immediate();
 }

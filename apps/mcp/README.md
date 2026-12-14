@@ -5,31 +5,34 @@ Standalone **Model Context Protocol (MCP)** `stdio` server exposing **45 annotat
 ## Build, Smoke Check & Run
 
 ```powershell
-# From repo root (C:\retro)
+# Build & test (from NTFS dev root C:\retro)
 npm --workspace=@retro/mcp run build
 npm --workspace=@retro/mcp run smoke
 npm --workspace=@retro/mcp test
 
-# Run over stdio using Electron's Node ABI (matches compiled better-sqlite3)
+# Run compiled MCP server over stdio directly from D:\retro
 $env:ELECTRON_RUN_AS_NODE="1"
-C:\retro\node_modules\electron\dist\electron.exe C:\retro\apps\mcp\dist\index.cjs
+D:\retro\node_modules\electron\dist\electron.exe D:\retro\apps\mcp\dist\index.cjs
 ```
 
-## Example `mcp_config.json` Registration
+## Client Registrations
 
-```json
-{
-  "mcpServers": {
-    "retro-pos": {
-      "command": "C:\\retro\\node_modules\\electron\\dist\\electron.exe",
-      "args": ["C:\\retro\\apps\\mcp\\dist\\index.cjs"],
-      "env": {
-        "ELECTRON_RUN_AS_NODE": "1"
+- **Antigravity (`~/.gemini/config/mcp_config.json`)** and **Claude Code (`D:\retro\.mcp.json`)**:
+  ```json
+  {
+    "mcpServers": {
+      "retro-pos": {
+        "type": "stdio",
+        "command": "D:\\retro\\node_modules\\electron\\dist\\electron.exe",
+        "args": ["D:\\retro\\apps\\mcp\\dist\\index.cjs"],
+        "env": {
+          "ELECTRON_RUN_AS_NODE": "1"
+        }
       }
     }
   }
-}
-```
+  ```
+- **VS Code (`D:\retro\.vscode\mcp.json`)**: uses `"servers"` with `"type": "stdio"` and `${workspaceFolder}` paths.
 
 ## Safety & Printing Rules
 

@@ -29,6 +29,7 @@ function main(): void {
   const defaultBackupDir = path.join(userDataDir, 'backups');
   const receiptsDir = path.join(userDataDir, 'receipts');
   const menuPhotosDir = path.join(userDataDir, 'menu-photos');
+  const exportsDir = path.join(userDataDir, 'exports');
 
   const db = openDatabase(dbPath);
   seedDefaultsIfEmpty(db);
@@ -43,9 +44,11 @@ function main(): void {
 
   const tools = createPosTools({
     db,
+    userDataDir,
     defaultBackupDir,
     receiptsDir,
     menuPhotosDir,
+    exportsDir,
     logoCache: new LogoRasterCache(),
     printQueue: new PrintQueue(createDefaultPrintTransport()),
   });
@@ -62,14 +65,15 @@ function main(): void {
     db.close();
   };
 
-  process.on('SIGINT', () => {
-    closeOnce();
-    process.exit(0);
-  });
-  process.on('SIGTERM', () => {
-    closeOnce();
-    process.exit(0);
-  });
+  const shutdown = () => {
+    void server.drain().finally(() => {
+      closeOnce();
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 
   startStdioMcpServer(server, closeOnce);
 }

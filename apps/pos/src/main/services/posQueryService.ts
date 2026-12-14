@@ -169,7 +169,7 @@ export function updateRestaurantSettings(
     return getRestaurantSettings(db);
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 export function listActiveStaff(db: Database.Database): StaffUser[] {
@@ -308,7 +308,7 @@ export function upsertCategory(
     return { ...row, is_active: row.is_active === 1 };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 function assertValidPaise(value: number, label: string): number {
@@ -476,7 +476,7 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
     return mapMenuItemRow(row);
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 export function upsertMenuItemVariant(db: Database.Database, input: UpsertVariantInputDto): MenuItemVariant {
@@ -551,7 +551,7 @@ export function upsertMenuItemVariant(db: Database.Database, input: UpsertVarian
     };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 export function upsertAddon(db: Database.Database, input: UpsertAddonInputDto): Addon {
@@ -608,7 +608,7 @@ export function upsertAddon(db: Database.Database, input: UpsertAddonInputDto): 
     };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 export function toggleMenuItemAvailability(
@@ -723,7 +723,7 @@ export function uploadMenuItemPhoto(
     } catch {
       throw new Error('IMAGE_FILE_NOT_FOUND');
     }
-    if (!stat.isFile()) {
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_UPLOAD_PHOTO_BYTES) {
       throw new Error('INVALID_IMAGE_FILE');
     }
 
@@ -800,6 +800,10 @@ export function getMenuPhotoDataUrl(photoPath: string, photosDir: string): strin
   if (!mime) return null;
 
   try {
+    const stat = fs.statSync(target);
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_UPLOAD_PHOTO_BYTES) {
+      return null;
+    }
     const buf = fs.readFileSync(target);
     return `data:${mime};base64,${buf.toString('base64')}`;
   } catch {
@@ -846,11 +850,11 @@ export function getOrderById(db: Database.Database, orderId: number): OrderWithI
   return row ? hydrateOrderFull(db, row) : null;
 }
 
-export function listRecentOrders(
-  db: Database.Database,
-  options?: { businessDate?: string; query?: string; status?: OrderStatus; limit?: number },
-): OrderHistoryEntry[] {
-  const limit = Math.min(Math.max(options?.limit ?? 100, 1), 500);
+function buildOrderFilterSql(options?: {
+  businessDate?: string;
+  query?: string;
+  status?: OrderStatus;
+}): { whereSql: string; params: Array<string | number> } {
   const query = options?.query?.trim();
   const businessDate = options?.businessDate?.trim();
   const status = options?.status;
@@ -875,7 +879,35 @@ export function listRecentOrders(
     params.push(like, like, like, like, like, like);
   }
 
-  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  return {
+    whereSql: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '',
+    params,
+  };
+}
+
+export function countRecentOrders(
+  db: Database.Database,
+  options?: { businessDate?: string; query?: string; status?: OrderStatus },
+): number {
+  const { whereSql, params } = buildOrderFilterSql(options);
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM orders o
+       LEFT JOIN customers c ON c.id = o.customer_id
+       ${whereSql}`,
+    )
+    .get(...params) as { cnt: number };
+  return row.cnt;
+}
+
+export function listRecentOrders(
+  db: Database.Database,
+  options?: { businessDate?: string; query?: string; status?: OrderStatus; limit?: number; offset?: number },
+): OrderHistoryEntry[] {
+  const limit = Math.min(Math.max(options?.limit ?? 100, 1), 500);
+  const offset = Math.max(options?.offset ?? 0, 0);
+  const { whereSql, params } = buildOrderFilterSql(options);
   const rows = db
     .prepare(
       `SELECT o.*
@@ -883,9 +915,9 @@ export function listRecentOrders(
        LEFT JOIN customers c ON c.id = o.customer_id
        ${whereSql}
        ORDER BY o.id DESC
-       LIMIT ?`,
+       LIMIT ? OFFSET ?`,
     )
-    .all(...params, limit) as Order[];
+    .all(...params, limit, offset) as Order[];
 
   const selectCn = db.prepare(`SELECT * FROM credit_notes WHERE original_order_id = ?`);
   const selectKots = db.prepare(`SELECT * FROM kots WHERE order_id = ? ORDER BY id ASC`);

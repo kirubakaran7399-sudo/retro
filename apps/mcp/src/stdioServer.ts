@@ -18,7 +18,7 @@ export interface McpToolDefinition {
     required?: string[];
     additionalProperties?: boolean;
   };
-  handler: (args: Record<string, unknown>) => Promise<unknown> | unknown;
+  handler: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown> | unknown;
 }
 
 interface JsonRpcRequest {
@@ -43,6 +43,16 @@ const ERROR_HINTS: Array<[RegExp, string]> = [
   [/INVALID_SETTING_KEY/, 'Unknown setting key in patch. Call pos_get_settings first to inspect valid RestaurantSettings keys.'],
   [/INVALID_ARGUMENT/, 'Invalid argument type or value. Inspect tool inputSchema and retry.'],
   [/TABLE_ALREADY_OCCUPIED/, 'Target table already has an open order. Call pos_get_open_orders or pass merge target.'],
+  [/PIN_RATE_LIMITED/, 'Too many failed PIN attempts. Wait 30 seconds before retrying.'],
+  [/INVALID_PATH/, 'File or folder path is outside the allowed POS data directory or has an invalid extension.'],
+  [/INVALID_RELAY_URL/, 'Relay URL must use https:// (or http://localhost for local testing).'],
+  [/STAFF_NOT_FOUND/, 'Staff ID not found. Call pos_list_staff with Owner PIN to inspect valid staff IDs.'],
+  [/PIN_ALREADY_IN_USE/, 'That PIN is already assigned to another active staff member. Choose a unique 4-8 digit PIN.'],
+  [/INVALID_PIN_FORMAT/, 'PIN must be 4 to 8 numeric digits.'],
+  [/OUTBOX_ALREADY_SENT/, 'That WhatsApp receipt was already sent.'],
+  [/OUTBOX_PROCESSING/, 'That WhatsApp receipt is currently being processed. Wait a moment and check pos_list_whatsapp_outbox.'],
+  [/INVALID_BUSINESS_DATE/, 'Expected businessDate in YYYY-MM-DD format.'],
+  [/INVALID_YEAR_MONTH/, 'Expected yearMonth in YYYY-MM format.'],
   [/KOT_NOT_FOUND/, 'KOT ID not found for that order. Call pos_get_order or check pos_list_orders first.'],
   [/MENU_ITEM_NOT_FOUND/, 'Menu item ID not found. Call pos_get_catalog to list valid menu item IDs.'],
   [/ORDER_ALREADY_SETTLED/, 'This order is already settled. Use pos_void_order to issue a Credit Note instead.'],
@@ -80,12 +90,28 @@ function formatError(id: string | number | null, code: number, message: string):
 
 export class RetroMcpServer {
   private readonly toolsByName: Map<string, McpToolDefinition>;
+  private negotiatedProtocolVersion = '2024-11-05';
+  private readonly inflightAborts = new Map<string | number, AbortController>();
+  private readonly activeTasks = new Set<Promise<void>>();
 
   constructor(
     private readonly serverInfo: { name: string; version: string },
     tools: McpToolDefinition[],
   ) {
     this.toolsByName = new Map(tools.map((t) => [t.name, t]));
+  }
+
+  trackTask(task: Promise<void>): void {
+    this.activeTasks.add(task);
+    void task.finally(() => {
+      this.activeTasks.delete(task);
+    });
+  }
+
+  async drain(): Promise<void> {
+    while (this.activeTasks.size > 0) {
+      await Promise.allSettled(Array.from(this.activeTasks));
+    }
   }
 
   async handleMessage(rawLine: string): Promise<string | null> {
@@ -107,7 +133,15 @@ export class RetroMcpServer {
     const id = isNotification ? null : (msg.id as string | number | null);
     const reply = (payload: string) => (isNotification ? null : payload);
 
-    if (msg.method === 'notifications/initialized' || msg.method === 'notifications/cancelled') {
+    if (msg.method === 'notifications/initialized') {
+      return null;
+    }
+
+    if (msg.method === 'notifications/cancelled') {
+      const reqId = msg.params?.requestId;
+      if (typeof reqId === 'string' || typeof reqId === 'number') {
+        this.inflightAborts.get(reqId)?.abort();
+      }
       return null;
     }
 
@@ -117,6 +151,7 @@ export class RetroMcpServer {
       const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requested)
         ? requested
         : '2024-11-05';
+      this.negotiatedProtocolVersion = protocolVersion;
       return reply(
         formatResponse(id, {
           protocolVersion,
@@ -158,8 +193,10 @@ export class RetroMcpServer {
         return reply(formatError(id, -32602, 'INVALID_ARGUMENT: "arguments" must be an object.'));
       }
       const args = (params.arguments as Record<string, unknown> | undefined) ?? {};
+      const ac = new AbortController();
+      if (id !== null) this.inflightAborts.set(id, ac);
       try {
-        const result = await tool.handler(args);
+        const result = await tool.handler(args, ac.signal);
         let text =
           result === undefined
             ? JSON.stringify({ ok: true })
@@ -170,11 +207,12 @@ export class RetroMcpServer {
         if (wasTruncated) {
           text = `${text.slice(0, CHARACTER_LIMIT)}\n\n[Truncated at ${CHARACTER_LIMIT} chars — pass limit, offset, or filter arguments to narrow results.]`;
         }
+        const allowStructured = this.negotiatedProtocolVersion !== '2024-11-05';
         return reply(
           formatResponse(id, {
             content: [{ type: 'text', text }],
             structuredContent:
-              !wasTruncated && result && typeof result === 'object' && !Array.isArray(result)
+              allowStructured && !wasTruncated && result && typeof result === 'object' && !Array.isArray(result)
                 ? result
                 : undefined,
           }),
@@ -186,6 +224,8 @@ export class RetroMcpServer {
             content: [{ type: 'text', text: enrichMcpError(err) }],
           }),
         );
+      } finally {
+        if (id !== null) this.inflightAborts.delete(id);
       }
     }
 
@@ -200,11 +240,10 @@ export function startStdioMcpServer(server: RetroMcpServer, onClose?: () => void
     crlfDelay: Infinity,
   });
 
-  let queue = Promise.resolve();
   rl.on('line', (line) => {
-    queue = queue
-      .then(async () => {
-        const reply = await server.handleMessage(line);
+    const task = server
+      .handleMessage(line)
+      .then((reply) => {
         if (reply !== null) {
           process.stdout.write(`${reply}\n`);
         }
@@ -212,10 +251,11 @@ export function startStdioMcpServer(server: RetroMcpServer, onClose?: () => void
       .catch((err) => {
         console.error('[MCP] Request processing failure:', err);
       });
+    server.trackTask(task);
   });
 
   rl.on('close', () => {
-    void queue.finally(() => {
+    void server.drain().finally(() => {
       try {
         onClose?.();
       } finally {

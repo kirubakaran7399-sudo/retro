@@ -132,7 +132,7 @@ function runIdempotentMigrations(db: Database.Database): void {
         `);
       }
     });
-    rebuildTx();
+    rebuildTx.immediate();
   } finally {
     db.pragma('foreign_keys = ON');
   }

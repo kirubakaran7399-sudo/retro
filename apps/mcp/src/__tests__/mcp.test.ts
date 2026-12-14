@@ -27,9 +27,11 @@ function createTestServer() {
   const transport = new VirtualPreviewTransport(printPreviewDir);
   const tools = createPosTools({
     db,
+    userDataDir: tmpDir,
     defaultBackupDir,
     receiptsDir,
     menuPhotosDir,
+    exportsDir: path.join(tmpDir, 'exports'),
     logoCache: new LogoRasterCache(),
     printQueue: new PrintQueue(transport),
     virtualPreview: true,
@@ -164,7 +166,8 @@ describe('@retro/mcp POS server', () => {
       expect(updatedSettings.data.relay_secret).toBe('');
 
       const ownerSettings = await callTool(server, 'pos_get_owner_settings', { ownerPin: '1234' });
-      expect(ownerSettings.data.relay_secret).toBe('super-secret-token');
+      expect(ownerSettings.data.relay_secret).toBe('');
+      expect(ownerSettings.data.relay_secret_configured).toBe(true);
       expect(ownerSettings.data.backup_retention_days).toBe(14);
 
       // Tab 3: Printer status & Test print (default no-print preview vs print=true)
@@ -323,6 +326,7 @@ describe('@retro/mcp POS server', () => {
       expect(outboxList.data.items).toHaveLength(1);
       const retryWa = await callTool(server, 'pos_retry_whatsapp', {
         outboxId: outboxList.data.items[0].id,
+        ownerPin: '1234',
       });
       expect(retryWa.data.item.status).toBe('PENDING');
 
@@ -532,6 +536,147 @@ describe('@retro/mcp POS server', () => {
       });
       expect(badPeriod.isError).toBe(true);
       expect(badPeriod.rawText).toContain('INVALID_ARGUMENT');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('enforces path confinement, SSRF/PIN/outbox/print auth, PIN lockout, protocol structuredContent gating, and concurrent WAL writes', async () => {
+    const { server, db, tmpDir } = createTestServer();
+    try {
+      // 1. structuredContent omitted for 2024-11-05, included for 2025-06-18
+      await server.handleMessage(
+        JSON.stringify({ jsonrpc: '2.0', id: 30, method: 'initialize', params: { protocolVersion: '2024-11-05' } }),
+      );
+      const v24 = JSON.parse(
+        (await server.handleMessage(
+          JSON.stringify({ jsonrpc: '2.0', id: 31, method: 'tools/call', params: { name: 'pos_get_settings', arguments: {} } }),
+        ))!,
+      );
+      expect(v24.result.structuredContent).toBeUndefined();
+
+      await server.handleMessage(
+        JSON.stringify({ jsonrpc: '2.0', id: 32, method: 'initialize', params: { protocolVersion: '2025-06-18' } }),
+      );
+      const v25 = JSON.parse(
+        (await server.handleMessage(
+          JSON.stringify({ jsonrpc: '2.0', id: 33, method: 'tools/call', params: { name: 'pos_get_settings', arguments: {} } }),
+        ))!,
+      );
+      expect(v25.result.structuredContent).toBeDefined();
+
+      // 2. Path confinement on CSV export, Backup override, and Settings paths
+      const evilCsv = await callTool(server, 'pos_export_report_csv', {
+        periodType: 'DAILY',
+        periodValue: '2026-12-14',
+        outputPath: path.join(os.tmpdir(), 'outside-retro-export.csv'),
+        ownerPin: '1234',
+      });
+      expect(evilCsv.isError).toBe(true);
+      expect(evilCsv.rawText).toContain('INVALID_PATH');
+
+      const safeCsv = await callTool(server, 'pos_export_report_csv', {
+        periodType: 'DAILY',
+        periodValue: '2026-12-14',
+        outputPath: 'daily-check.csv',
+        ownerPin: '1234',
+      });
+      expect(safeCsv.isError).toBeUndefined();
+      expect(safeCsv.data.savedPath).toBe(path.join(tmpDir, 'exports', 'daily-check.csv'));
+      expect(fs.existsSync(safeCsv.data.savedPath)).toBe(true);
+
+      const evilBackup = await callTool(server, 'pos_run_backup_now', {
+        ownerPin: '1234',
+        backupDir: path.join(os.tmpdir(), 'outside-retro-backup'),
+      });
+      expect(evilBackup.isError).toBe(true);
+      expect(evilBackup.rawText).toContain('INVALID_PATH');
+
+      // 3. Reject non-HTTPS relay_url (except localhost) and local file path photo upload
+      const badRelay = await callTool(server, 'pos_update_settings', {
+        ownerPin: '1234',
+        patch: { relay_url: 'http://evil.example.com/webhook' },
+      });
+      expect(badRelay.isError).toBe(true);
+      expect(badRelay.rawText).toContain('INVALID_RELAY_URL');
+
+      const cat = await callTool(server, 'pos_get_catalog', { limit: 10 });
+      const firstItemId = cat.data.items[0].id as number;
+      const localPhotoAttempt = await callTool(server, 'pos_upload_menu_photo', {
+        menuItemId: firstItemId,
+        sourcePathOrDataUrl: path.join(tmpDir, 'retro-pos.sqlite'),
+        ownerPin: '1234',
+      });
+      expect(localPhotoAttempt.isError).toBe(true);
+      expect(localPhotoAttempt.rawText).toContain('INVALID_ARGUMENT');
+
+      // 4. pos_retry_whatsapp & pos_retry_print require Owner PIN; invalid status rejected in pos_list_orders
+      const unauthWa = await callTool(server, 'pos_retry_whatsapp', { outboxId: 1 });
+      expect(unauthWa.isError).toBe(true);
+      expect(unauthWa.rawText).toContain('INVALID_OWNER_PIN');
+
+      const unauthPrint = await callTool(server, 'pos_retry_print', { rawBase64: 'QQ==', label: 'test' });
+      expect(unauthPrint.isError).toBe(true);
+      expect(unauthPrint.rawText).toContain('INVALID_OWNER_PIN');
+
+      const badOrderStatus = await callTool(server, 'pos_list_orders', { status: 'BOGUS' });
+      expect(badOrderStatus.isError).toBe(true);
+      expect(badOrderStatus.rawText).toContain('INVALID_ARGUMENT');
+
+      // 5. Concurrent dual-connection WAL writes (simulating Electron GUI + MCP simultaneously)
+      const dbGui = openDatabase(path.join(tmpDir, 'retro-pos.sqlite'));
+      try {
+        const simpleItem = (cat.data.items as Array<{ id: number; has_variants: boolean; dine_in_price_paise: number }>).find(
+          (i) => !i.has_variants && i.dine_in_price_paise > 0,
+        )!;
+        const results = await Promise.all([
+          callTool(server, 'pos_save_open_order', {
+            channel: 'DINE_IN',
+            orderMode: 'TABLE_TAB',
+            tableNumber: 'T3',
+            staffId: 1,
+            items: [{ menuItemId: simpleItem.id, qty: 1 }],
+          }),
+          Promise.resolve().then(() =>
+            callTool(
+              new RetroMcpServer(
+                { name: 'gui-sim', version: '0.1.0' },
+                createPosTools({
+                  db: dbGui,
+                  userDataDir: tmpDir,
+                  defaultBackupDir: path.join(tmpDir, 'backups'),
+                  receiptsDir: path.join(tmpDir, 'receipts'),
+                  menuPhotosDir: path.join(tmpDir, 'menu-photos'),
+                  exportsDir: path.join(tmpDir, 'exports'),
+                  logoCache: new LogoRasterCache(),
+                  printQueue: new PrintQueue(new VirtualPreviewTransport(path.join(tmpDir, 'vp2'))),
+                  virtualPreview: true,
+                }),
+              ),
+              'pos_save_open_order',
+              {
+                channel: 'DINE_IN',
+                orderMode: 'TABLE_TAB',
+                tableNumber: 'T4',
+                staffId: 1,
+                items: [{ menuItemId: simpleItem.id, qty: 1 }],
+              },
+            ),
+          ),
+        ]);
+        expect(results[0].isError).toBeUndefined();
+        expect(results[1].isError).toBeUndefined();
+      } finally {
+        dbGui.close();
+      }
+
+      // 6. PIN brute-force rate limit triggers after repeated bad attempts
+      for (let i = 0; i < 8; i++) {
+        await callTool(server, 'pos_verify_pin', { pin: '9999' });
+      }
+      const locked = await callTool(server, 'pos_verify_pin', { pin: '1234' });
+      expect(locked.isError).toBe(true);
+      expect(locked.rawText).toContain('PIN_RATE_LIMITED');
     } finally {
       db.close();
     }
