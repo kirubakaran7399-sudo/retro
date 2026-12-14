@@ -216,6 +216,7 @@ CREATE INDEX IF NOT EXISTS idx_orders_channel ON orders(channel);
 CREATE INDEX IF NOT EXISTS idx_orders_table_status ON orders(table_number, status);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_outbox_status_retry ON whatsapp_outbox(status, next_retry_at);
 CREATE INDEX IF NOT EXISTS idx_menu_items_category ON menu_items(category_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_menu_items_category_name_nocase ON menu_items(category_id, LOWER(TRIM(name)));
 CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
 CREATE INDEX IF NOT EXISTS idx_kots_order_id ON kots(order_id);
 CREATE INDEX IF NOT EXISTS idx_payments_order_id ON payments(order_id);

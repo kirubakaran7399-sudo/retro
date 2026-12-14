@@ -686,6 +686,14 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       expect(caseUpdated.dine_in_price_paise).toBe(11500);
       expect(afterCount).toBe(beforeCount);
 
+      // Raw SQL insert with differing case/whitespace in same category is blocked by schema unique index
+      expect(() =>
+        db.prepare(
+          `INSERT INTO menu_items (category_id, name, dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise)
+           VALUES (?, 'CLASSIC VEG BURGER', 10000, 10000, 10000, 10000)`,
+        ).run(vegBurger.category_id),
+      ).toThrow(/UNIQUE constraint failed/i);
+
       // listRecentOrders LIKE wildcard escaping & status filter
       expect(listRecentOrders(db, { query: '%_\\', status: 'CANCELLED' })).toEqual([]);
     } finally {
