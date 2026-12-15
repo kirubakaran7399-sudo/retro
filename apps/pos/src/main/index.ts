@@ -49,12 +49,14 @@ async function maybeRunScheduledDailyBackup(database: Database.Database, default
 }
 
 function createMainWindow(): BrowserWindow {
+  const iconPath = path.join(__dirname, 'retro-icon.png');
   const win = new BrowserWindow({
     width: 1366,
     height: 768,
     minWidth: 1024,
     minHeight: 700,
     backgroundColor: '#FBF6EE',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     show: false,
     title: 'The Retro Cafeteria POS',
     webPreferences: {
@@ -106,8 +108,12 @@ if (!gotSingleInstanceLock) {
     const receiptsDir = path.join(userDataDir, 'receipts');
     const menuPhotosDir = path.join(userDataDir, 'menu-photos');
 
+    const resourcesDir = app.isPackaged
+      ? path.join(process.resourcesPath, 'resources')
+      : path.resolve(__dirname, '../../resources');
+
     db = openDatabase(dbPath);
-    seedDefaultsIfEmpty(db);
+    seedDefaultsIfEmpty(db, { userDataDir, resourcesDir });
 
     const settings = getRestaurantSettings(db);
     if (!settings.backup_dir.trim()) {

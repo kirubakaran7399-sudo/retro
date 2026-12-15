@@ -713,4 +713,60 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       db.close();
     }
   });
+
+  it('copies bundled receipt BMP and all 98 seed photos into userData on fresh seed without personal overrides', () => {
+    const dbPath = createTempDbPath();
+    const userDataDir = path.join(path.dirname(dbPath), 'fresh-user-data');
+    const resourcesDir = path.resolve(__dirname, '../../../resources');
+    const db = openDatabase(dbPath);
+
+    try {
+      seedDefaultsIfEmpty(db, { userDataDir, resourcesDir });
+
+      const settingsRows = db.prepare(`SELECT key, value FROM settings`).all() as Array<{
+        key: string;
+        value: string;
+      }>;
+      const settings = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
+      const expectedBmp = path.join(userDataDir, 'retro-receipt-logo.bmp');
+
+      expect(settings.logo_path).toBe(expectedBmp);
+      expect(fs.existsSync(expectedBmp)).toBe(true);
+      expect(fs.statSync(expectedBmp).size).toBeGreaterThan(0);
+
+      // Keep generic defaults
+      expect(settings.address).toBe('Shop 12, Retro Plaza, Main Market Road');
+      expect(settings.phone).toBe('+919876543210');
+      expect(settings.gstin).toBe('');
+      expect(settings.fssai_license).toBe('');
+      expect(settings.currency_symbol).toBe('Rs.');
+
+      const catalog = getCatalog(db);
+      expect(catalog.items).toHaveLength(98);
+      const photosDir = path.join(userDataDir, 'menu-photos');
+      for (const item of catalog.items) {
+        expect(item.photo_path).toMatch(/^retro-media:\/\/menu-photos\/item-\d+-[A-Z0-9-]+\.png$/);
+        const dataUrl = getMenuPhotoDataUrl(item.photo_path!, photosDir);
+        expect(dataUrl).toMatch(/^data:image\/png;base64,/);
+      }
+
+      // Subsequent restarts preserve intentional user removals of a photo or logo_path
+      const removedItem = removeMenuItemPhoto(db, catalog.items[0].id, photosDir, '1234');
+      expect(removedItem.photo_path).toBeNull();
+      updateRestaurantSettings(db, { logo_path: '' }, '1234');
+
+      seedDefaultsIfEmpty(db, { userDataDir, resourcesDir });
+
+      const afterItem = db
+        .prepare(`SELECT photo_path FROM menu_items WHERE id = ?`)
+        .get(catalog.items[0].id) as { photo_path: string | null };
+      const afterLogo = db
+        .prepare(`SELECT value FROM settings WHERE key = 'logo_path'`)
+        .get() as { value: string };
+      expect(afterItem.photo_path).toBeNull();
+      expect(afterLogo.value).toBe('');
+    } finally {
+      db.close();
+    }
+  });
 });

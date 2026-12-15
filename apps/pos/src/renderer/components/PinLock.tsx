@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Delete, Lock } from 'lucide-react';
+import { Delete } from 'lucide-react';
+import retroLogoUrl from '../assets/retro-logo.png';
 import type { StaffSession } from '@retro/shared';
 import { humanizePosError } from '../utils/posUi';
 
@@ -143,9 +144,11 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
       />
       <div className="relative w-full max-w-sm rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-6 shadow-warm-lg text-[#2B1E16]">
         <div className="flex flex-col items-center text-center mb-5">
-          <div className="w-12 h-12 rounded-xl bg-[#F3EADA] border border-[#E3D7C5] flex items-center justify-center mb-3 text-[#B83B2A]">
-            <Lock className="w-5 h-5" />
-          </div>
+          <img
+            src={retroLogoUrl}
+            alt={restaurantName}
+            className="w-16 h-16 object-contain mb-2.5 select-none drop-shadow-xs"
+          />
           <h1 className="text-xl font-bold tracking-tight text-[#2B1E16]">
             {restaurantName}
           </h1>

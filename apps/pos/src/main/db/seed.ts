@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type {
   ImportStats,
@@ -723,11 +725,125 @@ export function importMenuFromCsv(db: Database.Database, csvText: string): Impor
   });
 }
 
+export interface SeedDefaultsOptions {
+  userDataDir?: string;
+  resourcesDir?: string;
+}
+
+function resolveDefaultResourcesDir(): string | null {
+  const candidates = [
+    path.resolve(__dirname, '../../resources'),
+    path.resolve(__dirname, '../../../resources'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function seedBundledAssets(
+  db: Database.Database,
+  userDataDir: string,
+  resourcesDir: string,
+  isFreshMenuSeed: boolean,
+): void {
+  const resolvedUserData = path.resolve(userDataDir);
+  const resolvedResources = path.resolve(resourcesDir);
+  if (!fs.existsSync(resolvedResources)) {
+    return;
+  }
+
+  fs.mkdirSync(resolvedUserData, { recursive: true });
+
+  const logoRow = db
+    .prepare(`SELECT value FROM settings WHERE key = 'logo_path'`)
+    .get() as { value: string } | undefined;
+  const currentLogoPath = logoRow?.value?.trim() ?? '';
+  const bundledBmpPath = path.join(resolvedResources, 'retro-receipt-logo.bmp');
+  const destBmpPath = path.join(resolvedUserData, 'retro-receipt-logo.bmp');
+
+  if (!currentLogoPath && fs.existsSync(bundledBmpPath)) {
+    const shouldSeedLogo = isFreshMenuSeed || !fs.existsSync(destBmpPath);
+    if (shouldSeedLogo) {
+      if (!fs.existsSync(destBmpPath)) {
+        fs.copyFileSync(bundledBmpPath, destBmpPath);
+      }
+      db.prepare(
+        `INSERT INTO settings (key, value) VALUES ('logo_path', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      ).run(destBmpPath);
+    }
+  }
+
+  const seedPhotosDir = path.join(resolvedResources, 'seed-photos');
+  if (!fs.existsSync(seedPhotosDir)) {
+    return;
+  }
+
+  const existingPhotoCount = (
+    db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items WHERE photo_path IS NOT NULL AND TRIM(photo_path) != ''`).get() as {
+      cnt: number;
+    }
+  ).cnt;
+
+  if (!isFreshMenuSeed && existingPhotoCount > 0) {
+    return;
+  }
+
+  const itemsMissingPhotos = db
+    .prepare(
+      `SELECT id, short_code
+       FROM menu_items
+       WHERE (photo_path IS NULL OR TRIM(photo_path) = '')
+         AND short_code IS NOT NULL
+         AND TRIM(short_code) != ''`,
+    )
+    .all() as Array<{ id: number; short_code: string }>;
+
+  if (itemsMissingPhotos.length === 0) {
+    return;
+  }
+
+  const menuPhotosDir = path.join(resolvedUserData, 'menu-photos');
+  fs.mkdirSync(menuPhotosDir, { recursive: true });
+
+  const updates: Array<{ id: number; mediaUrl: string }> = [];
+  for (const item of itemsMissingPhotos) {
+    const srcPhoto = path.join(seedPhotosDir, `${item.short_code}.png`);
+    if (!fs.existsSync(srcPhoto)) {
+      continue;
+    }
+    const fileName = `item-${item.id}-${item.short_code}.png`;
+    const destPhoto = path.join(menuPhotosDir, fileName);
+    if (!fs.existsSync(destPhoto)) {
+      fs.copyFileSync(srcPhoto, destPhoto);
+    }
+    updates.push({
+      id: item.id,
+      mediaUrl: `retro-media://menu-photos/${encodeURIComponent(fileName)}`,
+    });
+  }
+
+  if (updates.length > 0) {
+    const updatePhoto = db.prepare(`UPDATE menu_items SET photo_path = ? WHERE id = ?`);
+    const applyUpdates = db.transaction((rows: Array<{ id: number; mediaUrl: string }>) => {
+      for (const row of rows) {
+        updatePhoto.run(row.mediaUrl, row.id);
+      }
+    });
+    applyUpdates(updates);
+  }
+}
+
 /**
  * Seeds default settings, Owner ('1234') and Cashier ('0000') accounts,
- * the 16-category/95-item menu, and sample inventory items when empty.
+ * the 16-category/98-item menu, and sample inventory items when empty.
+ * When userDataDir is supplied, also copies bundled receipt logo and seed menu photos on fresh seed.
  */
-export function seedDefaultsIfEmpty(db: Database.Database): void {
+export function seedDefaultsIfEmpty(db: Database.Database, options?: SeedDefaultsOptions): void {
+  let isFreshMenuSeed = false;
   const tx = db.transaction(() => {
     const insertSetting = db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`);
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
@@ -746,6 +862,7 @@ export function seedDefaultsIfEmpty(db: Database.Database): void {
     const categoryCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM categories`).get() as { cnt: number }).cnt;
     if (categoryCount === 0) {
       importMenuFromJson(db, DEFAULT_RETRO_MENU);
+      isFreshMenuSeed = true;
     } else {
       // Auto-upgrade untouched legacy sample menu on existing local DBs when zero orders exist
       const orderCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM orders`).get() as { cnt: number }).cnt;
@@ -757,6 +874,7 @@ export function seedDefaultsIfEmpty(db: Database.Database): void {
       );
       if (orderCount === 0 && hasLegacySample && !hasOfficialSig) {
         importMenuFromJson(db, DEFAULT_RETRO_MENU, { replaceExisting: true });
+        isFreshMenuSeed = true;
       }
     }
 
@@ -788,4 +906,11 @@ export function seedDefaultsIfEmpty(db: Database.Database): void {
   });
 
   tx();
+
+  if (options?.userDataDir) {
+    const resourcesDir = options.resourcesDir ?? resolveDefaultResourcesDir();
+    if (resourcesDir) {
+      seedBundledAssets(db, options.userDataDir, resourcesDir, isFreshMenuSeed);
+    }
+  }
 }

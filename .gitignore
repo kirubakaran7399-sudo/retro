@@ -4,6 +4,8 @@ node_modules/
 dist/
 out/
 release/
+*.exe
+*.blockmap
 *.db
 *.sqlite
 *.sqlite-wal
@@ -12,3 +14,7 @@ receipts/
 backups/
 .env
 .env.local
+.mcp.json
+.vscode/
+.claude/
+.agents/

@@ -15,6 +15,7 @@ import {
 import type { OrderWithItems, RestaurantSettings, StaffSession } from '@retro/shared';
 import type { CatalogData, PrintJobOutcome } from '../shared/posApi';
 import { InventoryView } from './components/InventoryView';
+import retroLogoUrl from './assets/retro-logo.png';
 import { OrdersHistory } from './components/OrdersHistory';
 import { OwnerPinModal } from './components/OwnerPinModal';
 import { PinLock } from './components/PinLock';
@@ -307,6 +308,11 @@ export default function App() {
           >
             <Menu className="w-4 h-4" />
           </button>
+          <img
+            src={retroLogoUrl}
+            alt=""
+            className="w-6 h-6 object-contain shrink-0 select-none"
+          />
           <span className="font-bold tracking-tight text-[#2B1E16] text-sm truncate select-none">
             {settings.restaurant_name}
           </span>
@@ -346,12 +352,19 @@ export default function App() {
             className="relative z-10 w-[260px] max-w-[85vw] h-full bg-[#FFFFFF] border-r border-[#E3D7C5] shadow-warm-lg flex flex-col"
           >
             <div className="px-4 py-3.5 border-b border-[#E3D7C5] bg-[#F3EADA]/65 flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-bold tracking-tight text-[#2B1E16] truncate">
-                  {settings.restaurant_name}
-                </div>
-                <div className="mt-1.5 inline-flex items-center rounded-full border border-[#E3D7C5] bg-[#FFFFFF] px-2.5 py-0.5 text-[11px] font-medium text-[#6E5A4B]">
-                  {session.name} ({session.role})
+              <div className="flex items-start gap-2.5 min-w-0">
+                <img
+                  src={retroLogoUrl}
+                  alt=""
+                  className="w-7 h-7 object-contain shrink-0 mt-0.5 select-none"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold tracking-tight text-[#2B1E16] truncate">
+                    {settings.restaurant_name}
+                  </div>
+                  <div className="mt-1.5 inline-flex items-center rounded-full border border-[#E3D7C5] bg-[#FFFFFF] px-2.5 py-0.5 text-[11px] font-medium text-[#6E5A4B]">
+                    {session.name} ({session.role})
+                  </div>
                 </div>
               </div>
               <button

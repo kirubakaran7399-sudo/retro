@@ -1,13 +1,69 @@
 {
   "name": "@retro/pos",
   "version": "0.1.0",
+  "description": "Offline-first Windows Desktop POS for The Retro Cafeteria",
+  "author": "The Retro Cafeteria",
   "private": true,
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
+    "package:win": "electron-vite build && electron-builder --win nsis portable",
     "test": "vitest run"
+  },
+  "build": {
+    "appId": "com.retro.cafeteria.pos",
+    "productName": "The Retro Cafeteria POS",
+    "electronVersion": "33.4.11",
+    "directories": {
+      "buildResources": "build",
+      "output": "../../release"
+    },
+    "files": [
+      "out/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": "resources"
+      }
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "**/*.node",
+      "**/node_modules/better-sqlite3/**"
+    ],
+    "npmRebuild": false,
+    "buildDependenciesFromSource": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "The Retro Cafeteria POS",
+      "artifactName": "The-Retro-Cafeteria-POS-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "The-Retro-Cafeteria-POS-Portable-${version}.${ext}"
+    }
   },
   "dependencies": {
     "@retro/shared": "*",
@@ -28,6 +84,7 @@
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.3.1",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^2.3.0",
     "jsdom": "^25.0.1",
     "tailwindcss": "^4.0.0"

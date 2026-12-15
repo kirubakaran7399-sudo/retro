@@ -11,6 +11,10 @@ function copySchemaSqlPlugin() {
       const destDir = path.resolve(__dirname, 'out/main');
       fs.mkdirSync(destDir, { recursive: true });
       fs.copyFileSync(src, path.join(destDir, 'schema.sql'));
+      const iconSrc = path.resolve(__dirname, 'src/main/retro-icon.png');
+      if (fs.existsSync(iconSrc)) {
+        fs.copyFileSync(iconSrc, path.join(destDir, 'retro-icon.png'));
+      }
     },
   };
 }
