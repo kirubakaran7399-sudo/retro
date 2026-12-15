@@ -55,6 +55,15 @@ export interface BackupStatusDto {
   count: number;
 }
 
+export interface AppUpdateStatusDto {
+  state: 'idle' | 'unsupported' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date' | 'error';
+  currentVersion: string;
+  availableVersion?: string;
+  progressPercent?: number;
+  error?: string;
+  lastCheckedAt?: string;
+}
+
 export interface OrderHistoryEntry extends OrderWithItems {
   creditNote: CreditNote | null;
   kots: Kot[];
@@ -297,6 +306,10 @@ export interface PosApi {
   selectFile(
     filters?: Array<{ name: string; extensions: string[] }>,
   ): Promise<{ path: string; contentText?: string; imageDataUrl?: string } | null>;
+
+  getUpdateStatus(ownerPin: string): Promise<AppUpdateStatusDto>;
+  checkForUpdates(ownerPin: string): Promise<AppUpdateStatusDto>;
+  installUpdate(ownerPin: string): Promise<{ ok: boolean; error?: string }>;
 }
 
 declare global {

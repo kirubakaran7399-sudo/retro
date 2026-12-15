@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Crop,
   DatabaseBackup,
+  Download,
   Eye,
   EyeOff,
   FolderOpen,
@@ -29,6 +30,7 @@ import {
   type StaffUser,
 } from '@retro/shared';
 import type {
+  AppUpdateStatusDto,
   BackupStatusDto,
   CatalogData,
   MenuItemWithDetails,
@@ -158,6 +160,11 @@ export function SettingsAndMenuView({
   const backupStatusReqRef = useRef(0);
   const [backingUp, setBackingUp] = useState(false);
   const backupLockRef = useRef(false);
+
+  // App auto-update status (Owner-only)
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatusDto | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   // Category & Menu Item Quick Add/Edit state
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -407,6 +414,34 @@ export function SettingsAndMenuView({
     void refreshBackupStatus();
   }, [activeTab, refreshBackupStatus]);
 
+  const refreshUpdateStatus = useCallback(async () => {
+    if (typeof window.posApi.getUpdateStatus !== 'function') return;
+    try {
+      setUpdateStatus(await window.posApi.getUpdateStatus(ownerPin));
+    } catch (err) {
+      setErrorBanner(humanizePosError(err, 'Failed to load update status'));
+    }
+  }, [ownerPin]);
+
+  // Load update status on Backups tab; poll only while a check/download is in progress
+  useEffect(() => {
+    if (activeTab !== 'backups') return;
+    void refreshUpdateStatus();
+  }, [activeTab, refreshUpdateStatus]);
+
+  const updateInProgress =
+    updateStatus?.state === 'checking' ||
+    updateStatus?.state === 'available' ||
+    updateStatus?.state === 'downloading';
+
+  useEffect(() => {
+    if (activeTab !== 'backups' || !updateInProgress) return;
+    const timer = setInterval(() => {
+      void refreshUpdateStatus();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [activeTab, updateInProgress, refreshUpdateStatus]);
+
   const inventoryById = useMemo(
     () => new Map(inventoryItems.map((inv) => [inv.id, inv])),
     [inventoryItems],
@@ -625,6 +660,37 @@ export function SettingsAndMenuView({
       }
     } catch (err) {
       setErrorBanner(humanizePosError(err, 'Failed to select backup folder'));
+    }
+  }
+
+  async function handleCheckForUpdates() {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setErrorBanner(null);
+    try {
+      setUpdateStatus(await window.posApi.checkForUpdates(ownerPin));
+    } catch (err) {
+      setErrorBanner(humanizePosError(err, 'Failed to check for updates'));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setErrorBanner(null);
+    try {
+      const res = await window.posApi.installUpdate(ownerPin);
+      if (!res.ok) {
+        setErrorBanner(res.error ?? 'Update could not be installed.');
+        setInstallingUpdate(false);
+      } else {
+        onStatusMessage('Restarting to install update...');
+      }
+    } catch (err) {
+      setErrorBanner(humanizePosError(err, 'Failed to install update'));
+      setInstallingUpdate(false);
     }
   }
 
@@ -2385,6 +2451,62 @@ export function SettingsAndMenuView({
                 />
               </div>
             </div>
+          </section>
+
+          {/* App Updates (Owner-only) */}
+          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#2B1E16]">App Updates</h3>
+                <p className="text-[#6E5A4B]">
+                  Current version{' '}
+                  <span className="font-bold tabular-nums text-[#2B1E16]">
+                    v{updateStatus?.currentVersion ?? '—'}
+                  </span>
+                  . New versions download quietly in the background when online.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdate || updateInProgress || updateStatus?.state === 'unsupported' || updateStatus?.state === 'downloaded'}
+                onClick={() => void handleCheckForUpdates()}
+                className="px-4 py-2 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] disabled:opacity-50 text-xs font-bold text-[#2B1E16] inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-4 h-4 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+              </button>
+            </div>
+
+            <div role="status" className="rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] px-4 py-3 text-[#2B1E16]">
+              {!updateStatus && 'Loading update status...'}
+              {updateStatus?.state === 'idle' && 'Waiting for the next automatic check.'}
+              {updateStatus?.state === 'checking' && 'Checking GitHub for a new version...'}
+              {updateStatus?.state === 'up-to-date' && 'You are on the latest version.'}
+              {updateStatus?.state === 'available' &&
+                `Update v${updateStatus.availableVersion ?? ''} found — starting download...`}
+              {updateStatus?.state === 'downloading' &&
+                `Downloading v${updateStatus.availableVersion ?? ''} (${updateStatus.progressPercent ?? 0}%)`}
+              {updateStatus?.state === 'downloaded' &&
+                `Update v${updateStatus.availableVersion ?? ''} is ready to install.`}
+              {(updateStatus?.state === 'unsupported' || updateStatus?.state === 'error') && updateStatus.error}
+            </div>
+
+            {updateStatus?.state === 'downloaded' && (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[#6E5A4B]">
+                  Finish any open bills first. Your orders, menu, photos and settings stay safe.
+                </p>
+                <button
+                  type="button"
+                  disabled={installingUpdate}
+                  onClick={() => void handleInstallUpdate()}
+                  className="px-4 py-2.5 rounded-lg bg-[#2E7D4F] hover:bg-[#256640] active:scale-[0.98] disabled:opacity-50 text-xs font-bold text-[#FFFFFF] inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-4 h-4" />
+                  {installingUpdate ? 'Restarting...' : 'Restart & Install Update'}
+                </button>
+              </div>
+            )}
           </section>
 
           {/* Launch Day Reset */}

@@ -73,6 +73,10 @@ const posApi: PosApi = {
 
   selectFolder: (defaultPath) => ipcRenderer.invoke('dialog:selectFolder', defaultPath),
   selectFile: (filters) => ipcRenderer.invoke('dialog:selectFile', filters),
+
+  getUpdateStatus: (ownerPin) => ipcRenderer.invoke('updates:getStatus', ownerPin),
+  checkForUpdates: (ownerPin) => ipcRenderer.invoke('updates:check', ownerPin),
+  installUpdate: (ownerPin) => ipcRenderer.invoke('updates:install', ownerPin),
 };
 
 contextBridge.exposeInMainWorld('posApi', posApi);

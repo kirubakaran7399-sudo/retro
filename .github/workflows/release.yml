@@ -1,0 +1,42 @@
+name: Release Windows POS
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all packages
+        run: |
+          npx tsc -p packages/shared/tsconfig.json --noEmit
+          npx tsc -p apps/pos/tsconfig.json --noEmit
+          npx tsc -p apps/mcp/tsconfig.json --noEmit
+          npx tsc -p apps/relay/tsconfig.json --noEmit
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: Rebuild better-sqlite3 for Electron v33
+        run: npx --yes @electron/rebuild -f -w better-sqlite3 -v 33.4.11
+
+      - name: Build and publish Windows installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm --workspace=@retro/pos run release:win

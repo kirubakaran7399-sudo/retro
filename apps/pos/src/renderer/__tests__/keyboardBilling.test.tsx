@@ -284,6 +284,9 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
     })),
     selectFolder: vi.fn(async () => null),
     selectFile: vi.fn(async () => null),
+    getUpdateStatus: vi.fn(async () => ({ state: 'unsupported' as const, currentVersion: '0.1.1' })),
+    checkForUpdates: vi.fn(async () => ({ state: 'unsupported' as const, currentVersion: '0.1.1' })),
+    installUpdate: vi.fn(async () => ({ ok: false, error: 'Unsupported' })),
     ...overrides,
   };
 

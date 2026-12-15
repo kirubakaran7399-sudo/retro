@@ -7,6 +7,7 @@ import { seedDefaultsIfEmpty } from './db/seed';
 import { registerIpcHandlers } from './ipc/handlers';
 import { runBackupNow } from './services/backupService';
 import { getRestaurantSettings } from './services/posQueryService';
+import { createAppUpdateService, type AppUpdateService } from './services/updateService';
 import { startWhatsappWorker, type WhatsappWorkerHandle } from './services/whatsappService';
 
 let mainWindow: BrowserWindow | null = null;
@@ -14,6 +15,7 @@ let db: Database.Database | null = null;
 let backupTimer: ReturnType<typeof setInterval> | null = null;
 let initialBackupTimer: ReturnType<typeof setTimeout> | null = null;
 let whatsappWorker: WhatsappWorkerHandle | null = null;
+let updateService: AppUpdateService | null = null;
 
 function todayStamp(): string {
   const now = new Date();
@@ -124,18 +126,21 @@ if (!gotSingleInstanceLock) {
     }
 
     whatsappWorker = startWhatsappWorker(db, receiptsDir);
+    updateService = createAppUpdateService();
 
     registerIpcHandlers(db, {
       getWindow: () => mainWindow,
       defaultBackupDir,
       receiptsDir,
       menuPhotosDir,
+      updateService,
       triggerWhatsappWorker: () => {
         void whatsappWorker?.triggerNow();
       },
     });
 
     mainWindow = createMainWindow();
+    updateService.startBackgroundCheck();
 
     // Schedule daily automated SQLite .backup() check
     const activeDb = db;
@@ -165,6 +170,10 @@ if (!gotSingleInstanceLock) {
     if (whatsappWorker) {
       whatsappWorker.stop();
       whatsappWorker = null;
+    }
+    if (updateService) {
+      updateService.stop();
+      updateService = null;
     }
     if (db) {
       try {

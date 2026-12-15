@@ -1,6 +1,6 @@
 {
   "name": "@retro/pos",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Offline-first Windows Desktop POS for The Retro Cafeteria",
   "author": "The Retro Cafeteria",
   "private": true,
@@ -10,6 +10,7 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "package:win": "electron-vite build && electron-builder --win nsis portable",
+    "release:win": "electron-vite build && electron-builder --win nsis portable --publish always",
     "test": "vitest run"
   },
   "build": {
@@ -36,7 +37,16 @@
     ],
     "npmRebuild": false,
     "buildDependenciesFromSource": false,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "kirubakaran7399-sudo",
+        "repo": "retro",
+        "releaseType": "release"
+      }
+    ],
     "win": {
+      "verifyUpdateCodeSignature": false,
       "target": [
         {
           "target": "nsis",
@@ -68,6 +78,7 @@
   "dependencies": {
     "@retro/shared": "*",
     "better-sqlite3": "^11.8.1",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^0.468.0",
     "pdfkit": "^0.15.2",
     "react": "^18.3.1",

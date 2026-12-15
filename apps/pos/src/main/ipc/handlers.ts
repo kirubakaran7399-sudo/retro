@@ -62,6 +62,7 @@ import {
 } from '../services/posQueryService';
 import { exportReportCsv, getDailyReport, getMonthlyReport } from '../services/reportService';
 import { buildReceiptPdf } from '../services/pdfBuilder';
+import { createAppUpdateService, type AppUpdateService } from '../services/updateService';
 import { retryOutboxItem } from '../services/whatsappService';
 
 export interface RegisterIpcOptions {
@@ -73,6 +74,7 @@ export interface RegisterIpcOptions {
   menuPhotosDir?: string;
   virtualPreview?: boolean;
   triggerWhatsappWorker?: () => void;
+  updateService?: AppUpdateService;
 }
 
 const REGISTERED_CHANNELS = [
@@ -123,6 +125,9 @@ const REGISTERED_CHANNELS = [
   'whatsapp:retry',
   'dialog:selectFolder',
   'dialog:selectFile',
+  'updates:getStatus',
+  'updates:check',
+  'updates:install',
 ] as const;
 
 export function unregisterIpcHandlers(): void {
@@ -136,6 +141,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
 
   const logoCache = options.logoCache ?? new LogoRasterCache();
   const printQueue = options.printQueue ?? new PrintQueue(createDefaultPrintTransport());
+  const updateService = options.updateService ?? createAppUpdateService();
   const getWindow = options.getWindow ?? (() => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null);
   const menuPhotosDir =
     options.menuPhotosDir ??
@@ -720,4 +726,19 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       return { path: selectedPath, contentText, imageDataUrl };
     },
   );
+
+  ipcMain.handle('updates:getStatus', (_event, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    return updateService.getStatus();
+  });
+
+  ipcMain.handle('updates:check', async (_event, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    return updateService.checkNow();
+  });
+
+  ipcMain.handle('updates:install', (_event, ownerPin: string) => {
+    requireOwnerAuth(ownerPin);
+    return updateService.installNow();
+  });
 }

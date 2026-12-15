@@ -232,6 +232,9 @@ function installPosApi(overrides: Record<string, unknown> = {}) {
     retryWhatsappReceipt: vi.fn(async () => ({ id: 1, status: 'PENDING' })),
     selectFile: vi.fn(async () => null),
     selectFolder: vi.fn(async () => null),
+    getUpdateStatus: vi.fn(async () => ({ state: 'up-to-date' as const, currentVersion: '0.1.1' })),
+    checkForUpdates: vi.fn(async () => ({ state: 'up-to-date' as const, currentVersion: '0.1.1' })),
+    installUpdate: vi.fn(async () => ({ ok: true })),
     upsertCategory: vi.fn(async () => ({ id: 3, name: 'Shakes', sort_order: 3, is_active: true })),
     upsertMenuItem: vi.fn(async () => makeCatalog().items[0]),
     upsertMenuItemVariant: vi.fn(async () => makeCatalog().items[0].variants[0]),
@@ -1145,5 +1148,45 @@ describe('OrdersHistory UX fixes', () => {
       expect(screen.queryByRole('dialog', { name: /Crop Product Photo/i })).not.toBeInTheDocument();
     });
     expect(api.getMenuPhotoDataUrl).toHaveBeenCalledWith('retro-media://menu-photos/item-1.png');
+  });
+
+  it('shows Owner-only App Updates card, checks for updates, and installs a downloaded update', async () => {
+    const api = installPosApi({
+      getUpdateStatus: vi.fn(async () => ({ state: 'up-to-date' as const, currentVersion: '0.1.1' })),
+      checkForUpdates: vi.fn(async () => ({
+        state: 'downloaded' as const,
+        currentVersion: '0.1.1',
+        availableVersion: '0.1.2',
+        progressPercent: 100,
+      })),
+      installUpdate: vi.fn(async () => ({ ok: true })),
+    });
+
+    render(
+      <SettingsAndMenuView
+        ownerPin="1234"
+        settings={BASE_SETTINGS}
+        catalog={makeCatalog(1)}
+        currencySymbol="₹"
+        onSettingsUpdated={vi.fn()}
+        onCatalogUpdated={vi.fn(async () => undefined)}
+        onOpenOrdersUpdated={vi.fn(async () => undefined)}
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Backups/i }));
+    expect(await screen.findByText('App Updates')).toBeInTheDocument();
+    expect(await screen.findByText(/You are on the latest version/i)).toBeInTheDocument();
+    expect(api.getUpdateStatus).toHaveBeenCalledWith('1234');
+
+    fireEvent.click(screen.getByRole('button', { name: /Check for Updates/i }));
+    const installBtn = await screen.findByRole('button', { name: /Restart & Install Update/i });
+    expect(api.checkForUpdates).toHaveBeenCalledWith('1234');
+    expect(screen.getByText(/Update v0.1.2 is ready to install/i)).toBeInTheDocument();
+
+    fireEvent.click(installBtn);
+    await waitFor(() => expect(api.installUpdate).toHaveBeenCalledWith('1234'));
   });
 });
