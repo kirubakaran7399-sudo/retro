@@ -604,19 +604,31 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       expect(() => toggleMenuItemAvailability(db, 999999, false, { ownerPin: '1234' })).toThrow('MENU_ITEM_NOT_FOUND');
       expect(() => toggleMenuItemAvailability(db, vegBurger.id, false, { ownerPin: '0000' })).toThrow('INVALID_OWNER_PIN');
 
-      // Deactivating last variant preserves has_variants = 1 and getCatalog still returns inactive variants & addons
-      const deactivatedVar = upsertMenuItemVariant(db, {
+      // M1: Deactivating all variants flips has_variants = false; re-activating flips it back to true
+      for (const variant of club.variants) {
+        upsertMenuItemVariant(db, {
+          id: variant.id,
+          menuItemId: club.id,
+          name: variant.name,
+          dineInPricePaise: variant.dine_in_price_paise,
+          isActive: false,
+          ownerPin: '1234',
+        });
+      }
+      const catalogAfter = getCatalog(db);
+      const clubAfter = catalogAfter.items.find((i) => i.id === club.id)!;
+      expect(clubAfter.has_variants).toBe(false);
+      expect(clubAfter.variants.some((v) => !v.is_active)).toBe(true);
+
+      upsertMenuItemVariant(db, {
         id: club.variants[0].id,
         menuItemId: club.id,
         name: club.variants[0].name,
         dineInPricePaise: club.variants[0].dine_in_price_paise,
-        isActive: false,
+        isActive: true,
         ownerPin: '1234',
       });
-      expect(deactivatedVar.is_active).toBe(false);
-      const catalogAfter = getCatalog(db);
-      const clubAfter = catalogAfter.items.find((i) => i.id === club.id)!;
-      expect(clubAfter.variants.some((v) => !v.is_active)).toBe(true);
+      expect(getCatalog(db).items.find((i) => i.id === club.id)!.has_variants).toBe(true);
 
       // Duplicate name checks on edit & blank business_day_cutoff_hour check
       expect(() =>
@@ -646,6 +658,11 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       expect(() =>
         updateRestaurantSettings(db, { business_day_cutoff_hour: '   ' }, '1234'),
       ).toThrow('INVALID_CUTOFF_HOUR');
+
+      // M6: Invalid or missing BMP logo path is rejected on settings save
+      expect(() =>
+        updateRestaurantSettings(db, { logo_path: path.join(path.dirname(legacyPath), 'missing-logo.bmp') }, '1234'),
+      ).toThrow('INVALID_LOGO_BMP');
 
       // Photo upload, rapid re-upload (same-ms safety), data URL read, and removal
       const photoSrcDir = path.dirname(legacyPath);

@@ -718,7 +718,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
         const mime = PHOTO_MIME_BY_EXT[path.extname(lower)];
         if (mime) {
           const stat = fs.statSync(selectedPath);
-          if (stat.isFile() && stat.size <= 20 * 1024 * 1024) {
+          if (stat.isFile() && stat.size <= 15 * 1024 * 1024) {
             imageDataUrl = `data:${mime};base64,${fs.readFileSync(selectedPath).toString('base64')}`;
           }
         }

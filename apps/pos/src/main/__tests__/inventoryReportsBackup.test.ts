@@ -175,6 +175,24 @@ describe('inventoryService', () => {
         }),
       ).toThrow();
 
+      // M5: Wastage or negative adjustment larger than current_qty (4) is rejected with INSUFFICIENT_STOCK
+      expect(() =>
+        recordStockMovement(db, {
+          inventoryItemId: created.id,
+          movementType: 'WASTAGE',
+          qty: 5,
+          ownerPin: '1234',
+        }),
+      ).toThrow('INSUFFICIENT_STOCK');
+      expect(() =>
+        recordStockMovement(db, {
+          inventoryItemId: created.id,
+          movementType: 'ADJUSTMENT',
+          qty: -4.1,
+          ownerPin: '1234',
+        }),
+      ).toThrow('INSUFFICIENT_STOCK');
+
       // Sub-1e-6 movements rejected
       expect(() =>
         recordStockMovement(db, {

@@ -161,6 +161,9 @@ export function recordStockMovement(
     }
 
     const nextQty = roundQty(existing.current_qty + qtyDelta);
+    if (nextQty < 0) {
+      throw new Error('INSUFFICIENT_STOCK');
+    }
 
     const updatedRow = db
       .prepare(

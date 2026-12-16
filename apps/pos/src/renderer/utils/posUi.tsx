@@ -37,6 +37,7 @@ const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
   ['INVALID_AGGREGATOR_ID', 'Enter the 4-digit Swiggy or Zomato order code (0000-9999).'],
   ['CANNOT_MOVE_OR_MERGE_PAID', 'Settled orders cannot be moved or merged between tables.'],
   ['INSUFFICIENT_STOCK', 'Not enough stock is available for this deduction.'],
+  ['INVALID_LOGO_BMP', 'Logo must be an existing uncompressed 1-bit monochrome (.bmp) file (max 576px wide).'],
 ];
 
 /** Converts Electron IPC wrapper strings and internal error codes into plain POS copy. */

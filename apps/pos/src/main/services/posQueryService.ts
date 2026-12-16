@@ -31,6 +31,7 @@ import type {
   UpsertVariantInputDto,
 } from '../../shared/posApi';
 import { DEFAULT_SETTINGS } from '../db/seed';
+import { validateLogoBmp } from '../printing/escposFormatter';
 import { verifyOwnerPin } from './authService';
 
 interface CategoryRow {
@@ -152,6 +153,15 @@ export function updateRestaurantSettings(
       const retention = Number(patch.backup_retention_days);
       if (!Number.isInteger(retention) || retention < 1) {
         throw new Error('INVALID_BACKUP_RETENTION');
+      }
+    }
+    if (patch.logo_path !== undefined) {
+      const trimmedLogo = String(patch.logo_path).trim();
+      if (trimmedLogo) {
+        const logoCheck = validateLogoBmp(trimmedLogo);
+        if (!logoCheck.ok) {
+          throw new Error(`INVALID_LOGO_BMP: ${logoCheck.error}`);
+        }
       }
     }
 
@@ -522,9 +532,10 @@ export function upsertMenuItemVariant(db: Database.Database, input: UpsertVarian
         .prepare(`SELECT COUNT(*) AS cnt FROM menu_item_variants WHERE menu_item_id = ? AND is_active = 1`)
         .get(input.menuItemId) as { cnt: number }
     ).cnt;
-    if (activeCount > 0) {
-      db.prepare(`UPDATE menu_items SET has_variants = 1 WHERE id = ?`).run(input.menuItemId);
-    }
+    db.prepare(`UPDATE menu_items SET has_variants = ? WHERE id = ?`).run(
+      activeCount > 0 ? 1 : 0,
+      input.menuItemId,
+    );
 
     return {
       ...row,
