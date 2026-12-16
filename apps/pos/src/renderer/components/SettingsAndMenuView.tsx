@@ -541,18 +541,26 @@ export function SettingsAndMenuView({
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
-  function validateSettingsForm(): string | null {
+  function validateSettingsForm(): { message: string; tab: SettingsTab; fieldId: string } | null {
     if (!form.restaurant_name.trim()) {
-      return 'Restaurant name is required.';
+      return { message: 'Restaurant name is required.', tab: 'cafe', fieldId: 'set-restaurant-name' };
     }
     if (!form.printer_name.trim()) {
-      return 'Windows printer name is required.';
+      return { message: 'Windows printer name is required.', tab: 'printer', fieldId: 'set-printer-name' };
     }
     if (parsePositiveInteger(form.business_day_cutoff_hour, 0, 23) === null) {
-      return 'Business day cutoff hour must be an integer between 0 and 23.';
+      return {
+        message: 'Business day cutoff hour must be an integer between 0 and 23.',
+        tab: 'cafe',
+        fieldId: 'set-cutoff-hour',
+      };
     }
     if (parsePositiveInteger(form.backup_retention_days, 1) === null) {
-      return 'Backup retention days must be an integer of at least 1.';
+      return {
+        message: 'Backup retention days must be an integer of at least 1.',
+        tab: 'backups',
+        fieldId: 'set-backup-retention',
+      };
     }
     return null;
   }
@@ -754,7 +762,9 @@ export function SettingsAndMenuView({
     setErrorBanner(null);
     const validationError = validateSettingsForm();
     if (validationError) {
-      setErrorBanner(validationError);
+      setActiveTab(validationError.tab);
+      setErrorBanner(validationError.message);
+      requestAnimationFrame(() => document.getElementById(validationError.fieldId)?.focus());
       return;
     }
 
@@ -863,8 +873,8 @@ export function SettingsAndMenuView({
         } catch (err) {
           throw new Error(humanizePosError(err, 'Failed to save menu item'));
         }
-        resetMenuItemForm();
         await onCatalogUpdated();
+        resetMenuItemForm();
         setOwnerActionModal(null);
         onStatusMessage(isEditing ? 'Menu item updated' : 'Menu item saved');
       },
@@ -1013,8 +1023,8 @@ export function SettingsAndMenuView({
           isActive: variantIsActive,
           ownerPin: pin,
         });
-        resetVariantForm();
         await onCatalogUpdated();
+        resetVariantForm();
         setOwnerActionModal(null);
         onStatusMessage(`Variant "${trimmedName}" saved`);
       },
@@ -1051,8 +1061,8 @@ export function SettingsAndMenuView({
           isActive: addonIsActive,
           ownerPin: pin,
         });
-        resetAddonForm();
         await onCatalogUpdated();
+        resetAddonForm();
         setOwnerActionModal(null);
         onStatusMessage(`Add-on "${trimmedName}" saved`);
       },
@@ -1780,7 +1790,9 @@ export function SettingsAndMenuView({
                   <div>
                     <div className="text-[11px] font-medium text-[#6E5A4B] mb-1.5">Allowed Add-ons</div>
                     <div className="flex flex-wrap gap-2">
-                      {catalog.addons.map((addon) => {
+                      {catalog.addons
+                        .filter((addon) => addon.is_active || (menuItemAddonIds ?? []).includes(addon.id))
+                        .map((addon) => {
                         const checked = (menuItemAddonIds ?? []).includes(addon.id);
                         return (
                           <label
@@ -1992,18 +2004,41 @@ export function SettingsAndMenuView({
                             </div>
                           )}
                         </td>
-                        <td className="px-3 py-2 text-right tabular-nums">
-                          {formatCurrency(item.dine_in_price_paise, currencySymbol)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums">
-                          {formatCurrency(item.takeaway_price_paise, currencySymbol)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums">
-                          {formatCurrency(item.swiggy_price_paise, currencySymbol)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums">
-                          {formatCurrency(item.zomato_price_paise, currencySymbol)}
-                        </td>
+                        {(() => {
+                          const activeVars = item.has_variants
+                            ? item.variants.filter((v) => v.is_active)
+                            : [];
+                          const renderPrice = (
+                            basePaise: number,
+                            variantKey:
+                              | 'dine_in_price_paise'
+                              | 'takeaway_price_paise'
+                              | 'swiggy_price_paise'
+                              | 'zomato_price_paise',
+                          ) =>
+                            activeVars.length > 0
+                              ? `From ${formatCurrency(
+                                  Math.min(...activeVars.map((v) => v[variantKey])),
+                                  currencySymbol,
+                                )}`
+                              : formatCurrency(basePaise, currencySymbol);
+                          return (
+                            <>
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                {renderPrice(item.dine_in_price_paise, 'dine_in_price_paise')}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                {renderPrice(item.takeaway_price_paise, 'takeaway_price_paise')}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                {renderPrice(item.swiggy_price_paise, 'swiggy_price_paise')}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                {renderPrice(item.zomato_price_paise, 'zomato_price_paise')}
+                              </td>
+                            </>
+                          );
+                        })()}
                         <td className="px-3 py-2 text-right">
                           <button
                             type="button"
