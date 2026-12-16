@@ -868,6 +868,7 @@ describe('windowsSpooler PrintQueue', () => {
           amount_paise: 14000,
           cash_tendered_paise: 20000,
           reference: null,
+          created_at: '2026-12-13T10:30:00.000Z',
         },
       ],
     });
