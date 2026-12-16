@@ -8,11 +8,11 @@ Offline-first Windows Desktop Point of Sale (POS) built with Electron, React, Ty
 
 Download the latest release from **[GitHub Releases](https://github.com/kirubakaran7399-sudo/retro/releases/latest)**:
 
-1. **One-Click Installer (`v0.1.4.1` — includes Auto-Updates):** Download **`The-Retro-Cafeteria-POS-Setup-0.1.4.1.exe`** (the single Setup `.exe` asset).
+1. **One-Click Installer (`v0.1.4-1` — includes Auto-Updates):** Download **`The-Retro-Cafeteria-POS-Setup-0.1.4-1.exe`** (the single Setup `.exe` asset).
    - **1-Click Install:** Double-click to install per-user (no administrator/UAC prompt needed), create Desktop and Start Menu shortcuts, launch automatically after installation, and receive automatic background updates when online.
    - **1-Click Uninstall (Data Safe):** Uninstall anytime in 1 click via **Windows Settings → Apps → Installed apps → The Retro Cafeteria POS**. Uninstalling removes only the application — your local database, bills, GST reports, backups, and product photos in `%APPDATA%\@retro\pos\` remain untouched.
 
-> **Upgrading from `v0.1.2` (All-Users Install):** If you previously installed `v0.1.2` system-wide ("All Users"), uninstall `v0.1.2` once from **Windows Settings → Apps** before running the `v0.1.4.1` Setup `.exe`. Your shop data in `%APPDATA%\@retro\pos\` will be preserved.
+> **Upgrading from `v0.1.2` (All-Users Install):** If you previously installed `v0.1.2` system-wide ("All Users"), uninstall `v0.1.2` once from **Windows Settings → Apps** before running the `v0.1.4-1` Setup `.exe`. Your shop data in `%APPDATA%\@retro\pos\` will be preserved.
 
 > **Windows SmartScreen Note:** Because this open-source build is not commercially code-signed, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info** → **Run anyway**.
 
