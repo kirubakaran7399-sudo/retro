@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,8 @@ export interface PrintResult {
 
 export interface RawPrintTransport {
   sendRaw(printerName: string, data: Buffer, signal?: AbortSignal): Promise<void>;
+  needsColdCompile?(): boolean;
+  warmup?(): Promise<void>;
 }
 
 export interface PrinterStatusResult {
@@ -19,19 +22,19 @@ export interface PrinterStatusResult {
   detail?: string;
 }
 
-const RAW_PRINTER_DLL_PATH = path.join(os.tmpdir(), 'RetroRawPrinter.dll');
-
 function encodePowerShellCommand(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
 const WINDOWS_RAW_SPOOLER_PS_SCRIPT = `
 $ErrorActionPreference = 'Stop'
+$isWarmup = $env:RETRO_PRINTER_WARMUP -eq '1'
 $printerName = $env:RETRO_PRINTER_NAME
-if ([string]::IsNullOrWhiteSpace($printerName)) {
+if (-not $isWarmup -and [string]::IsNullOrWhiteSpace($printerName)) {
   throw 'Printer name is required'
 }
 $dllPath = $env:RETRO_RAW_PRINTER_DLL
+$SPOOLER_SCRIPT_HASH = '';
 if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
   if ($dllPath -and (Test-Path -LiteralPath $dllPath)) {
     try {
@@ -40,7 +43,8 @@ if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
       Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue
     }
   }
-  if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
+  $SPOOLER_SCRIPT_HASH = '';
+if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
     $source = @"
 using System;
 using System.Runtime.InteropServices;
@@ -136,10 +140,21 @@ public static class RawPrinterHelper {
   }
 }
 
+if ($isWarmup) {
+  exit 0
+}
 $b64 = [Console]::In.ReadToEnd().Trim()
 $bytes = [Convert]::FromBase64String($b64)
 [RawPrinterHelper]::SendBytes($printerName, $bytes)
 `;
+
+const SPOOLER_SCRIPT_HASH = createHash('sha256')
+  .update(WINDOWS_RAW_SPOOLER_PS_SCRIPT)
+  .digest('hex')
+  .slice(0, 12);
+export const RAW_PRINTER_DLL_PATH = path.join(os.tmpdir(), `RetroRawPrinter-${SPOOLER_SCRIPT_HASH}.dll`);
+const RAW_PRINTER_LEGACY_PATH = path.join(os.tmpdir(), 'RetroRawPrinter.dll');
+void RAW_PRINTER_LEGACY_PATH;
 
 const WINDOWS_RAW_SPOOLER_ENCODED_CMD = encodePowerShellCommand(WINDOWS_RAW_SPOOLER_PS_SCRIPT);
 
@@ -309,6 +324,47 @@ export async function getWindowsPrinterStatus(
  * (`OpenPrinter` -> `StartDocPrinter` -> `StartPagePrinter` -> `WritePrinter` -> `EndPagePrinter` -> `EndDocPrinter` -> `ClosePrinter`).
  */
 export class WindowsRawSpoolerTransport implements RawPrintTransport {
+  private warmupPromise: Promise<void> | null = null;
+
+  needsColdCompile(): boolean {
+    return process.platform === 'win32' && !fs.existsSync(RAW_PRINTER_DLL_PATH);
+  }
+
+  warmup(): Promise<void> {
+    if (process.platform !== 'win32' || fs.existsSync(RAW_PRINTER_DLL_PATH)) {
+      return Promise.resolve();
+    }
+    if (this.warmupPromise) {
+      return this.warmupPromise;
+    }
+    this.warmupPromise = new Promise<void>((resolve) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20_000);
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WINDOWS_RAW_SPOOLER_ENCODED_CMD],
+        {
+          stdio: ['ignore', 'ignore', 'ignore'],
+          windowsHide: true,
+          signal: controller.signal,
+          env: {
+            ...process.env,
+            RETRO_PRINTER_WARMUP: '1',
+            RETRO_RAW_PRINTER_DLL: RAW_PRINTER_DLL_PATH,
+          },
+        },
+      );
+      const done = () => {
+        clearTimeout(timer);
+        this.warmupPromise = null;
+        resolve();
+      };
+      child.on('error', done);
+      child.on('close', done);
+    });
+    return this.warmupPromise;
+  }
+
   sendRaw(printerName: string, data: Buffer, signal?: AbortSignal): Promise<void> {
     if (process.platform !== 'win32') {
       return Promise.reject(
@@ -489,6 +545,10 @@ export class PrintQueue {
     payload: Buffer,
     timeoutMs: number,
   ): Promise<PrintResult> {
+    const effectiveTimeoutMs =
+      timeoutMs === this.defaultTimeoutMs && this.transport.needsColdCompile?.()
+        ? Math.max(timeoutMs, 15_000)
+        : timeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
 
@@ -512,9 +572,9 @@ export class PrintQueue {
         resolve({
           ok: false,
           timedOut: true,
-          error: `Print timed out after ${timeoutMs}ms`,
+          error: `Print timed out after ${effectiveTimeoutMs}ms`,
         });
-      }, timeoutMs);
+      }, effectiveTimeoutMs);
     });
 
     try {
@@ -535,5 +595,7 @@ export function createDefaultPrintTransport(options?: {
     const dir = options?.previewDir ?? path.join(os.tmpdir(), 'retro-pos-print-preview');
     return new VirtualPreviewTransport(dir);
   }
-  return new WindowsRawSpoolerTransport();
+  const transport = new WindowsRawSpoolerTransport();
+  void transport.warmup();
+  return transport;
 }

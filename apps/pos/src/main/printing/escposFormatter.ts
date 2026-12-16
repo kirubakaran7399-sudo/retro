@@ -23,6 +23,19 @@ const SIZE_NORMAL = Buffer.from([0x1d, 0x21, 0x00]);
 const SIZE_DOUBLE = Buffer.from([0x1d, 0x21, 0x11]);
 const FEED_AND_CUT = Buffer.from([0x1b, 0x64, 0x04, 0x1d, 0x56, 0x42, 0x00]);
 
+function formatThermalDateTime(iso?: string | null): string {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return iso ?? '';
+  return d.toLocaleString('en-IN', {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 export interface FormatBillOptions {
   isDuplicate?: boolean;
   isProforma?: boolean;
@@ -534,7 +547,7 @@ export function formatCustomerBillEscPos(
     b.wrappedLines(`Token: #${order.daily_token}`);
   }
   b.wrappedLines(`Mode: ${formatChannelLabel(order.channel, order.table_number)}`);
-  b.wrappedLines(`Date: ${order.settled_at ?? order.created_at}`);
+  b.wrappedLines(`Date: ${formatThermalDateTime(order.settled_at ?? order.created_at)}`);
   if (order.customer?.name) {
     b.wrappedLines(`Customer: ${order.customer.name}`);
   }
@@ -565,6 +578,13 @@ export function formatCustomerBillEscPos(
     b.divider('-');
     for (const payment of order.payments ?? []) {
       b.twoCol(`Paid (${payment.method})`, formatCurrency(payment.amount_paise, sym));
+      if (payment.method === 'CASH' && payment.cash_tendered_paise != null) {
+        b.twoCol('  Cash Tendered', formatCurrency(payment.cash_tendered_paise, sym));
+        const changePaise = Math.max(0, payment.cash_tendered_paise - payment.amount_paise);
+        if (changePaise > 0) {
+          b.twoCol('  Change', formatCurrency(changePaise, sym));
+        }
+      }
     }
   }
 
@@ -629,7 +649,7 @@ export function formatKotEscPos(
       .doubleSize(false)
       .bold(false);
   }
-  b.wrappedLines(`Time: ${kot.printed_at}`);
+  b.wrappedLines(`Time: ${formatThermalDateTime(kot.printed_at)}`);
 
   if (kot.kot_type === 'CANCEL' && kot.cancel_reason) {
     b.divider('-');
@@ -675,19 +695,28 @@ export function formatCreditNoteEscPos(
   b.bold(true).centerWrapped('*** CREDIT NOTE ***').bold(false);
   b.alignLeft().divider('-');
 
+  const isAggregator =
+    order.gst_liability === 'AGGREGATOR_SEC_9_5' ||
+    order.channel === 'SWIGGY' ||
+    order.channel === 'ZOMATO';
   b.wrappedLines(`Credit Note: ${creditNote.credit_note_number}`);
   b.wrappedLines(`Original Invoice: ${creditNote.original_invoice_number}`);
-  b.wrappedLines(`Date: ${creditNote.created_at}`);
+  b.wrappedLines(`Date: ${formatThermalDateTime(creditNote.created_at)}`);
   b.wrappedLines(`Channel: ${formatChannelLabel(order.channel, order.table_number)}`);
   b.wrappedLines(`Reason: ${creditNote.reason}`);
   b.wrappedLines(`Stock Restored: ${creditNote.restore_stock ? 'YES' : 'NO'}`);
 
   b.divider('-');
-  b.twoCol('Taxable Value', formatCurrency(creditNote.taxable_paise, sym));
-  b.twoCol('CGST 2.5%', formatCurrency(creditNote.cgst_paise, sym));
-  b.twoCol('SGST 2.5%', formatCurrency(creditNote.sgst_paise, sym));
-  b.divider('-');
+  if (!isAggregator) {
+    b.twoCol('Taxable Value', formatCurrency(creditNote.taxable_paise, sym));
+    b.twoCol('CGST 2.5%', formatCurrency(creditNote.cgst_paise, sym));
+    b.twoCol('SGST 2.5%', formatCurrency(creditNote.sgst_paise, sym));
+    b.divider('-');
+  }
   b.bold(true).twoCol('Credit Total', formatCurrency(creditNote.amount_paise, sym)).bold(false);
+  if (isAggregator) {
+    b.centerWrapped('(GST u/s 9(5) by Platform)');
+  }
   b.divider('=');
 
   return b.cut().toBuffer();
@@ -709,7 +738,7 @@ export function formatDailyZReportEscPos(
   b.alignLeft().divider('-');
 
   b.wrappedLines(`Business Date: ${report.periodValue}`);
-  b.wrappedLines(`Generated: ${new Date().toISOString()}`);
+  b.wrappedLines(`Generated: ${formatThermalDateTime()}`);
   b.divider('-');
 
   b.bold(true).line('DIRECT SALES & GST (5%)').bold(false);

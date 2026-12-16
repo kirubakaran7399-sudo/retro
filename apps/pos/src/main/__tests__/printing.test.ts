@@ -14,6 +14,7 @@ import {
 } from '../printing/escposFormatter';
 import {
   PrintQueue,
+  RAW_PRINTER_DLL_PATH,
   VirtualPreviewTransport,
   getWindowsPrinterStatus,
   type RawPrintTransport,
@@ -855,5 +856,103 @@ describe('windowsSpooler PrintQueue', () => {
     }
     expect(lines.join('\n')).toContain('1x Signature Cold Coffee With Extra');
     expect(lines.join('\n')).toContain('Ice Cream And Chocolate Syrup');
+  });
+
+  it('M2/m7: formats local date/time (no raw ISO Z), prints Cash Tendered/Change, and omits GST lines on Aggregator Credit Notes', () => {
+    const order = makeOrder({
+      payments: [
+        {
+          id: 1,
+          order_id: 1,
+          method: 'CASH',
+          amount_paise: 14000,
+          cash_tendered_paise: 20000,
+          reference: null,
+          paid_at: '2026-12-13T10:30:00.000Z',
+        },
+      ],
+    });
+    const billText = extractPrintableLines(formatCustomerBillEscPos(order, makeSettings())).join('\n');
+    expect(billText).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    expect(billText).toContain('Cash Tendered');
+    expect(billText).toContain('Rs.200.00');
+    expect(billText).toContain('Change');
+    expect(billText).toContain('Rs.60.00');
+
+    const kotText = extractPrintableLines(
+      formatKotEscPos(
+        {
+          id: 1,
+          order_id: 1,
+          business_date: '2026-12-13',
+          kot_number_daily: 1,
+          kot_type: 'ORDER',
+          cancel_reason: null,
+          items_json: '[]',
+          approved_by_staff_id: null,
+          printed_at: '2026-12-13T10:30:00.000Z',
+        },
+        order,
+        makeSettings(),
+      ),
+    ).join('\n');
+    expect(kotText).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+
+    const aggOrder = makeOrder({
+      channel: 'SWIGGY',
+      order_mode: 'AGGREGATOR',
+      gst_liability: 'AGGREGATOR_SEC_9_5',
+      invoice_number: 'AGG/26-27/0001',
+      cgst_paise: 0,
+      sgst_paise: 0,
+    });
+    const aggCnText = extractPrintableLines(
+      formatCreditNoteEscPos(
+        {
+          id: 2,
+          credit_note_number: 'CN/26-27/0002',
+          fy_code: '26-27',
+          business_date: '2026-12-13',
+          original_order_id: 1,
+          original_invoice_number: 'AGG/26-27/0001',
+          amount_paise: 14000,
+          taxable_paise: 14000,
+          cgst_paise: 0,
+          sgst_paise: 0,
+          reason: 'Order cancelled',
+          restore_stock: false,
+          approved_by_staff_id: 1,
+          created_at: '2026-12-13T11:00:00.000Z',
+        },
+        aggOrder,
+        makeSettings(),
+      ),
+    ).join('\n');
+    expect(aggCnText).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    expect(aggCnText).not.toContain('CGST 2.5%');
+    expect(aggCnText).not.toContain('SGST 2.5%');
+    expect(aggCnText).toContain('Credit Total');
+  });
+
+  it('M3: uses a versioned/hashed temp DLL path and extends default timeout on cold compile', async () => {
+    expect(path.basename(RAW_PRINTER_DLL_PATH)).toMatch(/^RetroRawPrinter-[a-f0-9]{12}\.dll$/);
+
+    const seenAborts: number[] = [];
+    const coldTransport = {
+      needsColdCompile: () => true,
+      sendRaw: (_name: string, _data: Buffer, signal?: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 120);
+          signal?.addEventListener('abort', () => {
+            seenAborts.push(1);
+            clearTimeout(t);
+            resolve();
+          });
+        }),
+    };
+    const queue = new PrintQueue(coldTransport, 50);
+    const res = await queue.enqueueRaw('ATPOS HL-300', Buffer.from('test'));
+    expect(res.ok).toBe(true);
+    expect(seenAborts).toHaveLength(0);
   });
 });
