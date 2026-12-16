@@ -450,7 +450,7 @@ describe('escposFormatter', () => {
     expect(text).toContain('UPI');
   });
 
-  it('supports Rs. and ₹ currency symbol toggle and PROFORMA / ESTIMATE bill variant', () => {
+  it('sanitizes ₹ currency symbol to Rs. on thermal ESC/POS and formats PROFORMA / ESTIMATE bill variant', () => {
     const order = makeOrder();
     const settings = makeSettings({ currency_symbol: '₹' });
 
@@ -463,8 +463,8 @@ describe('escposFormatter', () => {
 
     expect(text).toContain('*** PROFORMA / ESTIMATE ***');
     expect(text).toContain('NOT A TAX INVOICE');
-    expect(text).toContain('₹420.00');
-    expect(text).not.toContain('Rs.');
+    expect(text).toContain('Rs.420.00');
+    expect(text).not.toContain('₹');
     expect(buf.subarray(-4)).toEqual(Buffer.from([0x1d, 0x56, 0x42, 0x00]));
   });
 

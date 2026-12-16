@@ -46,6 +46,7 @@ export interface SettingsAndMenuViewProps {
   settings: RestaurantSettings;
   catalog: CatalogData;
   currencySymbol?: string;
+  requestedTab?: { tab: SettingsTab; nonce: number } | null;
   onSettingsUpdated: (updated: RestaurantSettings) => void;
   onCatalogUpdated: () => Promise<void>;
   onOpenOrdersUpdated?: () => Promise<void>;
@@ -118,6 +119,7 @@ export function SettingsAndMenuView({
   settings,
   catalog,
   currencySymbol: currencySymbolProp,
+  requestedTab,
   onSettingsUpdated,
   onCatalogUpdated,
   onOpenOrdersUpdated,
@@ -126,7 +128,13 @@ export function SettingsAndMenuView({
   onBackupCompleted,
   onStatusMessage,
 }: SettingsAndMenuViewProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('cafe');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(requestedTab?.tab ?? 'cafe');
+
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
 
   const [form, setForm] = useState<Record<keyof RestaurantSettings, string>>(() =>
     settingsToForm(settings),
@@ -2339,9 +2347,8 @@ export function SettingsAndMenuView({
               </div>
               {form.currency_symbol === '₹' && (
                 <p className="mt-1.5 rounded-lg border border-[#D98A1F]/40 bg-[#D98A1F]/10 px-2.5 py-1.5 text-[11px] text-[#2B1E16]">
-                  Note: Thermal ESC/POS printers typically cannot print the Unicode ₹ symbol and
-                  may substitute a blank or garbled character. Use <strong>Rs.</strong> for ATPOS
-                  HL-300 receipts; the POS screen always displays ₹.
+                  80mm thermal &amp; PDF receipts automatically print <strong>Rs.</strong> when ₹ is
+                  selected so amounts stay sharp and aligned; the POS screen always displays ₹.
                 </p>
               )}
             </div>

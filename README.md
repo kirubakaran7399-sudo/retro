@@ -8,9 +8,9 @@ Offline-first Windows Desktop Point of Sale (POS) built with Electron, React, Ty
 
 Download the latest release from **[GitHub Releases](https://github.com/kirubakaran7399-sudo/retro/releases/latest)**:
 
-1. **Standard Installer (Recommended — includes Auto-Updates):** Download **`The-Retro-Cafeteria-POS-Setup-0.1.1.exe`** (or the latest `Setup` `.exe` asset).
+1. **Standard Installer (Recommended — includes Auto-Updates):** Download **`The-Retro-Cafeteria-POS-Setup-0.1.2.exe`** (or the latest `Setup` `.exe` asset).
    - Double-click to install, create Desktop and Start Menu shortcuts, register in Windows Apps & Features, and receive automatic background updates when online.
-2. **Portable Version (Manual Updates Only):** Download **`The-Retro-Cafeteria-POS-Portable-0.1.1.exe`**.
+2. **Portable Version (Manual Updates Only):** Download **`The-Retro-Cafeteria-POS-Portable-0.1.2.exe`**.
    - Save it to any folder or USB drive and double-click to run directly.
 
 > **Windows SmartScreen Note:** Because this open-source build is not commercially code-signed, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info** → **Run anyway**.

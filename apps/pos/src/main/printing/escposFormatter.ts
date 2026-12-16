@@ -473,12 +473,21 @@ function appendOrderItemsSection(
  * Formats an 80mm (48-char Font A) ESC/POS customer bill covering Proforma,
  * Aggregator Sec 9(5) Slip, and Restaurant 5% GST Tax Invoice variants.
  */
+function safeThermalCurrencySymbol(symbol: string | undefined): string {
+  const trimmed = (symbol ?? '').trim();
+  // 80mm ESC/POS printers default to CP437 and garble/overflow multi-byte UTF-8 ₹ (Γé╣)
+  if (!trimmed || trimmed === '₹' || /[^\x20-\x7e]/.test(trimmed)) {
+    return 'Rs.';
+  }
+  return trimmed;
+}
+
 export function formatCustomerBillEscPos(
   order: OrderWithItems,
   settings: RestaurantSettings,
   options: FormatBillOptions = {},
 ): Buffer {
-  const sym = settings.currency_symbol || 'Rs.';
+  const sym = safeThermalCurrencySymbol(settings.currency_symbol);
   const b = new EscPosBuilder();
 
   if (options.logoRaster && options.logoRaster.length > 0) {
@@ -658,7 +667,7 @@ export function formatCreditNoteEscPos(
   order: OrderWithItems,
   settings: RestaurantSettings,
 ): Buffer {
-  const sym = settings.currency_symbol || 'Rs.';
+  const sym = safeThermalCurrencySymbol(settings.currency_symbol);
   const b = new EscPosBuilder();
 
   appendRestaurantHeader(b, settings);
@@ -691,7 +700,7 @@ export function formatDailyZReportEscPos(
   report: SalesReport,
   settings: RestaurantSettings,
 ): Buffer {
-  const sym = settings.currency_symbol || 'Rs.';
+  const sym = safeThermalCurrencySymbol(settings.currency_symbol);
   const b = new EscPosBuilder();
 
   appendRestaurantHeader(b, settings);

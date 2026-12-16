@@ -1661,4 +1661,39 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     expect(settleErr).toHaveTextContent(/Incorrect Owner PIN/i);
     expect(settleErr.textContent).not.toMatch(/INVALID_OWNER_PIN|Error invoking remote method/);
   });
+
+  it('shows v0.1.2 version badge and renders header Update Ready pill only for Owner (never Cashier)', async () => {
+    const api = installMockPosApi({
+      verifyPin: vi.fn(async (pin: string) =>
+        pin === '1234'
+          ? { staffId: 1, name: 'Owner', role: 'OWNER' as const }
+          : { staffId: 2, name: 'Cashier', role: 'CASHIER' as const },
+      ),
+      getUpdateStatus: vi.fn(async () => ({
+        state: 'downloaded' as const,
+        currentVersion: '0.1.2',
+        availableVersion: '0.1.3',
+        progressPercent: 100,
+      })),
+    });
+
+    render(<App />);
+    expect(screen.getByText('v0.1.2')).toBeInTheDocument();
+
+    // Cashier login: sees version badge, never calls getUpdateStatus or sees Update Ready pill
+    await loginWithPin('0000');
+    expect(await screen.findByText('v0.1.2')).toBeInTheDocument();
+    expect(api.getUpdateStatus).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /Update v0\.1\.3 Ready/i })).not.toBeInTheDocument();
+
+    // Lock and unlock as Owner: sees Update Ready pill and clicking it opens Backups -> App Updates
+    fireEvent.click(screen.getByRole('button', { name: /Lock/i }));
+    await loginWithPin('1234');
+    const pill = await screen.findByRole('button', { name: /Update v0\.1\.3 Ready/i });
+    expect(api.getUpdateStatus).toHaveBeenCalledWith('1234');
+
+    fireEvent.click(pill);
+    expect(await screen.findByText('App Updates')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Restart & Install Update/i })).toBeInTheDocument();
+  });
 });

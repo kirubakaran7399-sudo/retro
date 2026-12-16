@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BarChart3,
   ClipboardList,
+  Download,
   HelpCircle,
   Lock,
   Menu,
@@ -13,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { OrderWithItems, RestaurantSettings, StaffSession } from '@retro/shared';
-import type { CatalogData, PrintJobOutcome } from '../shared/posApi';
+import type { AppUpdateStatusDto, CatalogData, PrintJobOutcome } from '../shared/posApi';
 import { InventoryView } from './components/InventoryView';
 import retroLogoUrl from './assets/retro-logo.png';
 import { OrdersHistory } from './components/OrdersHistory';
@@ -89,6 +90,8 @@ export default function App() {
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [isBootstrapping, setIsBootstrapping] = useState(false);
   const [showLockConfirm, setShowLockConfirm] = useState(false);
+  const [headerUpdateStatus, setHeaderUpdateStatus] = useState<AppUpdateStatusDto | null>(null);
+  const [settingsRequestedTab, setSettingsRequestedTab] = useState<{ tab: 'backups'; nonce: number } | null>(null);
   const statusIdRef = useRef(0);
   const bootstrapSeqRef = useRef(0);
   const hasUnsavedDraftRef = useRef(false);
@@ -144,6 +147,28 @@ export default function App() {
     }
     loadStartupData();
   }, [session, loadStartupData]);
+
+  useEffect(() => {
+    if (session?.role !== 'OWNER' || ownerPin === null || typeof window.posApi.getUpdateStatus !== 'function') {
+      setHeaderUpdateStatus(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = () => {
+      void window.posApi
+        .getUpdateStatus(ownerPin)
+        .then((st) => {
+          if (!cancelled) setHeaderUpdateStatus(st);
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = setInterval(poll, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [session?.role, ownerPin]);
 
   useEffect(() => {
     if (!statusMessage) return;
@@ -261,6 +286,8 @@ export default function App() {
     setIsBootstrapping(false);
     setStatusMessage(null);
     setFailedPrints([]);
+    setHeaderUpdateStatus(null);
+    setSettingsRequestedTab(null);
     setActiveTab('billing');
   }
 
@@ -316,9 +343,25 @@ export default function App() {
           <span className="font-bold tracking-tight text-[#2B1E16] text-sm truncate select-none">
             {settings.restaurant_name}
           </span>
+          <span className="rounded-full border border-[#E3D7C5] bg-[#FBF6EE] px-2 py-0.5 text-[10px] font-semibold text-[#6E5A4B] tabular-nums shrink-0 select-none">
+            v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.2'}
+          </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {session.role === 'OWNER' && ownerPin !== null && headerUpdateStatus?.state === 'downloaded' && (
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsRequestedTab({ tab: 'backups', nonce: Date.now() });
+                setActiveTab('settings');
+              }}
+              className="h-8 px-2.5 rounded-lg bg-[#2E7D4F] hover:bg-[#256640] active:scale-[0.98] text-[11px] font-bold text-[#FFFFFF] inline-flex items-center gap-1.5 transition-all duration-150"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Update v{headerUpdateStatus.availableVersion ?? ''} Ready
+            </button>
+          )}
           <button
             type="button"
             aria-label="Keyboard shortcuts"
@@ -491,6 +534,7 @@ export default function App() {
             settings={settings}
             catalog={catalog}
             currencySymbol={UI_CURRENCY_SYMBOL}
+            requestedTab={settingsRequestedTab}
             onSettingsUpdated={(updated: RestaurantSettings) =>
               setSettings({ ...updated, relay_secret: '' })
             }

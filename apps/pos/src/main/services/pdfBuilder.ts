@@ -76,7 +76,20 @@ export async function buildReceiptPdf(
       if (settled) return;
       settled = true;
       try {
-        fs.renameSync(tmpPath, finalPath);
+        // Retry brief Windows NTFS EPERM/EBUSY locks when concurrent writes replace finalPath
+        for (let attempt = 0; ; attempt++) {
+          try {
+            fs.renameSync(tmpPath, finalPath);
+            break;
+          } catch (renameErr) {
+            const code = (renameErr as NodeJS.ErrnoException).code;
+            if (attempt < 4 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+              continue;
+            }
+            throw renameErr;
+          }
+        }
         resolve();
       } catch (err) {
         try {
