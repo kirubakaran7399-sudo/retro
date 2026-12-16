@@ -734,13 +734,22 @@ export function InventoryView({
                 the Owner. Cashiers can toggle Sold Out items on the Menu Availability tab.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onRequestOwnerPin?.()}
-              className="px-4 py-2.5 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] text-xs font-bold text-[#FFFFFF]"
-            >
-              Unlock with Owner PIN
-            </button>
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('menu')}
+                className="px-4 py-2.5 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-xs font-semibold text-[#2B1E16]"
+              >
+                Back to Menu Availability
+              </button>
+              <button
+                type="button"
+                onClick={() => onRequestOwnerPin?.()}
+                className="px-4 py-2.5 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] text-xs font-bold text-[#FFFFFF]"
+              >
+                Unlock with Owner PIN
+              </button>
+            </div>
           </div>
         </div>
       )}

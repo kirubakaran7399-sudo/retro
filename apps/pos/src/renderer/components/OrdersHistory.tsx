@@ -1002,6 +1002,44 @@ export function OrdersHistory({
                   placeholder="Enter Owner PIN"
                   className="w-full rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:bg-[#FFFFFF] focus:outline-none"
                 />
+                <div className="grid grid-cols-3 gap-1.5 mt-2" aria-label="Void PIN keypad">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      disabled={voiding}
+                      onClick={() => setVoidOwnerPin((prev) => (prev.length < 8 ? `${prev}${d}` : prev))}
+                      className="h-9 rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] text-sm font-semibold text-[#2B1E16] tabular-nums"
+                    >
+                      {d}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={voiding}
+                    onClick={() => setVoidOwnerPin('')}
+                    className="h-9 rounded-lg border border-[#E3D7C5] bg-[#F3EADA]/80 hover:bg-[#F3EADA] text-xs font-semibold text-[#6E5A4B]"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    disabled={voiding}
+                    onClick={() => setVoidOwnerPin((prev) => (prev.length < 8 ? `${prev}0` : prev))}
+                    className="h-9 rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] text-sm font-semibold text-[#2B1E16] tabular-nums"
+                  >
+                    0
+                  </button>
+                  <button
+                    type="button"
+                    disabled={voiding}
+                    aria-label="Backspace PIN"
+                    onClick={() => setVoidOwnerPin((prev) => prev.slice(0, -1))}
+                    className="h-9 rounded-lg border border-[#E3D7C5] bg-[#F3EADA]/80 hover:bg-[#F3EADA] text-xs font-semibold text-[#6E5A4B]"
+                  >
+                    ⌫
+                  </button>
+                </div>
               </div>
 
               {voidError && (

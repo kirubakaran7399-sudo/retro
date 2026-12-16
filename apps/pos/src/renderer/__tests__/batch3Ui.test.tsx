@@ -7,6 +7,7 @@ import type { CatalogData, OrderHistoryEntry, PosApi } from '../../shared/posApi
 import { CheckoutModal } from '../components/CheckoutModal';
 import { InventoryView } from '../components/InventoryView';
 import { OrdersHistory } from '../components/OrdersHistory';
+import { PinLock } from '../components/PinLock';
 import { PosBilling } from '../components/PosBilling';
 import { ReportsView } from '../components/ReportsView';
 import { SettingsAndMenuView } from '../components/SettingsAndMenuView';
@@ -549,5 +550,54 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
     fireEvent.change(screen.getByLabelText(/^Zomato/i), { target: { value: '0' } });
     fireEvent.click(screen.getByRole('button', { name: /Add Menu Item/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/positive price/i);
+  });
+
+  it('CTR-m1/m2/m3: PinLock clears PIN on error, InventoryView offers Back to Menu Availability, and Void modal has PIN keypad', async () => {
+    installApi({
+      verifyPin: vi.fn(async () => {
+        throw new Error('PIN_RATE_LIMITED');
+      }),
+      listRecentOrders: vi.fn(async () => [makeOrderHistoryEntry(1)]),
+    });
+
+    // CTR-m1
+    const { unmount } = render(<PinLock restaurantName="THE RETRO CAFETERIA" onUnlock={vi.fn()} />);
+    for (const d of ['9', '9', '9', '9']) {
+      fireEvent.click(screen.getByRole('button', { name: d }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: /Unlock POS/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/30 seconds/i);
+    // Dots cleared: pressing Unlock again asks for 4 digits
+    fireEvent.click(screen.getByRole('button', { name: /Unlock POS/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/at least 4 digits/i);
+    unmount();
+
+    // CTR-m2
+    const invRender = render(
+      <InventoryView
+        ownerPin={null}
+        session={{ staffId: 2, name: 'Cashier', role: 'CASHIER' }}
+        catalog={makeCatalog()}
+        currencySymbol="₹"
+        onCatalogUpdated={vi.fn(async () => undefined)}
+        onStatusMessage={vi.fn()}
+        onRequestOwnerPin={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: /Raw Stock & Valuation/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Back to Menu Availability/i }));
+    expect(screen.getByText('Cold Coffee')).toBeInTheDocument();
+    invRender.unmount();
+
+    // CTR-m3
+    render(<OrdersHistory currencySymbol="₹" onPrintResults={vi.fn()} onStatusMessage={vi.fn()} />);
+    fireEvent.click(await screen.findByText('RC/26-27/0001'));
+    fireEvent.click(await screen.findByRole('button', { name: /Void \(Credit Note\)/i }));
+    const keypad = await screen.findByLabelText(/Void PIN keypad/i);
+    fireEvent.click(within(keypad).getByRole('button', { name: '1' }));
+    fireEvent.click(within(keypad).getByRole('button', { name: '2' }));
+    fireEvent.click(within(keypad).getByRole('button', { name: '3' }));
+    fireEvent.click(within(keypad).getByRole('button', { name: '4' }));
+    expect((screen.getByLabelText(/^Owner PIN$/i) as HTMLInputElement).value).toBe('1234');
   });
 });

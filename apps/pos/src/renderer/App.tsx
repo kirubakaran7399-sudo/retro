@@ -548,7 +548,7 @@ export default function App() {
       </main>
 
       {/* Status & Non-blocking Print Failure Toasts */}
-      <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none">
+      <div className="fixed bottom-4 right-4 z-40 flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none">
         {statusMessage && (
           <div
             role="status"
@@ -565,9 +565,9 @@ export default function App() {
             className="pointer-events-auto rounded-xl border border-[#C62828]/40 bg-[#FFFFFF] p-3 shadow-warm-lg flex items-start gap-2.5"
           >
             <AlertTriangle className="w-4 h-4 text-[#C62828] shrink-0 mt-0.5" />
-            <div className="flex-1 text-xs">
-              <div className="font-bold text-[#C62828]">Print Failed: {toast.label}</div>
-              <div className="text-[#6E5A4B] mt-0.5">{toast.error}</div>
+            <div className="flex-1 min-w-0 text-xs">
+              <div className="font-bold text-[#C62828] break-words">Print Failed: {toast.label}</div>
+              <div className="text-[#6E5A4B] mt-0.5 break-words">{toast.error}</div>
               {toast.rawBase64 && (
                 <button
                   type="button"
@@ -586,7 +586,7 @@ export default function App() {
               onClick={() =>
                 setFailedPrints((prev) => prev.filter((t) => t.id !== toast.id))
               }
-              className="text-[#6E5A4B] hover:text-[#2B1E16]"
+              className="shrink-0 text-[#6E5A4B] hover:text-[#2B1E16]"
             >
               <X className="w-4 h-4" />
             </button>

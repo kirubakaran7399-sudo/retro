@@ -63,6 +63,7 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
       }
     } catch (err) {
       setError(humanizePosError(err, 'Authentication failed'));
+      setPinSync('');
     } finally {
       submittingRef.current = false;
       setSubmitting(false);

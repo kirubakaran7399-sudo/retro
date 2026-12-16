@@ -16,6 +16,7 @@ import {
   PrintQueue,
   RAW_PRINTER_DLL_PATH,
   VirtualPreviewTransport,
+  cleanPowerShellStderr,
   getWindowsPrinterStatus,
   type RawPrintTransport,
 } from '../printing/windowsSpooler';
@@ -954,5 +955,14 @@ describe('windowsSpooler PrintQueue', () => {
     const res = await queue.enqueueRaw('ATPOS HL-300', Buffer.from('test'));
     expect(res.ok).toBe(true);
     expect(seenAborts).toHaveLength(0);
+  });
+
+  it('CTR-M1: cleanPowerShellStderr strips stack traces and extracts concise printer error', () => {
+    const raw =
+      'Exception calling "SendBytes" with "2" argument(s): "The printer name is invalid." ' +
+      'At line:111 char:1 + [RawPrinterHelper]::SendBytes($printerName, $bytes) + ~~~~ ' +
+      '+ CategoryInfo : NotSpecified: (:) [], MethodInvocationException ' +
+      '+ FullyQualifiedErrorId : Win32Exception';
+    expect(cleanPowerShellStderr(raw)).toBe('The printer name is invalid.');
   });
 });

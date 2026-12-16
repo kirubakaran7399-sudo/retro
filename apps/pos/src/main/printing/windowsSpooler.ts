@@ -178,21 +178,31 @@ const WINDOWS_PRINTER_STATUS_ENCODED_CMD = encodePowerShellCommand(WINDOWS_PRINT
 /**
  * Queries the Windows Print Spooler for `printerName` readiness (or returns VIRTUAL_PREVIEW off-Windows).
  */
-function cleanPowerShellStderr(raw: string): string {
+export function cleanPowerShellStderr(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (!trimmed.startsWith('#< CLIXML')) return trimmed;
-  const errorLines = Array.from(trimmed.matchAll(/<S S="Error">([\s\S]*?)<\/S>/g))
-    .map((m) =>
-      m[1]
-        .replace(/_x000D__x000A_|_x000A_|_x000D_/g, ' ')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&amp;/g, '&')
-        .trim(),
-    )
-    .filter(Boolean);
-  return errorLines.join(' ').trim() || 'Windows printer spooler error.';
+  let text = trimmed;
+  if (trimmed.startsWith('#< CLIXML')) {
+    const errorLines = Array.from(trimmed.matchAll(/<S S="Error">([\s\S]*?)<\/S>/g))
+      .map((m) =>
+        m[1]
+          .replace(/_x000D__x000A_|_x000A_|_x000D_/g, ' ')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&amp;/g, '&')
+          .trim(),
+      )
+      .filter(Boolean);
+    text = errorLines.join(' ').trim() || 'Windows printer spooler error.';
+  }
+  const beforeStack =
+    text.split(/\s+At line:\d+|\s+\+\s+CategoryInfo\s*:|\s+\+\s+FullyQualifiedErrorId\s*:/i)[0]?.trim() ||
+    text;
+  const quotedMatch = beforeStack.match(
+    /Exception calling "[^"]+" with "\d+" argument\(s\):\s*"([^"]+)"/i,
+  );
+  const concise = (quotedMatch?.[1] ?? beforeStack).replace(/\s+/g, ' ').trim();
+  return concise.length > 160 ? `${concise.slice(0, 157)}...` : concise;
 }
 
 export async function getWindowsPrinterStatus(
