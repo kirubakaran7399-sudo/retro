@@ -200,7 +200,12 @@ export function InventoryView({
 
   const consistentTotalWorthPaise = useMemo(() => {
     if (summary.items.length === 0) return summary.totalStockWorthPaise;
-    return summary.items.reduce((sum, item) => sum + itemWorthPaise(item), 0);
+    return Math.round(
+      summary.items.reduce(
+        (sum, item) => sum + Math.max(0, item.current_qty) * item.unit_cost_paise,
+        0,
+      ),
+    );
   }, [summary.items, summary.totalStockWorthPaise]);
 
   async function handleToggleAvailability(item: MenuItemWithDetails) {
@@ -606,6 +611,16 @@ export function InventoryView({
                                   aria-label={`Adjust stock for ${item.name}`}
                                   value={inlineAdjustQty}
                                   onChange={(e) => setInlineAdjustQty(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !inlineAdjustSubmitting) {
+                                      e.preventDefault();
+                                      void handleInlineStockAdjust(linkedInv);
+                                    } else if (e.key === 'Escape' && !inlineAdjustSubmitting) {
+                                      e.preventDefault();
+                                      setInlineAdjustItemId(null);
+                                      setInlineAdjustQty('');
+                                    }
+                                  }}
                                   placeholder="+/- qty"
                                   className="w-20 rounded border border-[#E3D7C5] bg-[#FFFFFF] px-2 py-1 text-xs text-[#2B1E16] tabular-nums"
                                   autoFocus
@@ -644,8 +659,8 @@ export function InventoryView({
                             )}
                           </div>
                         ) : (
-                          <span className="text-[#6E5A4B] tabular-nums">
-                            Linked (#{item.stock_item_id})
+                          <span className="text-[#6E5A4B]">
+                            Linked to stock
                           </span>
                         )}
                       </td>

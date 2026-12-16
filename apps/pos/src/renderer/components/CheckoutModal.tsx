@@ -155,6 +155,7 @@ export function CheckoutModal({
   const prevIsOpenRef = useRef(false);
   const cashEditedRef = useRef(false);
   const autoFilledNameRef = useRef(false);
+  const lastAutoFilledPhoneRef = useRef<string | null>(null);
   const prevTotalForSplitRef = useRef<number | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const cashInputRef = useRef<HTMLInputElement>(null);
@@ -199,6 +200,7 @@ export function CheckoutModal({
     isSubmittingRef.current = false;
     cashEditedRef.current = false;
     autoFilledNameRef.current = false;
+    lastAutoFilledPhoneRef.current = null;
     setSubmitting(false);
     onSubmittingChange?.(false);
     setError(null);
@@ -283,6 +285,7 @@ export function CheckoutModal({
             setCustomerName((prev) => {
               if (prev.trim() && !autoFilledNameRef.current) return prev;
               autoFilledNameRef.current = true;
+              lastAutoFilledPhoneRef.current = normalized;
               return customer.name ?? '';
             });
           }
@@ -359,9 +362,10 @@ export function CheckoutModal({
   function handlePhoneChange(nextPhone: string) {
     setCustomerPhone(nextPhone);
     setPhoneError(null);
-    if (autoFilledNameRef.current) {
+    if (autoFilledNameRef.current || lastAutoFilledPhoneRef.current !== null) {
       setCustomerName('');
       autoFilledNameRef.current = false;
+      lastAutoFilledPhoneRef.current = null;
     }
   }
 

@@ -426,8 +426,9 @@ export function OrdersHistory({
           <div className="flex items-center gap-2 text-xs text-[#6E5A4B] tabular-nums">
             <span>
               {orders.length > ORDERS_PAGE_SIZE
-                ? `Showing ${displayedOrders.length} of ${orders.length} orders`
+                ? `Showing ${displayedOrders.length} of ${orders.length}${orders.length === 500 ? '+' : ''} orders`
                 : `${orders.length} ${orders.length === 1 ? 'order' : 'orders'}`}
+              {orders.length === 500 ? ' (latest 500 shown — refine search or date to see older)' : ''}
             </span>
             {!showAll && totalPages > 1 && (
               <>
@@ -818,17 +819,31 @@ export function OrdersHistory({
                 {(selectedOrder.payments ?? []).length > 0 && (
                   <div className="border-t border-[#E3D7C5] pt-2 mt-2 space-y-1">
                     <div className="text-[11px] font-semibold text-[#6E5A4B]">Payments</div>
-                    {(selectedOrder.payments ?? []).map((p) => (
-                      <div key={p.id} className="flex justify-between text-[#2B1E16]">
-                        <span>
-                          {p.method === 'AGGREGATOR_PAYOUT' ? 'Aggregator Payout' : p.method}
-                          {p.reference ? ` (${p.reference})` : ''}
-                        </span>
-                        <span className="font-semibold tabular-nums">
-                          {formatCurrency(p.amount_paise, UI_CURRENCY)}
-                        </span>
-                      </div>
-                    ))}
+                    {(selectedOrder.payments ?? []).map((p) => {
+                      const changePaise =
+                        p.method === 'CASH' && p.cash_tendered_paise != null
+                          ? Math.max(0, p.cash_tendered_paise - p.amount_paise)
+                          : 0;
+                      return (
+                        <div key={p.id} className="space-y-0.5 text-[#2B1E16]">
+                          <div className="flex justify-between">
+                            <span>
+                              {p.method === 'AGGREGATOR_PAYOUT' ? 'Aggregator Payout' : p.method}
+                              {p.reference ? ` (${p.reference})` : ''}
+                            </span>
+                            <span className="font-semibold tabular-nums">
+                              {formatCurrency(p.amount_paise, UI_CURRENCY)}
+                            </span>
+                          </div>
+                          {p.method === 'CASH' && p.cash_tendered_paise != null && (
+                            <div className="flex justify-between text-[11px] text-[#6E5A4B] tabular-nums">
+                              <span>Tendered {formatCurrency(p.cash_tendered_paise, UI_CURRENCY)}</span>
+                              <span>Change {formatCurrency(changePaise, UI_CURRENCY)}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

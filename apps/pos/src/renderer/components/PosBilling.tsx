@@ -215,7 +215,6 @@ export function PosBilling({
   const [cart, setCart] = useState<BillingCartLine[]>([]);
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [activeOpenOrder, setActiveOpenOrder] = useState<OrderWithItems | null>(null);
-  const [approvedDiscountOwnerPin, setApprovedDiscountOwnerPin] = useState<string | null>(null);
 
   const [riderCode, setRiderCode] = useState('');
   const [aggregatorPackagingRupees, setAggregatorPackagingRupees] = useState('0');
@@ -343,19 +342,17 @@ export function PosBilling({
 
   const discountIsPreApproved = useMemo(() => {
     if (totalDiscountPaise === 0) return true;
-    if (approvedDiscountOwnerPin) return true;
     return Boolean(
       activeOpenOrder?.discount_approved_by_staff_id &&
         totalDiscountPaise === activeOpenOrder.discount_paise,
     );
-  }, [activeOpenOrder, approvedDiscountOwnerPin, totalDiscountPaise]);
+  }, [activeOpenOrder, totalDiscountPaise]);
 
   function clearOrderState() {
     bumpCartVersion();
     setCart([]);
     setActiveOpenOrder(null);
     setSelectedTable(null);
-    setApprovedDiscountOwnerPin(null);
     setRiderCode('');
     setAggregatorPackagingRupees('0');
     setShowHeldPopover(false);
@@ -432,7 +429,6 @@ export function PosBilling({
         bumpCartVersion();
         setActiveOpenOrder(null);
         setSelectedTable(null);
-        setApprovedDiscountOwnerPin(null);
         setCart([]);
       } else {
         bumpCartVersion();
@@ -591,6 +587,7 @@ export function PosBilling({
   async function executeSaveOpenOrder(
     overrideOwnerPin?: string,
     keepOrderLoadedAfterSave = false,
+    throwOnError = false,
   ): Promise<OrderWithItems | null> {
     if (holdingRef.current || cart.length === 0) return null;
     if (channel !== 'DINE_IN' && channel !== 'TAKEAWAY') {
@@ -605,7 +602,7 @@ export function PosBilling({
     const versionAtStart = cartVersionRef.current;
     const savedChannel = channel;
     const savedTable = selectedTable;
-    const effectiveOwnerPin = overrideOwnerPin ?? approvedDiscountOwnerPin ?? undefined;
+    const effectiveOwnerPin = overrideOwnerPin ?? undefined;
 
     holdingRef.current = true;
     setHoldingOrder(true);
@@ -630,9 +627,6 @@ export function PosBilling({
           setActiveOpenOrder(res.order);
           setSelectedTable(res.order.table_number);
           setCart(hydrateCartFromOrder(res.order));
-          if (overrideOwnerPin) {
-            setApprovedDiscountOwnerPin(overrideOwnerPin);
-          }
         }
       } else if (cartVersionRef.current === versionAtStart) {
         clearOrderState();
@@ -652,7 +646,11 @@ export function PosBilling({
       }
       return res.order;
     } catch (err) {
-      setErrorBanner(humanizePosError(err, 'Failed to save open order'));
+      const msg = humanizePosError(err, 'Failed to save open order');
+      if (throwOnError) {
+        throw new Error(msg);
+      }
+      setErrorBanner(msg);
       return null;
     } finally {
       holdingRef.current = false;
@@ -699,7 +697,7 @@ export function PosBilling({
       items: unsavedEdits ? toOrderItemsPayload() : undefined,
       packagingPaise: payload.packagingPaise,
       discountPaise: payload.discountPaise,
-      ownerPin: payload.ownerPin ?? approvedDiscountOwnerPin ?? undefined,
+      ownerPin: payload.ownerPin ?? undefined,
       payments: payload.payments,
       customerPhone: payload.customerPhone,
       customerName: payload.customerName,
@@ -731,7 +729,6 @@ export function PosBilling({
         setChannel(existingOrder.channel);
         setActiveOpenOrder(existingOrder);
         setSelectedTable(existingOrder.table_number);
-        setApprovedDiscountOwnerPin(null);
         setCart(hydrateCartFromOrder(existingOrder));
         setRiderCode('');
         setAggregatorPackagingRupees('0');
@@ -757,7 +754,6 @@ export function PosBilling({
       const applyStartNewTable = () => {
         bumpCartVersion();
         setActiveOpenOrder(null);
-        setApprovedDiscountOwnerPin(null);
         setCart([]);
         setChannel('DINE_IN');
         setSelectedTable(tableOrTakeaway);
@@ -1532,17 +1528,13 @@ export function PosBilling({
                 }
               : undefined
           }
-          onConfirm={({ variant, addons, notes, qty, discountPaise, ownerPin }) => {
+          onConfirm={({ variant, addons, notes, qty, discountPaise }) => {
             const item = variantModalState.item;
             const basePrice = variant
               ? getChannelPricePaise(variant, channel)
               : getChannelPricePaise(item, channel);
             const itemName = variant ? `${item.name} (${variant.name})` : item.name;
             const nextVariantId = variant?.id ?? null;
-
-            if (ownerPin) {
-              setApprovedDiscountOwnerPin(ownerPin);
-            }
 
             bumpCartVersion();
             if (variantModalState.editingLocalId) {
@@ -1769,17 +1761,10 @@ export function PosBilling({
           confirmLabel="Approve & Hold"
           onCancel={() => setPendingHoldOwnerApproval(false)}
           onConfirm={async (ownerPin) => {
-            let owner;
-            try {
-              owner = await window.posApi.verifyOwnerPin(ownerPin);
-            } catch (err) {
-              throw new Error(humanizePosError(err, 'Unable to verify Owner PIN.'));
+            const saved = await executeSaveOpenOrder(ownerPin, false, true);
+            if (saved) {
+              setPendingHoldOwnerApproval(false);
             }
-            if (!owner) {
-              throw new Error('Invalid Owner PIN');
-            }
-            setPendingHoldOwnerApproval(false);
-            await executeSaveOpenOrder(ownerPin);
           }}
         />
       )}
