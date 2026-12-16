@@ -1442,7 +1442,7 @@ export function voidOrderWithCreditNote(
       const restoreInv = db.prepare(
         `UPDATE inventory_items
          SET current_qty = current_qty + ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE id = ?`,
+         WHERE id = ? AND is_active = 1`,
       );
       const insertRestoreMovement = db.prepare(
         `INSERT INTO stock_movements (
@@ -1452,7 +1452,8 @@ export function voidOrderWithCreditNote(
 
       for (const row of deductions) {
         if (row.qty_to_restore <= 0) continue;
-        restoreInv.run(row.qty_to_restore, row.inventory_item_id);
+        const res = restoreInv.run(row.qty_to_restore, row.inventory_item_id);
+        if (res.changes === 0) continue;
         insertRestoreMovement.run(
           row.inventory_item_id,
           row.qty_to_restore,

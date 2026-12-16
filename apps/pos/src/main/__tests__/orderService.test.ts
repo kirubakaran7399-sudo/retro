@@ -1170,4 +1170,37 @@ describe('orderService lifecycle', () => {
       db.close();
     }
   });
+
+  it('m7: voidOrderWithCreditNote with restoreStock=true skips deactivated inventory items', () => {
+    const db = setupDb();
+    try {
+      const { cashierId, coffee } = getIds(db);
+      const settled = settleOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashierId,
+        now: bizNow,
+        items: [{ menuItemId: coffee.id, qty: 2 }],
+        payments: [{ method: 'CASH', amountPaise: 4000 }],
+      });
+      const qtyAfterSale = (
+        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coffee.stock_item_id) as {
+          current_qty: number;
+        }
+      ).current_qty;
+      expect(qtyAfterSale).toBe(46);
+
+      db.prepare(`UPDATE inventory_items SET is_active = 0 WHERE id = ?`).run(coffee.stock_item_id);
+      voidOrderWithCreditNote(db, settled.order.id, 'Mistake', true, '1234', bizNow);
+
+      const qtyAfterVoid = (
+        db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coffee.stock_item_id) as {
+          current_qty: number;
+        }
+      ).current_qty;
+      expect(qtyAfterVoid).toBe(46);
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -192,7 +192,7 @@ function buildSalesReport(
          COALESCE(SUM(oi.line_total_paise), 0) AS revenuePaise
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE o.status IN ('SETTLED', 'VOIDED')
+       WHERE o.status = 'SETTLED'
          AND o.invoice_number IS NOT NULL
          AND o.${dateFilterSql}
        GROUP BY oi.menu_item_id, oi.variant_id, oi.item_name_snapshot
@@ -298,6 +298,7 @@ export function exportReportCsv(report: SalesReport, currencySymbol = 'Rs.'): st
     csvRow(['Direct SGST (2.5%)', formatCurrency(report.directSgstPaise, sym)]),
     csvRow(['Direct Round-Off', formatCurrency(report.directRoundOffPaise, sym)]),
     csvRow(['Direct Total', formatCurrency(report.directTotalPaise, sym)]),
+    csvRow(['Net Direct Sales', formatCurrency(report.directTotalPaise - report.directCreditNoteTotalPaise, sym)]),
     csvRow(['Net Payable GST', formatCurrency(report.netPayableGstPaise, sym)]),
     '',
     csvRow(['Section', 'Channels & Tenders']),

@@ -379,12 +379,12 @@ describe('reportService', () => {
       expect(daily.creditNotes[0].credit_note_number).toBe(voidRes.creditNote.credit_note_number);
       expect(daily.netPayableGstPaise).toBe(191);
 
-      // Top items on day1 include invoiced SETTLED + VOIDED orders (Tea: 2+1+3=6; Club Sandwich: 1 direct + 1 Zomato = 2)
+      // Top items on day1 exclude VOIDED orders (Tea: 2+1+3=6; Club Sandwich: 1 Zomato only, voided d2 excluded)
       expect(daily.topItems.length).toBe(2);
       expect(daily.topItems[0].itemName).toBe('Tea');
       expect(daily.topItems[0].qty).toBe(6);
       expect(daily.topItems[1].itemName).toContain('Club Sandwich');
-      expect(daily.topItems[1].qty).toBe(2);
+      expect(daily.topItems[1].qty).toBe(1);
 
       // Monthly report includes day1 + day2, excludes July
       const monthly = getMonthlyReport(db, '2026-06');
@@ -408,6 +408,7 @@ describe('reportService', () => {
       expect(csv).toContain('Direct Invoiced Orders');
       expect(csv).toContain('Direct Card');
       expect(csv).toContain('Direct Credit Notes');
+      expect(csv).toContain('Net Direct Sales,₹40.00');
       expect(csv).toContain('Aggregator Credit Notes');
       expect(csv).toContain('₹');
       expect(csv).toContain('Channels & Tenders');
