@@ -103,8 +103,8 @@ export function recordStockMovement(
   db: Database.Database,
   input: RecordStockMovementInput,
 ): { item: InventoryItem; movement: StockMovement } {
+  const ownerId = requireOwner(db, input.ownerPin);
   const tx = db.transaction((): { item: InventoryItem; movement: StockMovement } => {
-    const ownerId = requireOwner(db, input.ownerPin);
 
     if (!Number.isFinite(input.qty)) {
       throw new Error('INVALID_MOVEMENT_QTY');
@@ -242,8 +242,8 @@ export function upsertInventoryItem(
   db: Database.Database,
   input: UpsertInventoryItemInput,
 ): InventoryItem {
+  const ownerId = requireOwner(db, input.ownerPin);
   const tx = db.transaction((): InventoryItem => {
-    const ownerId = requireOwner(db, input.ownerPin);
 
     const trimmedName = input.name.trim();
     if (!trimmedName) {

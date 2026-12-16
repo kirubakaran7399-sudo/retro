@@ -1071,4 +1071,103 @@ describe('orderService lifecycle', () => {
       db.close();
     }
   });
+
+  it('B2: allows existing open-table lines to hold/settle after item sold out or variant/addon deactivated, while blocking new/increased lines', () => {
+    const db = setupDb();
+    try {
+      const { cashierId, coffee, clubSandwichId, clubNonVegId, extraCheeseId, teaId } = getIds(db);
+
+      const t1 = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T1',
+        staffId: cashierId,
+        now: bizNow,
+        items: [
+          { menuItemId: coffee.id, qty: 1 },
+          { menuItemId: clubSandwichId, variantId: clubNonVegId, qty: 1, addons: [{ addonId: extraCheeseId, qtyPerItem: 1 }] },
+        ],
+      });
+
+      const coffeeLine = t1.items.find((i) => i.menu_item_id === coffee.id)!;
+      const clubLine = t1.items.find((i) => i.menu_item_id === clubSandwichId)!;
+
+      // Mark coffee Sold Out, deactivate Non-Veg variant & Extra Cheese addon
+      db.prepare(`UPDATE menu_items SET is_available = 0 WHERE id = ?`).run(coffee.id);
+      db.prepare(`UPDATE menu_item_variants SET is_active = 0 WHERE id = ?`).run(clubNonVegId);
+      db.prepare(`UPDATE addons SET is_active = 0 WHERE id = ?`).run(extraCheeseId);
+
+      // Adding Tea to T1 while resending existing orderItemId lines must succeed
+      const t1WithTea = saveOpenOrder(db, {
+        orderId: t1.id,
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T1',
+        staffId: cashierId,
+        now: bizNow,
+        items: [
+          { orderItemId: coffeeLine.id, menuItemId: coffee.id, qty: 1 },
+          {
+            orderItemId: clubLine.id,
+            menuItemId: clubSandwichId,
+            variantId: clubNonVegId,
+            qty: 1,
+            addons: [{ addonId: extraCheeseId, qtyPerItem: 1 }],
+          },
+          { menuItemId: teaId, qty: 1 },
+        ],
+      });
+      expect(t1WithTea.items).toHaveLength(3);
+
+      // Increasing qty on the sold-out item must still fail
+      expect(() =>
+        saveOpenOrder(db, {
+          orderId: t1.id,
+          channel: 'DINE_IN',
+          orderMode: 'TABLE_TAB',
+          tableNumber: 'T1',
+          staffId: cashierId,
+          now: bizNow,
+          items: [
+            { orderItemId: coffeeLine.id, menuItemId: coffee.id, qty: 2 },
+            { orderItemId: clubLine.id, menuItemId: clubSandwichId, variantId: clubNonVegId, qty: 1, addons: [{ addonId: extraCheeseId, qtyPerItem: 1 }] },
+          ],
+        }),
+      ).toThrow('MENU_ITEM_UNAVAILABLE');
+
+      // Adding a brand-new line of the deactivated variant must still fail
+      expect(() =>
+        saveOpenOrder(db, {
+          orderId: t1.id,
+          channel: 'DINE_IN',
+          orderMode: 'TABLE_TAB',
+          tableNumber: 'T1',
+          staffId: cashierId,
+          now: bizNow,
+          items: [
+            { orderItemId: coffeeLine.id, menuItemId: coffee.id, qty: 1 },
+            { menuItemId: clubSandwichId, variantId: clubNonVegId, qty: 1 },
+          ],
+        }),
+      ).toThrow('VARIANT_UNAVAILABLE');
+
+      // Settling T1 with edited items list must succeed
+      const settled = settleOrder(db, {
+        orderId: t1.id,
+        staffId: cashierId,
+        now: bizNow,
+        items: t1WithTea.items.map((i) => ({
+          orderItemId: i.id,
+          menuItemId: i.menu_item_id,
+          variantId: i.variant_id,
+          qty: i.qty,
+          addons: (i.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
+        })),
+        payments: [{ method: 'CASH', amountPaise: t1WithTea.total_paise }],
+      });
+      expect(settled.order.status).toBe('SETTLED');
+    } finally {
+      db.close();
+    }
+  });
 });

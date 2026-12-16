@@ -127,12 +127,11 @@ export function updateStaffPin(
   newPin: string,
   ownerPin: string,
 ): void {
+  // Verify BEFORE the transaction: a failed PIN throws, and a rollback would erase the lockout counter.
+  if (!verifyOwnerPin(db, ownerPin)) {
+    throw new Error('INVALID_OWNER_PIN');
+  }
   const tx = db.transaction(() => {
-    const owner = verifyOwnerPin(db, ownerPin);
-    if (!owner) {
-      throw new Error('INVALID_OWNER_PIN');
-    }
-
     if (!/^\d{4,8}$/.test(newPin)) {
       throw new Error('INVALID_PIN_FORMAT');
     }

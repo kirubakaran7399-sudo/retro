@@ -215,7 +215,12 @@ function buildLineSignature(
   return `${menuItemId}|${variantId ?? ''}|${notes ?? ''}|${discountPaise}|${buildAddonsSignature(addons)}`;
 }
 
-function resolveOrderLine(db: Database.Database, channel: Channel, input: OrderItemInput): ResolvedOrderLine {
+function resolveOrderLine(
+  db: Database.Database,
+  channel: Channel,
+  input: OrderItemInput,
+  allowUnavailableExisting = false,
+): ResolvedOrderLine {
   if (!Number.isInteger(input.qty) || input.qty <= 0) {
     throw new Error('INVALID_ITEM_QTY');
   }
@@ -228,7 +233,7 @@ function resolveOrderLine(db: Database.Database, channel: Channel, input: OrderI
     )
     .get(input.menuItemId) as MenuItemRow | undefined;
 
-  if (!menuItem || menuItem.is_available !== 1) {
+  if (!menuItem || (!allowUnavailableExisting && menuItem.is_available !== 1)) {
     throw new Error(`MENU_ITEM_UNAVAILABLE: ${input.menuItemId}`);
   }
 
@@ -245,14 +250,14 @@ function resolveOrderLine(db: Database.Database, channel: Channel, input: OrderI
       )
       .get(variantId, menuItem.id) as VariantRow | undefined;
 
-    if (!variant || variant.is_active !== 1) {
+    if (!variant || (!allowUnavailableExisting && variant.is_active !== 1)) {
       throw new Error(`VARIANT_UNAVAILABLE: ${variantId}`);
     }
 
     baseUnitPricePaise = pickChannelPrice(variant, channel);
     itemNameSnapshot = `${menuItem.name} (${variant.name})`;
   } else {
-    if (menuItem.has_variants === 1) {
+    if (!allowUnavailableExisting && menuItem.has_variants === 1) {
       throw new Error(`VARIANT_REQUIRED: ${menuItem.name}`);
     }
     baseUnitPricePaise = pickChannelPrice(menuItem, channel);
@@ -271,7 +276,7 @@ function resolveOrderLine(db: Database.Database, channel: Channel, input: OrderI
       .prepare(`SELECT id, name, price_paise, stock_item_id, is_active FROM addons WHERE id = ?`)
       .get(addonInput.addonId) as AddonRow | undefined;
 
-    if (!addon || addon.is_active !== 1) {
+    if (!addon || (!allowUnavailableExisting && addon.is_active !== 1)) {
       throw new Error(`ADDON_UNAVAILABLE: ${addonInput.addonId}`);
     }
 
@@ -362,12 +367,21 @@ function syncOrderItems(
     throw new Error('ORDER_ITEMS_REQUIRED');
   }
 
-  const resolvedLines = incomingItems.map((item) => resolveOrderLine(db, channel, item));
   const existingItems = hydrateOrderItems(db, orderId);
   const existingById = new Map<number, OrderItem>();
   for (const row of existingItems) {
     existingById.set(row.id, row);
   }
+
+  const resolvedLines = incomingItems.map((item) => {
+    const existingForLine = item.orderItemId !== undefined ? existingById.get(item.orderItemId) : undefined;
+    const allowUnavailableExisting =
+      existingForLine !== undefined &&
+      existingForLine.menu_item_id === item.menuItemId &&
+      (existingForLine.variant_id ?? null) === (item.variantId ?? null) &&
+      item.qty <= existingForLine.qty;
+    return resolveOrderLine(db, channel, item, allowUnavailableExisting);
+  });
 
   const matchedExistingIds = new Set<number>();
 
@@ -581,9 +595,8 @@ function recalculateAndUpdateOrderTotals(
 }
 
 function resolveDiscountApproval(
-  db: Database.Database,
   discountPaise: number,
-  ownerPin: string | undefined,
+  preverifiedOwnerId: number | null,
   existingDiscountPaise: number,
   existingApprovedByStaffId: number | null,
 ): number | null {
@@ -594,12 +607,8 @@ function resolveDiscountApproval(
     return null;
   }
 
-  if (ownerPin) {
-    const owner = verifyOwnerPin(db, ownerPin);
-    if (!owner) {
-      throw new Error('INVALID_OWNER_PIN');
-    }
-    return owner.id;
+  if (preverifiedOwnerId !== null) {
+    return preverifiedOwnerId;
   }
 
   if (existingApprovedByStaffId !== null && discountPaise <= existingDiscountPaise) {
@@ -607,6 +616,17 @@ function resolveDiscountApproval(
   }
 
   throw new Error('OWNER_PIN_REQUIRED_FOR_DISCOUNT');
+}
+
+function preverifyDiscountOwnerPin(db: Database.Database, ownerPin: string | undefined): number | null {
+  if (!ownerPin) {
+    return null;
+  }
+  const owner = verifyOwnerPin(db, ownerPin);
+  if (!owner) {
+    throw new Error('INVALID_OWNER_PIN');
+  }
+  return owner.id;
 }
 
 function deductAutoSaleInventory(db: Database.Database, orderId: number, staffId: number): void {
@@ -679,6 +699,7 @@ function deductAutoSaleInventory(db: Database.Database, orderId: number, staffId
  * and prints an incremental ORDER KOT for any newly added item quantities.
  */
 export function saveOpenOrder(db: Database.Database, input: SaveOpenOrderInput): OrderWithItems {
+  const preverifiedOwnerId = preverifyDiscountOwnerPin(db, input.ownerPin);
   const tx = db.transaction((): OrderWithItems => {
     assertActiveStaff(db, input.staffId);
 
@@ -777,9 +798,8 @@ export function saveOpenOrder(db: Database.Database, input: SaveOpenOrderInput):
     const sums = getOrderItemSums(db, orderId);
     const totalDiscountPaise = Math.min(sums.lineDiscounts + orderLevelDiscount, sums.subtotal + packagingPaise);
     const discountApprovedBy = resolveDiscountApproval(
-      db,
       totalDiscountPaise,
-      input.ownerPin,
+      preverifiedOwnerId,
       existingDiscount,
       existingApprovedBy,
     );
@@ -933,11 +953,11 @@ export function cancelKotItem(
   reason: string,
   ownerPin: string,
 ): { order: OrderWithItems; cancelKot: Kot } {
+  const owner = verifyOwnerPin(db, ownerPin);
+  if (!owner) {
+    throw new Error('INVALID_OWNER_PIN');
+  }
   const tx = db.transaction((): { order: OrderWithItems; cancelKot: Kot } => {
-    const owner = verifyOwnerPin(db, ownerPin);
-    if (!owner) {
-      throw new Error('INVALID_OWNER_PIN');
-    }
 
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
@@ -1070,6 +1090,7 @@ export function cancelKotItem(
  * deducts AUTO_SALE stock, and enqueues WhatsApp receipts for valid direct-order phone numbers.
  */
 export function settleOrder(db: Database.Database, input: SettleOrderInput): SettledOrderResult {
+  const preverifiedOwnerId = preverifyDiscountOwnerPin(db, input.ownerPin);
   const tx = db.transaction((): SettledOrderResult => {
     assertActiveStaff(db, input.staffId);
     const settings = getSettingsMap(db);
@@ -1210,9 +1231,8 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
     const sums = getOrderItemSums(db, orderId);
     const totalDiscountPaise = Math.min(sums.lineDiscounts + orderLevelDiscount, sums.subtotal + packagingPaise);
     const discountApprovedBy = resolveDiscountApproval(
-      db,
       totalDiscountPaise,
-      input.ownerPin,
+      preverifiedOwnerId,
       existingDiscount,
       existingApprovedBy,
     );
@@ -1356,11 +1376,11 @@ export function voidOrderWithCreditNote(
   ownerPin: string,
   now?: Date,
 ): { order: OrderWithItems; creditNote: CreditNote } {
+  const owner = verifyOwnerPin(db, ownerPin);
+  if (!owner) {
+    throw new Error('INVALID_OWNER_PIN');
+  }
   const tx = db.transaction((): { order: OrderWithItems; creditNote: CreditNote } => {
-    const owner = verifyOwnerPin(db, ownerPin);
-    if (!owner) {
-      throw new Error('INVALID_OWNER_PIN');
-    }
 
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
@@ -1461,11 +1481,11 @@ export function voidOrderWithCreditNote(
  * and resets order/token/KOT/CN counters while preserving menu, settings, staff, and inventory quantities.
  */
 export function resetTestOrdersForLaunchDay(db: Database.Database, ownerPin: string): void {
+  const owner = verifyOwnerPin(db, ownerPin);
+  if (!owner) {
+    throw new Error('INVALID_OWNER_PIN');
+  }
   const tx = db.transaction(() => {
-    const owner = verifyOwnerPin(db, ownerPin);
-    if (!owner) {
-      throw new Error('INVALID_OWNER_PIN');
-    }
 
     db.prepare(`DELETE FROM credit_notes`).run();
     db.prepare(`DELETE FROM whatsapp_outbox`).run();
