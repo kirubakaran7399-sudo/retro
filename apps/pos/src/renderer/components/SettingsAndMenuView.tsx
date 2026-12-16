@@ -545,6 +545,30 @@ export function SettingsAndMenuView({
     if (!form.restaurant_name.trim()) {
       return { message: 'Restaurant name is required.', tab: 'cafe', fieldId: 'set-restaurant-name' };
     }
+    const gstin = form.gstin.trim();
+    if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i.test(gstin)) {
+      return {
+        message: 'GSTIN must be a valid 15-character Indian GSTIN (e.g., 27ABCDE1234F1Z5).',
+        tab: 'cafe',
+        fieldId: 'set-gstin',
+      };
+    }
+    const fssai = form.fssai_license.trim();
+    if (fssai && !/^\d{14}$/.test(fssai)) {
+      return {
+        message: 'FSSAI license must be a 14-digit number.',
+        tab: 'cafe',
+        fieldId: 'set-fssai',
+      };
+    }
+    const sac = form.sac_code.trim();
+    if (sac && !/^\d{4,8}$/.test(sac)) {
+      return {
+        message: 'SAC code must be 4 to 8 digits (e.g., 996331).',
+        tab: 'cafe',
+        fieldId: 'set-sac-code',
+      };
+    }
     if (!form.printer_name.trim()) {
       return { message: 'Windows printer name is required.', tab: 'printer', fieldId: 'set-printer-name' };
     }
@@ -827,6 +851,15 @@ export function SettingsAndMenuView({
     const zomato = parseOptionalPaise(menuItemZomatoRs, swiggy);
     if (zomato === null) {
       setErrorBanner('Zomato price must be a valid non-negative number.');
+      return;
+    }
+
+    const editingItem =
+      editingMenuItemId !== null
+        ? catalog.items.find((item) => item.id === editingMenuItemId)
+        : undefined;
+    if (!editingItem?.has_variants && dineIn === 0 && takeaway === 0 && swiggy === 0 && zomato === 0) {
+      setErrorBanner('Enter at least one positive price for non-variant items.');
       return;
     }
 
@@ -1419,14 +1452,18 @@ export function SettingsAndMenuView({
               <span
                 className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                   ownerSettingsStatus === 'loaded'
-                    ? 'bg-[#2E7D4F]/10 text-[#2E7D4F]'
+                    ? form.relay_secret.trim()
+                      ? 'bg-[#2E7D4F]/10 text-[#2E7D4F]'
+                      : 'bg-[#F3EADA] text-[#6E5A4B]'
                     : ownerSettingsStatus === 'loading'
                       ? 'bg-[#D98A1F]/15 text-[#2B1E16]'
                       : 'bg-[#C62828]/10 text-[#C62828]'
                 }`}
               >
                 {ownerSettingsStatus === 'loaded'
-                  ? 'Relay Secret Loaded'
+                  ? form.relay_secret.trim()
+                    ? 'Relay Secret Loaded'
+                    : 'No Secret Configured'
                   : ownerSettingsStatus === 'loading'
                     ? 'Loading Relay Secret...'
                     : 'Secret Preserved (Reload Required)'}
@@ -1495,67 +1532,6 @@ export function SettingsAndMenuView({
       {/* TAB 2: Menu Import & Photos */}
       {activeTab === 'menu' && (
         <div className="space-y-4">
-          {/* Monochrome BMP Receipt Logo */}
-          <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-4 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-[#2B1E16]">Thermal Receipt Logo (1-Bit BMP)</h3>
-                <p className="text-xs text-[#6E5A4B]">
-                  Select a 1-bit monochrome <code>.bmp</code> logo for the top of 80mm ATPOS bills (remember to click Save Settings).
-                </p>
-              </div>
-              {form.logo_path.trim() && (
-                <span className="rounded-full bg-[#2E7D4F]/10 border border-[#2E7D4F]/30 px-2.5 py-0.5 text-[11px] font-semibold text-[#2E7D4F]">
-                  BMP Logo Configured
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <div className="w-12 h-12 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] flex items-center justify-center shrink-0 overflow-hidden">
-                {form.logo_path.trim() ? (
-                  <span className="text-[10px] font-bold text-[#2B1E16] text-center px-1">
-                    BMP
-                  </span>
-                ) : (
-                  <ImageIcon className="w-5 h-5 text-[#6E5A4B]" />
-                )}
-              </div>
-              <div className="flex-1 min-w-[220px]">
-                <label htmlFor="set-logo-path" className="block font-medium text-[#6E5A4B] mb-1">
-                  1-Bit Monochrome BMP Logo Path
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    id="set-logo-path"
-                    type="text"
-                    value={form.logo_path}
-                    onChange={(e) => updateField('logo_path', e.target.value)}
-                    placeholder="C:\RetroPOS\logo.bmp"
-                    className={`${inputCls} flex-1 min-w-0`}
-                  />
-                  <button
-                    type="button"
-                    aria-label="Browse logo file"
-                    onClick={() => void handleBrowseLogo()}
-                    className="px-3 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[#2B1E16] font-semibold inline-flex items-center gap-1"
-                  >
-                    <FolderOpen className="w-4 h-4" /> Browse
-                  </button>
-                  {form.logo_path.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => updateField('logo_path', '')}
-                      className="px-3 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-[#6E5A4B] font-semibold"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </section>
-
           {/* Menu Management & Importer */}
           <section className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(43,30,22,0.06)] space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2386,6 +2362,67 @@ export function SettingsAndMenuView({
                   selected so amounts stay sharp and aligned; the POS screen always displays ₹.
                 </p>
               )}
+            </div>
+          </div>
+
+          {/* Monochrome BMP Receipt Logo */}
+          <div className="border-t border-[#E3D7C5] pt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-[#2B1E16]">Thermal Receipt Logo (1-Bit BMP)</h4>
+                <p className="text-[11px] text-[#6E5A4B]">
+                  Select a 1-bit monochrome <code>.bmp</code> logo for the top of 80mm ATPOS bills (remember to click Save Settings).
+                </p>
+              </div>
+              {form.logo_path.trim() && (
+                <span className="rounded-full bg-[#2E7D4F]/10 border border-[#2E7D4F]/30 px-2.5 py-0.5 text-[11px] font-semibold text-[#2E7D4F]">
+                  BMP Logo Configured
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="w-12 h-12 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] flex items-center justify-center shrink-0 overflow-hidden">
+                {form.logo_path.trim() ? (
+                  <span className="text-[10px] font-bold text-[#2B1E16] text-center px-1">
+                    BMP
+                  </span>
+                ) : (
+                  <ImageIcon className="w-5 h-5 text-[#6E5A4B]" />
+                )}
+              </div>
+              <div className="flex-1 min-w-[220px]">
+                <label htmlFor="set-logo-path" className="block font-medium text-[#6E5A4B] mb-1">
+                  1-Bit Monochrome BMP Logo Path
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    id="set-logo-path"
+                    type="text"
+                    value={form.logo_path}
+                    onChange={(e) => updateField('logo_path', e.target.value)}
+                    placeholder="C:\RetroPOS\logo.bmp"
+                    className={`${inputCls} flex-1 min-w-0`}
+                  />
+                  <button
+                    type="button"
+                    aria-label="Browse logo file"
+                    onClick={() => void handleBrowseLogo()}
+                    className="px-3 rounded-lg border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5] text-[#2B1E16] font-semibold inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-4 h-4" /> Browse
+                  </button>
+                  {form.logo_path.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => updateField('logo_path', '')}
+                      className="px-3 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-[#6E5A4B] font-semibold"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </section>

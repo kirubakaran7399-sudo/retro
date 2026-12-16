@@ -8,6 +8,7 @@ import { CheckoutModal } from '../components/CheckoutModal';
 import { InventoryView } from '../components/InventoryView';
 import { OrdersHistory } from '../components/OrdersHistory';
 import { PosBilling } from '../components/PosBilling';
+import { ReportsView } from '../components/ReportsView';
 import { SettingsAndMenuView } from '../components/SettingsAndMenuView';
 
 afterEach(() => {
@@ -460,5 +461,93 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
     fireEvent.change(screen.getByLabelText(/Customer Name/i), { target: { value: 'Asha R' } });
     fireEvent.change(phoneInput, { target: { value: '9876543211' } });
     expect((screen.getByLabelText(/Customer Name/i) as HTMLInputElement).value).toBe('');
+  });
+
+  it('BO-M1: ReportsView labels Net Direct Sales and Gross Tender Collected with Net Direct after CN', async () => {
+    installApi({
+      getDailyReport: vi.fn(async () => ({
+        periodType: 'DAILY' as const,
+        periodValue: '2026-12-16',
+        directOrderCount: 2,
+        directGrossPaise: 234000,
+        directDiscountPaise: 0,
+        directTaxablePaise: 222857,
+        directCgstPaise: 5571,
+        directSgstPaise: 5572,
+        directRoundOffPaise: 0,
+        directTotalPaise: 234000,
+        cashTotalPaise: 234000,
+        upiTotalPaise: 0,
+        cardTotalPaise: 0,
+        swiggyOrderCount: 0,
+        swiggyTotalPaise: 0,
+        zomatoOrderCount: 0,
+        zomatoTotalPaise: 0,
+        aggregatorPayoutTotalPaise: 0,
+        voidedCount: 1,
+        creditNoteTotalPaise: 50000,
+        directCreditNoteTotalPaise: 50000,
+        aggregatorCreditNoteTotalPaise: 0,
+        creditNoteTaxablePaise: 47619,
+        creditNoteCgstPaise: 1190,
+        creditNoteSgstPaise: 1191,
+        netPayableGstPaise: 8762,
+        creditNotes: [],
+        topItems: [],
+      })),
+    });
+
+    render(
+      <ReportsView
+        ownerPin="1234"
+        businessDayCutoffHour={4}
+        currencySymbol="₹"
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText('Net Direct Sales')).toBeInTheDocument();
+    expect(screen.getByText('Gross Tender Collected')).toBeInTheDocument();
+    expect(screen.getByText(/Net Direct \(after CN\): ₹1840\.00/i)).toBeInTheDocument();
+  });
+
+  it('BO-m1..m4: Settings validates GSTIN/FSSAI/SAC, shows No Secret Configured, places BMP logo on Printer tab, and blocks 0-price non-variant Quick Add', async () => {
+    installApi();
+    render(
+      <SettingsAndMenuView
+        ownerPin="1234"
+        settings={SETTINGS}
+        catalog={makeCatalog()}
+        currencySymbol="₹"
+        onSettingsUpdated={vi.fn()}
+        onCatalogUpdated={vi.fn(async () => undefined)}
+        onOpenOrdersUpdated={vi.fn(async () => undefined)}
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    // BO-m2: empty relay_secret shows No Secret Configured
+    expect(await screen.findByText('No Secret Configured')).toBeInTheDocument();
+
+    // BO-m1: invalid GSTIN is rejected
+    fireEvent.change(screen.getByLabelText(/^GSTIN$/i), { target: { value: 'BADGSTIN' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/15-character Indian GSTIN/i);
+
+    // BO-m3: Thermal Receipt Logo is on Printer tab, not Menu tab
+    expect(screen.queryByLabelText(/1-Bit Monochrome BMP Logo Path/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /ATPOS Printer/i }));
+    expect(screen.getByLabelText(/1-Bit Monochrome BMP Logo Path/i)).toBeInTheDocument();
+
+    // BO-m4: Quick Add non-variant item with 0 price across all channels is rejected
+    fireEvent.click(screen.getByRole('tab', { name: /Menu Import & Photos/i }));
+    fireEvent.change(screen.getByLabelText(/Item Name/i), { target: { value: 'Free Water' } });
+    fireEvent.change(screen.getByLabelText(/^Dine-In/i), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText(/^Takeaway/i), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText(/^Swiggy/i), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText(/^Zomato/i), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add Menu Item/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/positive price/i);
   });
 });

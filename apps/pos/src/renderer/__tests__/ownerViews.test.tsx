@@ -541,8 +541,8 @@ describe('ReportsView audit & Wave 2 tests', () => {
     // Cutoff pill
     expect(screen.getByText(/Cutoff: 04:00 AM/i)).toBeInTheDocument();
 
-    // 5 KPI cards: Net Direct (840.00), Net Payable 5% GST, Cash/UPI/Card Split, Swiggy/Zomato, Credit Notes
-    expect(await screen.findByText(/₹840\.00/)).toBeInTheDocument();
+    // 5 KPI cards: Net Direct (840.00), Net Payable 5% GST, Gross Tender Collected, Swiggy/Zomato, Credit Notes
+    expect((await screen.findAllByText(/₹840\.00/)).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Net CGST ₹20\.00 \+ Net SGST ₹20\.00/i)).toBeInTheDocument();
     expect(screen.getByText(/Card: ₹200\.00/i)).toBeInTheDocument();
     expect(screen.getByText(/Swiggy \/ Zomato Gross \(Sec 9\(5\)\)/i)).toBeInTheDocument();

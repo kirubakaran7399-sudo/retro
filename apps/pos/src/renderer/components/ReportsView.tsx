@@ -302,10 +302,10 @@ export function ReportsView({
         <div className="space-y-4">
           {/* 5 KPI Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
-            {/* 1. Gross / Net Direct Sales */}
+            {/* 1. Net Direct Sales */}
             <div className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-4 shadow-[0_2px_8px_rgba(43,30,22,0.06)]">
               <div className="text-[11px] font-semibold text-[#6E5A4B]">
-                Gross Sales (Net Direct)
+                Net Direct Sales
               </div>
               <div className="text-xl font-bold text-[#2B1E16] mt-1 tabular-nums">
                 {formatCurrency(netDirectTotalPaise, currencySymbol)}
@@ -338,10 +338,10 @@ export function ReportsView({
               </div>
             </div>
 
-            {/* 3. Cash / UPI / Card Split */}
+            {/* 3. Gross Tender Collected */}
             <div className="rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] p-4 shadow-[0_2px_8px_rgba(43,30,22,0.06)]">
               <div className="text-[11px] font-semibold text-[#6E5A4B]">
-                Cash / UPI / Card Split
+                Gross Tender Collected
               </div>
               <div className="text-xl font-bold text-[#2E7D4F] mt-1 tabular-nums">
                 {formatCurrency(directTenderTotalPaise, currencySymbol)}
@@ -352,6 +352,11 @@ export function ReportsView({
                   {formatCurrency(report.upiTotalPaise, currencySymbol)}
                 </div>
                 <div>Card: {formatCurrency(cardTotalPaise, currencySymbol)}</div>
+                {directCreditNoteTotalPaise > 0 && (
+                  <div className="text-[11px] text-[#6E5A4B]">
+                    Net Direct (after CN): {formatCurrency(netDirectTotalPaise, currencySymbol)}
+                  </div>
+                )}
               </div>
             </div>
 
