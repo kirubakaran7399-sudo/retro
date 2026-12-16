@@ -19,7 +19,6 @@ export interface VariantAddonModalConfirmPayload {
   notes: string | null;
   qty: number;
   discountPaise: number;
-  ownerPin?: string;
 }
 
 interface VariantAddonModalProps {
@@ -32,7 +31,6 @@ interface VariantAddonModalProps {
   initialNotes?: string | null;
   initialQty?: number;
   initialDiscountPaise?: number;
-  existingDiscountApproved?: boolean;
   kotPrintedQty?: number;
   isEditing?: boolean;
   confirmLabel?: string;
@@ -64,7 +62,6 @@ export function VariantAddonModal({
   initialNotes = null,
   initialQty = 1,
   initialDiscountPaise = 0,
-  existingDiscountApproved = false,
   kotPrintedQty = 0,
   isEditing = false,
   confirmLabel = 'Add to Order',
@@ -76,7 +73,6 @@ export function VariantAddonModal({
   const isKotLocked = kotPrintedQty > 0;
   const minQty = Math.max(1, kotPrintedQty);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const verifyingRef = useRef(false);
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
 
@@ -113,9 +109,6 @@ export function VariantAddonModal({
   const [discountInput, setDiscountInput] = useState<string>(() =>
     formatPaiseInput(Math.max(0, Math.round(initialDiscountPaise))),
   );
-  const [ownerPin, setOwnerPin] = useState('');
-  const [verifyingPin, setVerifyingPin] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     dialogRef.current?.focus();
@@ -126,9 +119,7 @@ export function VariantAddonModal({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (!verifyingRef.current) {
-          onCancelRef.current();
-        }
+        onCancelRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -176,9 +167,6 @@ export function VariantAddonModal({
   const discountPaise = Math.min(grossLinePaise, Math.max(0, rawDiscountPaise));
   const netLinePaise = Math.max(0, grossLinePaise - discountPaise);
 
-  const needsOwnerPin =
-    discountPaise > 0 && (discountPaise !== initialDiscountPaise || !existingDiscountApproved);
-
   function toggleAddon(addonId: number) {
     if (isKotLocked) return;
     setSelectedAddonIds((prev) =>
@@ -216,34 +204,8 @@ export function VariantAddonModal({
     }
   }
 
-  async function handleConfirm() {
-    if (verifyingRef.current || variantMissingError) return;
-    setError(null);
-
-    let verifiedPin: string | undefined;
-    if (needsOwnerPin) {
-      const trimmedPin = ownerPin.trim();
-      if (!trimmedPin) {
-        setError('Owner PIN is required to apply a line discount.');
-        return;
-      }
-      verifyingRef.current = true;
-      setVerifyingPin(true);
-      try {
-        const owner = await window.posApi.verifyOwnerPin(trimmedPin);
-        if (!owner) {
-          setError('Invalid Owner PIN.');
-          return;
-        }
-        verifiedPin = trimmedPin;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to verify Owner PIN.');
-        return;
-      } finally {
-        verifyingRef.current = false;
-        setVerifyingPin(false);
-      }
-    }
+  function handleConfirm() {
+    if (variantMissingError) return;
 
     onConfirm({
       variant: selectedVariant,
@@ -251,7 +213,6 @@ export function VariantAddonModal({
       notes: isKotLocked ? initialNotes : notes.trim() ? notes.trim() : null,
       qty,
       discountPaise,
-      ownerPin: verifiedPin,
     });
   }
 
@@ -275,11 +236,8 @@ export function VariantAddonModal({
           <button
             type="button"
             aria-label="Close customize modal"
-            disabled={verifyingPin}
-            onClick={() => {
-              if (!verifyingPin) onCancel();
-            }}
-            className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] disabled:opacity-45 text-[#6E5A4B] hover:text-[#2B1E16] flex items-center justify-center"
+            onClick={onCancel}
+            className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] text-[#6E5A4B] hover:text-[#2B1E16] flex items-center justify-center"
           >
             <X className="w-4 h-4" />
           </button>
@@ -434,7 +392,7 @@ export function VariantAddonModal({
                 onClick={() => handleDiscountModeSwitch('RUPEES')}
                 className={`px-2.5 py-0.5 rounded-[6px] text-xs font-bold transition ${
                   discountMode === 'RUPEES'
-                    ? 'bg-[#D98A1F] text-[#FFFFFF]'
+                    ? 'bg-[#D98A1F] text-[#2B1E16]'
                     : 'text-[#6E5A4B] hover:text-[#2B1E16]'
                 }`}
               >
@@ -445,7 +403,7 @@ export function VariantAddonModal({
                 onClick={() => handleDiscountModeSwitch('PERCENT')}
                 className={`px-2.5 py-0.5 rounded-[6px] text-xs font-bold transition ${
                   discountMode === 'PERCENT'
-                    ? 'bg-[#D98A1F] text-[#FFFFFF]'
+                    ? 'bg-[#D98A1F] text-[#2B1E16]'
                     : 'text-[#6E5A4B] hover:text-[#2B1E16]'
                 }`}
               >
@@ -473,46 +431,15 @@ export function VariantAddonModal({
               </div>
             </div>
           </div>
-
-          {needsOwnerPin && (
-            <div className="pt-1">
-              <label
-                htmlFor="line-discount-owner-pin"
-                className="block text-xs font-semibold text-[#B83B2A] mb-1"
-              >
-                Owner PIN required for line discount
-              </label>
-              <input
-                id="line-discount-owner-pin"
-                type="password"
-                inputMode="numeric"
-                aria-label="Owner PIN for line discount"
-                value={ownerPin}
-                onChange={(e) => setOwnerPin(e.target.value)}
-                placeholder="Enter Owner PIN"
-                className="w-full rounded-[8px] border border-[#D98A1F] bg-[#FFFFFF] px-3 py-1.5 text-sm text-[#2B1E16] focus:outline-none"
-              />
-            </div>
-          )}
         </div>
-
-        {error && (
-          <div
-            role="alert"
-            className="mb-3 rounded-[8px] bg-[#C62828]/10 border border-[#C62828]/35 px-3 py-2 text-xs font-medium text-[#C62828]"
-          >
-            {error}
-          </div>
-        )}
 
         {isEditing && (onSplitLine || onRemoveLine) && (
           <div className="mb-3 flex items-center gap-2">
             {onSplitLine && (
               <button
                 type="button"
-                disabled={verifyingPin}
                 onClick={onSplitLine}
-                className="flex-1 py-2 px-3 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 disabled:opacity-45 text-xs font-semibold text-[#2B1E16] inline-flex items-center justify-center gap-1.5"
+                className="flex-1 py-2 px-3 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 text-xs font-semibold text-[#2B1E16] inline-flex items-center justify-center gap-1.5"
               >
                 <Split className="w-3.5 h-3.5 text-[#6E5A4B]" /> Split Line
               </button>
@@ -520,9 +447,8 @@ export function VariantAddonModal({
             {onRemoveLine && (
               <button
                 type="button"
-                disabled={verifyingPin}
                 onClick={onRemoveLine}
-                className="flex-1 py-2 px-3 rounded-[8px] border border-[#C62828]/35 bg-[#C62828]/8 hover:bg-[#C62828]/15 disabled:opacity-45 text-xs font-semibold text-[#C62828] inline-flex items-center justify-center gap-1.5"
+                className="flex-1 py-2 px-3 rounded-[8px] border border-[#C62828]/35 bg-[#C62828]/8 hover:bg-[#C62828]/15 text-xs font-semibold text-[#C62828] inline-flex items-center justify-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {isKotLocked ? 'Cancel KOT Item' : 'Remove Line'}
@@ -537,7 +463,7 @@ export function VariantAddonModal({
             <button
               type="button"
               aria-label="Decrease quantity"
-              disabled={qty <= minQty || verifyingPin}
+              disabled={qty <= minQty}
               onClick={() => setQty((q) => Math.max(minQty, q - 1))}
               className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 disabled:opacity-40 disabled:cursor-not-allowed text-[#2B1E16] font-bold"
             >
@@ -549,9 +475,8 @@ export function VariantAddonModal({
             <button
               type="button"
               aria-label="Increase quantity"
-              disabled={verifyingPin}
               onClick={() => setQty((q) => q + 1)}
-              className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 disabled:opacity-40 text-[#2B1E16] font-bold"
+              className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 text-[#2B1E16] font-bold"
             >
               +
             </button>
@@ -560,21 +485,18 @@ export function VariantAddonModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={verifyingPin}
               onClick={onCancel}
-              className="px-4 py-2 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+              className="px-4 py-2 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-xs font-semibold text-[#2B1E16]"
             >
               Cancel
             </button>
             <button
               type="button"
-              disabled={variantMissingError || verifyingPin}
-              onClick={() => void handleConfirm()}
+              disabled={variantMissingError}
+              onClick={handleConfirm}
               className="px-4 py-2 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF] tabular-nums"
             >
-              {verifyingPin
-                ? 'Verifying...'
-                : `${confirmLabel} (${formatCurrency(netLinePaise, UI_CURRENCY)})`}
+              {`${confirmLabel} (${formatCurrency(netLinePaise, UI_CURRENCY)})`}
             </button>
           </div>
         </div>

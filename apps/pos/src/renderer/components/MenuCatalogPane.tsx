@@ -455,7 +455,7 @@ export function MenuCatalogPane({
           }}
           role="tablist"
           aria-label="Menu categories"
-          className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-0.5"
+          className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-0.5 pr-10"
         >
           <button
             type="button"

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog, Menu, shell } from 'electron';
 import type Database from 'better-sqlite3';
 import { openDatabase } from './db/connection';
 import { seedDefaultsIfEmpty } from './db/seed';
@@ -50,6 +50,31 @@ async function maybeRunScheduledDailyBackup(database: Database.Database, default
   }
 }
 
+function findLegacyProgramFilesExe(): string | null {
+  if (process.platform !== 'win32' || !app.isPackaged) {
+    return null;
+  }
+  const localAppData = process.env.LOCALAPPDATA?.trim();
+  if (!localAppData) {
+    return null;
+  }
+  const execLower = path.resolve(process.execPath).toLowerCase();
+  const localPrefix = path.resolve(localAppData).toLowerCase() + path.sep;
+  if (!execLower.startsWith(localPrefix)) {
+    return null;
+  }
+  const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(
+    (dir): dir is string => Boolean(dir?.trim()),
+  );
+  for (const root of new Set(roots.map((dir) => path.resolve(dir)))) {
+    const candidate = path.join(root, 'The Retro Cafeteria POS', 'The Retro Cafeteria POS.exe');
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function createMainWindow(): BrowserWindow {
   const iconPath = path.join(__dirname, 'retro-icon.png');
   const win = new BrowserWindow({
@@ -57,6 +82,7 @@ function createMainWindow(): BrowserWindow {
     height: 768,
     minWidth: 1024,
     minHeight: 700,
+    autoHideMenuBar: true,
     backgroundColor: '#FBF6EE',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     show: false,
@@ -139,8 +165,34 @@ if (!gotSingleInstanceLock) {
       },
     });
 
+    Menu.setApplicationMenu(null);
     mainWindow = createMainWindow();
     updateService.startBackgroundCheck();
+
+    const legacyExe = findLegacyProgramFilesExe();
+    if (legacyExe && mainWindow) {
+      const targetWin = mainWindow;
+      targetWin.once('ready-to-show', () => {
+        void dialog
+          .showMessageBox(targetWin, {
+            type: 'warning',
+            title: 'Older Version Still Installed',
+            message: 'An older copy of The Retro Cafeteria POS (v0.1.2) is still installed in Program Files.',
+            detail:
+              'Opening the old Program Files shortcut can trigger a repeated update loop. Click "Open Installed Apps" to uninstall the older Program Files entry.\n\n' +
+              `Legacy path: ${legacyExe}`,
+            buttons: ['Open Installed Apps', 'Remind Me Later'],
+            defaultId: 0,
+            cancelId: 1,
+          })
+          .then(({ response }) => {
+            if (response === 0) {
+              void shell.openExternal('ms-settings:appsfeatures');
+            }
+          })
+          .catch(() => undefined);
+      });
+    }
 
     // Schedule daily automated SQLite .backup() check
     const activeDb = db;

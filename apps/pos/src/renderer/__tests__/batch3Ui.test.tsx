@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { InventoryItem, RestaurantSettings } from '@retro/shared';
+import type { InventoryItem, OrderWithItems, RestaurantSettings } from '@retro/shared';
 import type { CatalogData, OrderHistoryEntry, PosApi } from '../../shared/posApi';
 import { CheckoutModal } from '../components/CheckoutModal';
 import { InventoryView } from '../components/InventoryView';
@@ -11,6 +11,8 @@ import { PinLock } from '../components/PinLock';
 import { PosBilling } from '../components/PosBilling';
 import { ReportsView } from '../components/ReportsView';
 import { SettingsAndMenuView } from '../components/SettingsAndMenuView';
+import { TableGridModal } from '../components/TableGridModal';
+import { VariantAddonModal } from '../components/VariantAddonModal';
 
 afterEach(() => {
   cleanup();
@@ -416,7 +418,6 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Customize Espresso/i }));
     const custDlg = await screen.findByRole('dialog', { name: /Customize Espresso/i });
     fireEvent.change(within(custDlg).getByLabelText(/Line discount rupees/i), { target: { value: '10' } });
-    fireEvent.change(within(custDlg).getByLabelText(/Owner PIN for line discount/i), { target: { value: '1234' } });
     fireEvent.click(within(custDlg).getByRole('button', { name: /Update Line|Update Order|Save|Add to Order/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
@@ -599,5 +600,210 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
     fireEvent.click(within(keypad).getByRole('button', { name: '3' }));
     fireEvent.click(within(keypad).getByRole('button', { name: '4' }));
     expect((screen.getByLabelText(/^Owner PIN$/i) as HTMLInputElement).value).toBe('1234');
+  });
+
+  it('UI-1/UI-3: VariantAddonModal applies discount without Owner PIN prompt, and reducing pre-approved discount does not re-prompt', async () => {
+    const onConfirm = vi.fn();
+    const { unmount } = render(
+      <VariantAddonModal
+        item={makeCatalog().items[0]}
+        allAddons={makeCatalog().addons}
+        channel="TAKEAWAY"
+        onCancel={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const discInput = screen.getByLabelText(/Line discount rupees/i);
+    fireEvent.change(discInput, { target: { value: '20' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add to Order/i }));
+    expect(screen.queryByText(/Owner PIN/i)).not.toBeInTheDocument();
+    expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ discountPaise: 2000 }));
+    unmount();
+
+    // Reducing a pre-approved discount in PosBilling/CheckoutModal does not prompt for Owner PIN
+    const openOrderT1: OrderWithItems = {
+      id: 10,
+      business_date: '2026-12-16',
+      fy_code: '26-27',
+      invoice_number: null,
+      daily_token: 10,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T1',
+      external_aggregator_id: null,
+      customer_id: null,
+      gst_liability: 'RESTAURANT_5PCT',
+      subtotal_paise: 12000,
+      discount_paise: 2000,
+      discount_approved_by_staff_id: 1,
+      packaging_paise: 0,
+      taxable_paise: 10000,
+      cgst_paise: 250,
+      sgst_paise: 250,
+      round_off_paise: 0,
+      total_paise: 10500,
+      status: 'OPEN',
+      created_by_staff_id: 1,
+      settled_by_staff_id: null,
+      created_at: '2026-12-16T10:00:00.000Z',
+      settled_at: null,
+      items: [
+        {
+          id: 101,
+          order_id: 10,
+          menu_item_id: 2,
+          variant_id: null,
+          item_name_snapshot: 'Espresso',
+          qty: 1,
+          base_unit_price_paise: 12000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 12000,
+          discount_paise: 0,
+          line_total_paise: 12000,
+          kot_printed_qty: 1,
+          notes: null,
+          addons: [],
+        },
+      ],
+    };
+    const settleOrder = vi.fn(async () => ({
+      result: { order: { id: 10, invoice_number: 'RC/26-27/0010', daily_token: 10, total_paise: 10500 }, printResults: [] },
+      printResults: [],
+    }));
+    installApi({
+      getOpenOrders: vi.fn(async () => [openOrderT1]),
+      settleOrder: settleOrder as unknown as PosApi['settleOrder'],
+    });
+
+    render(
+      <PosBilling
+        session={{ staffId: 2, name: 'Cashier', role: 'CASHIER' }}
+        catalog={makeCatalog()}
+        settings={SETTINGS}
+        openOrders={[openOrderT1]}
+        isLoading={false}
+        isActiveTab={true}
+        onRefreshOpenOrders={vi.fn(async () => undefined)}
+        onOpenSettings={vi.fn()}
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('active-channel'));
+    fireEvent.click(await screen.findByRole('button', { name: /^T1\b/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Order/i }));
+
+    const checkoutDisc = await screen.findByLabelText(/Order Discount/i);
+    fireEvent.change(checkoutDisc, { target: { value: '10' } });
+    expect(screen.queryByLabelText(/Owner PIN/i)).not.toBeInTheDocument();
+  });
+
+  it('UI-2/UI-4: TableGridModal surfaces save error, Pay-First works, Esc closes during pending print, and Esc on Held popover preserves search', async () => {
+    const onSelectTable = vi.fn();
+    const onClose = vi.fn();
+    const pendingPrint = new Promise<void>(() => undefined);
+    const onPrintProforma = vi.fn(() => pendingPrint);
+    const onSaveActiveOrder = vi.fn(async () => {
+      throw new Error('Save failed: DB locked');
+    });
+
+    const runningT1 = {
+      id: 20,
+      business_date: '2026-12-16',
+      fy_code: '26-27',
+      invoice_number: null,
+      daily_token: 20,
+      channel: 'DINE_IN' as const,
+      order_mode: 'TABLE_TAB' as const,
+      table_number: 'T1',
+      external_aggregator_id: null,
+      customer_id: null,
+      gst_liability: 'RESTAURANT_5PCT' as const,
+      subtotal_paise: 8000,
+      discount_paise: 0,
+      discount_approved_by_staff_id: null,
+      packaging_paise: 0,
+      taxable_paise: 8000,
+      cgst_paise: 200,
+      sgst_paise: 200,
+      round_off_paise: 0,
+      total_paise: 8400,
+      status: 'OPEN' as const,
+      created_by_staff_id: 1,
+      settled_by_staff_id: null,
+      created_at: '2026-12-16T10:00:00.000Z',
+      settled_at: null,
+      items: [],
+    };
+
+    const { unmount } = render(
+      <TableGridModal
+        openOrders={[runningT1]}
+        selectedTable="T1"
+        activeOpenOrder={runningT1}
+        activeOrderHasUnsavedEdits={true}
+        onSelectTable={onSelectTable}
+        onMoveOrMerge={vi.fn(async () => undefined)}
+        onPrintProforma={onPrintProforma}
+        onSaveActiveOrder={onSaveActiveOrder}
+        onClose={onClose}
+      />,
+    );
+
+    // Pay-First (No Table) button works
+    fireEvent.click(screen.getByRole('button', { name: /Pay-First \(No Table\)/i }));
+    expect(onSelectTable).toHaveBeenCalledWith(null, null);
+
+    // Save Tab & Print Proforma surfaces save error
+    fireEvent.click(screen.getByRole('button', { name: /Print Proforma/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Save Tab & Print Proforma/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Save failed: DB locked/i);
+
+    // Esc closes even while print is pending
+    onClose.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Print Saved Only/i }));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // UI-4: Esc on showHeldPopover does not clear search
+    installApi();
+    render(
+      <PosBilling
+        session={{ staffId: 1, name: 'Owner', role: 'OWNER' }}
+        catalog={makeCatalog()}
+        settings={SETTINGS}
+        openOrders={[
+          {
+            ...runningT1,
+            id: 21,
+            channel: 'TAKEAWAY',
+            order_mode: 'COUNTER_PAY',
+            table_number: null,
+            daily_token: 21,
+          },
+        ]}
+        isLoading={false}
+        isActiveTab={true}
+        onRefreshOpenOrders={vi.fn(async () => undefined)}
+        onOpenSettings={vi.fn()}
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Takeaway/i }));
+    const search = screen.getByLabelText(/Search menu items/i) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'Esp' } });
+    expect(search.value).toBe('Esp');
+    fireEvent.click(screen.getByRole('button', { name: /Held \(1\)/i }));
+    expect(screen.getByRole('dialog', { name: /Held Takeaway Orders/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: /Held Takeaway Orders/i })).not.toBeInTheDocument();
+    expect(search.value).toBe('Esp');
   });
 });

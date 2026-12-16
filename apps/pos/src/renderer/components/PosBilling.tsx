@@ -344,7 +344,7 @@ export function PosBilling({
     if (totalDiscountPaise === 0) return true;
     return Boolean(
       activeOpenOrder?.discount_approved_by_staff_id &&
-        totalDiscountPaise === activeOpenOrder.discount_paise,
+        totalDiscountPaise <= activeOpenOrder.discount_paise,
     );
   }, [activeOpenOrder, totalDiscountPaise]);
 
@@ -949,6 +949,7 @@ export function PosBilling({
         }
         if (!s.anyModalOpen && s.showHeldPopover) {
           e.preventDefault();
+          e.stopPropagation();
           setShowHeldPopover(false);
         }
         return;
@@ -1001,6 +1002,12 @@ export function PosBilling({
   }, [isActiveTab]);
 
   const channelLabel = CHANNEL_PILLS.find((c) => c.channel === channel)?.label ?? channel;
+  const showSubHeader =
+    channel === 'DINE_IN' ||
+    isAggregator ||
+    (channel === 'TAKEAWAY' && takeawayHeldOrders.length > 0) ||
+    activeOpenOrder !== null ||
+    cart.length > 0;
   const canConfirmOrder =
     cart.length > 0 && !holdingOrder && (!isAggregator || isValidRiderCode);
 
@@ -1014,7 +1021,7 @@ export function PosBilling({
           channel={channel}
           isLoading={isLoading}
           isActiveTab={isActiveTab}
-          externalModalOpen={anyModalOpen}
+          externalModalOpen={anyModalOpen || showHeldPopover}
           searchInputRef={searchInputRef}
           onAddItem={handleMenuItemClick}
           onOpenSettings={onOpenSettings}
@@ -1040,6 +1047,7 @@ export function PosBilling({
                 <button
                   key={pill.channel}
                   type="button"
+                  data-testid={active && channel === 'TAKEAWAY' ? 'active-channel' : undefined}
                   aria-pressed={active}
                   disabled={holdingOrder}
                   onClick={() => {
@@ -1051,7 +1059,7 @@ export function PosBilling({
                   }}
                   className={`h-8 px-2 rounded-full text-xs font-bold transition-all duration-150 inline-flex items-center justify-center gap-1.5 disabled:opacity-50 ${
                     active
-                      ? 'bg-[#D98A1F] text-[#FFFFFF] shadow-[0_2px_6px_rgba(217,138,31,0.28)]'
+                      ? 'bg-[#D98A1F] text-[#2B1E16] shadow-[0_2px_6px_rgba(217,138,31,0.28)]'
                       : 'bg-[#F3EADA] text-[#6E5A4B] border border-[#E3D7C5] hover:text-[#2B1E16] hover:bg-[#E3D7C5]/50'
                   }`}
                 >
@@ -1061,8 +1069,8 @@ export function PosBilling({
                       aria-label={`${dineInOpenCount} running tables`}
                       className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums leading-tight ${
                         active
-                          ? 'bg-[#FFFFFF] text-[#D98A1F]'
-                          : 'bg-[#D98A1F] text-[#FFFFFF]'
+                          ? 'bg-[#FFFFFF] text-[#2B1E16]'
+                          : 'bg-[#D98A1F] text-[#2B1E16]'
                       }`}
                     >
                       {dineInOpenCount}
@@ -1075,6 +1083,7 @@ export function PosBilling({
         </div>
 
         {/* Context Sub-Header (Table Badge / Held Takeaway / Aggregator Tag / Clear) */}
+        {showSubHeader && (
         <div className="relative shrink-0 px-3 py-2 border-b border-[#E3D7C5] bg-[#FBF6EE] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             {channel === 'DINE_IN' ? (
@@ -1090,14 +1099,14 @@ export function PosBilling({
                   {selectedTable ? `Dine-In • ${selectedTable}` : 'Dine-In • Select Table'}
                 </span>
               </button>
-            ) : (
+            ) : isAggregator ? (
               <span
                 data-testid="active-channel"
                 className="px-2.5 py-1 rounded-full border border-[#E3D7C5] bg-[#F3EADA] text-xs font-bold text-[#2B1E16]"
               >
                 {channelLabel}
               </span>
-            )}
+            ) : null}
 
             {channel === 'TAKEAWAY' && takeawayHeldOrders.length > 0 && (
               <button
@@ -1216,6 +1225,7 @@ export function PosBilling({
             </>
           )}
         </div>
+        )}
 
         {/* Swiggy / Zomato Pickup Code & Packaging Bar */}
         {isAggregator && (
@@ -1499,7 +1509,6 @@ export function PosBilling({
           initialNotes={variantModalState.initialNotes}
           initialQty={variantModalState.initialQty}
           initialDiscountPaise={variantModalState.initialDiscountPaise}
-          existingDiscountApproved={discountIsPreApproved}
           kotPrintedQty={variantModalState.kotPrintedQty}
           isEditing={Boolean(variantModalState.editingLocalId)}
           confirmLabel={variantModalState.editingLocalId ? 'Update Line' : 'Add to Order'}
@@ -1728,7 +1737,7 @@ export function PosBilling({
           onSelectTable={handleSelectTableOrHeld}
           onMoveOrMerge={handleMoveOrMerge}
           onPrintProforma={handlePrintProforma}
-          onSaveActiveOrder={() => executeSaveOpenOrder(undefined, true)}
+          onSaveActiveOrder={() => executeSaveOpenOrder(undefined, true, true)}
           onClose={() => setShowTableModal(false)}
         />
       )}

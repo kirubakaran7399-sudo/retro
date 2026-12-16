@@ -576,7 +576,7 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     expect(api.settleOrder).not.toHaveBeenCalled();
   });
 
-  it('requires Owner PIN when lowering an already-approved non-zero discount', async () => {
+  it('does not re-prompt Owner PIN when lowering an already-approved non-zero discount', async () => {
     const openTableOrder = createSettledOrderMock({
       id: 701,
       channel: 'DINE_IN',
@@ -629,11 +629,11 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     const checkout = await screen.findByRole('dialog', { name: /Checkout/i });
     expect(within(checkout).queryByLabelText(/Owner PIN/i)).not.toBeInTheDocument();
 
-    // Lowering discount from 20 to 10 triggers Owner PIN prompt
+    // Lowering discount from 20 to 10 does not re-prompt Owner PIN (UI-3)
     fireEvent.change(within(checkout).getByLabelText(/Order Discount/i), {
       target: { value: '10' },
     });
-    expect(within(checkout).getByLabelText(/Owner PIN/i)).toBeInTheDocument();
+    expect(within(checkout).queryByLabelText(/Owner PIN/i)).not.toBeInTheDocument();
   });
 
   it('guards Customize on persisted orderItemId lines: drops orderItemId on unprinted variant change and locks variant/addons when kotPrintedQty > 0', async () => {

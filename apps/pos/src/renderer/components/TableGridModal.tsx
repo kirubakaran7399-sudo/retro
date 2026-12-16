@@ -51,6 +51,7 @@ export function TableGridModal({
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(false);
+  const mutatingRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -65,7 +66,8 @@ export function TableGridModal({
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
-      if (busyRef.current) return;
+      // Only block Esc during destructive DB mutations (move/merge or saving active tab), not background proforma prints
+      if (mutatingRef.current) return;
       if (pendingMergeTarget) {
         setPendingMergeTarget(null);
       } else if (pendingProformaOrder) {
@@ -94,6 +96,7 @@ export function TableGridModal({
 
   async function executeMoveOrMerge(fromOrderId: number, targetTable: string) {
     setError(null);
+    mutatingRef.current = true;
     setBusyState(true);
     try {
       await onMoveOrMerge(fromOrderId, targetTable);
@@ -102,6 +105,7 @@ export function TableGridModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to move or merge table');
     } finally {
+      mutatingRef.current = false;
       setBusyState(false);
     }
   }
@@ -147,24 +151,37 @@ export function TableGridModal({
     }
   }
 
+  function handlePayFirstClick() {
+    if (mutatingRef.current) return;
+    setError(null);
+    // shortcut: TableGridModalProps types tableNumber as string while PosBilling.handleSelectTableOrHeld accepts null at runtime
+    if (onSelectTable(null as unknown as string, null) !== false) {
+      onClose();
+    }
+  }
+
   async function handleProformaWithSave(saveFirst: boolean) {
     if (!pendingProformaOrder || busyRef.current) return;
     const targetOrderId = pendingProformaOrder.id;
     setError(null);
+    if (saveFirst && onSaveActiveOrder) {
+      mutatingRef.current = true;
+    }
     setBusyState(true);
     try {
       if (saveFirst && onSaveActiveOrder) {
         const saved = await onSaveActiveOrder();
         if (!saved) {
-          setBusyState(false);
           return;
         }
       }
+      mutatingRef.current = false;
       await onPrintProforma(targetOrderId);
       setPendingProformaOrder(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to print proforma bill');
     } finally {
+      mutatingRef.current = false;
       setBusyState(false);
     }
   }
@@ -322,6 +339,31 @@ export function TableGridModal({
           </div>
         )}
 
+        {!moveSourceOrder && (
+          <div className="mb-3">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handlePayFirstClick}
+              className={`w-full rounded-[8px] border px-3 py-2 text-left transition-all duration-150 flex items-center justify-between gap-2 disabled:opacity-45 ${
+                selectedTable === null && !activeOpenOrder
+                  ? 'border-[#2E7D4F] bg-[#2E7D4F]/14 ring-2 ring-[#2E7D4F]/25'
+                  : 'border-[#E3D7C5] bg-[#FBF6EE] hover:border-[#2E7D4F] hover:bg-[#2E7D4F]/8'
+              }`}
+            >
+              <div>
+                <span className="text-sm font-bold text-[#2B1E16]">Pay-First (No Table)</span>
+                <span className="ml-2 text-xs text-[#6E5A4B]">
+                  Counter Dine-In without table assignment
+                </span>
+              </div>
+              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#2E7D4F]/15 text-[#2E7D4F] shrink-0">
+                Pay-First
+              </span>
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-4 gap-2.5 sm:gap-3">
           {TABLE_NUMBERS.map((tableNum) => {
             const occupied = openByTable.get(tableNum) ?? null;
@@ -335,7 +377,7 @@ export function TableGridModal({
             return (
               <div
                 key={tableNum}
-                className={`rounded-[8px] border p-3 flex flex-col justify-between transition-all duration-150 ${
+                className={`min-h-[128px] rounded-[8px] border p-3 flex flex-col justify-between transition-all duration-150 ${
                   isMoveSource
                     ? 'border-[#B83B2A] bg-[#B83B2A]/8 ring-2 ring-[#B83B2A]/25'
                     : occupied
@@ -360,7 +402,7 @@ export function TableGridModal({
                     <span
                       className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
                         occupied
-                          ? 'bg-[#D98A1F] text-[#FFFFFF]'
+                          ? 'bg-[#D98A1F] text-[#2B1E16]'
                           : 'bg-[#2E7D4F]/15 text-[#2E7D4F]'
                       }`}
                     >

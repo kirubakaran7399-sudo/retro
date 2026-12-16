@@ -548,7 +548,7 @@ export default function App() {
       </main>
 
       {/* Status & Non-blocking Print Failure Toasts */}
-      <div className="fixed bottom-4 right-4 z-40 flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none">
+      <div className="fixed top-16 right-4 z-40 flex flex-col gap-2 w-80 max-w-sm max-w-[calc(100vw-2rem)] pointer-events-none">
         {statusMessage && (
           <div
             role="status"
@@ -601,7 +601,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setFailedPrints([])}
-              className="font-semibold text-[#2B1E16] hover:text-[#C62828]"
+              className="shrink-0 font-semibold text-[#2B1E16] hover:text-[#C62828]"
             >
               Dismiss all
             </button>

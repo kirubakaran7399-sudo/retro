@@ -164,7 +164,7 @@ export function CheckoutModal({
 
   const needsOwnerPinForDiscount =
     totalDiscountPaise > 0 &&
-    (orderDiscountPaise !== clampedInitialOrderDiscount || !existingDiscountApproved);
+    (orderDiscountPaise > clampedInitialOrderDiscount || !existingDiscountApproved);
 
   const cashTenderedPaise = parseRupeesToPaise(cashTenderedRupees);
   const changeDuePaise = Math.max(0, cashTenderedPaise - totals.totalPaise);
@@ -835,7 +835,7 @@ export function CheckoutModal({
                     }}
                     className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border transition ${
                       tenderTab === 'CASH'
-                        ? 'border-[#D98A1F] bg-[#D98A1F] text-[#FFFFFF] shadow-sm'
+                        ? 'border-[#D98A1F] bg-[#D98A1F] text-[#2B1E16] shadow-sm'
                         : 'border-[#E3D7C5] bg-[#FFFFFF] text-[#2B1E16] hover:bg-[#F3EADA]'
                     }`}
                   >
@@ -851,7 +851,7 @@ export function CheckoutModal({
                     }}
                     className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border transition ${
                       tenderTab === 'UPI'
-                        ? 'border-[#D98A1F] bg-[#D98A1F] text-[#FFFFFF] shadow-sm'
+                        ? 'border-[#D98A1F] bg-[#D98A1F] text-[#2B1E16] shadow-sm'
                         : 'border-[#E3D7C5] bg-[#FFFFFF] text-[#2B1E16] hover:bg-[#F3EADA]'
                     }`}
                   >
@@ -867,7 +867,7 @@ export function CheckoutModal({
                     }}
                     className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border transition ${
                       tenderTab === 'CARD'
-                        ? 'border-[#D98A1F] bg-[#D98A1F] text-[#FFFFFF] shadow-sm'
+                        ? 'border-[#D98A1F] bg-[#D98A1F] text-[#2B1E16] shadow-sm'
                         : 'border-[#E3D7C5] bg-[#FFFFFF] text-[#2B1E16] hover:bg-[#F3EADA]'
                     }`}
                   >
@@ -883,7 +883,7 @@ export function CheckoutModal({
                     }}
                     className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border transition ${
                       tenderTab === 'SPLIT'
-                        ? 'border-[#D98A1F] bg-[#D98A1F] text-[#FFFFFF] shadow-sm'
+                        ? 'border-[#D98A1F] bg-[#D98A1F] text-[#2B1E16] shadow-sm'
                         : 'border-[#E3D7C5] bg-[#FFFFFF] text-[#2B1E16] hover:bg-[#F3EADA]'
                     }`}
                   >
