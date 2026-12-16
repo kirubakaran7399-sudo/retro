@@ -34,7 +34,6 @@ if (-not $isWarmup -and [string]::IsNullOrWhiteSpace($printerName)) {
   throw 'Printer name is required'
 }
 $dllPath = $env:RETRO_RAW_PRINTER_DLL
-$SPOOLER_SCRIPT_HASH = '';
 if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
   if ($dllPath -and (Test-Path -LiteralPath $dllPath)) {
     try {
@@ -43,8 +42,7 @@ if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
       Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue
     }
   }
-  $SPOOLER_SCRIPT_HASH = '';
-if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
+  if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
     $source = @"
 using System;
 using System.Runtime.InteropServices;
