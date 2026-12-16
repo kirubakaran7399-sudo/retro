@@ -57,11 +57,13 @@ function formatThermalDateTime(iso?: string | null): string {
 export interface FormatBillOptions {
   isDuplicate?: boolean;
   isProforma?: boolean;
+  isTest?: boolean;
   logoRaster?: Buffer;
 }
 
 export interface FormatKotOptions {
   isDuplicate?: boolean;
+  isTest?: boolean;
 }
 
 interface KotItemAddonPayload {
@@ -547,6 +549,9 @@ export function formatCustomerBillEscPos(
 
   appendRestaurantHeader(b, settings);
 
+  if (options.isTest) {
+    b.bold(true).centerWrapped('*** TEST PRINT - NOT A BILL ***').bold(false);
+  }
   if (options.isDuplicate) {
     b.bold(true).centerWrapped('*** DUPLICATE ***').bold(false);
   }
@@ -559,7 +564,9 @@ export function formatCustomerBillEscPos(
   const isProforma = Boolean(options.isProforma);
   const isAggregator = !isProforma && order.gst_liability === 'AGGREGATOR_SEC_9_5';
 
-  if (isProforma) {
+  if (options.isTest) {
+    b.bold(true).centerWrapped('TEST RECEIPT').bold(false);
+  } else if (isProforma) {
     b.bold(true).centerWrapped('*** PROFORMA / ESTIMATE ***').bold(false);
     b.centerWrapped('NOT A TAX INVOICE');
   } else if (isAggregator) {
@@ -661,6 +668,9 @@ export function formatKotEscPos(
 ): Buffer {
   const b = new EscPosBuilder();
 
+  if (options.isTest) {
+    b.bold(true).centerWrapped('*** TEST KOT - NOT FOR KITCHEN ***').bold(false);
+  }
   if (options.isDuplicate) {
     b.bold(true).centerWrapped('*** DUPLICATE ***').bold(false);
   }

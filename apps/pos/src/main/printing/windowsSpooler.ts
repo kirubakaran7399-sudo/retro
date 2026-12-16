@@ -14,6 +14,7 @@ export interface RawPrintTransport {
   sendRaw(printerName: string, data: Buffer, signal?: AbortSignal): Promise<void>;
   needsColdCompile?(): boolean;
   warmup?(): Promise<void>;
+  dispose?(): void;
 }
 
 export interface PrinterStatusResult {
@@ -139,6 +140,29 @@ public static class RawPrinterHelper {
 }
 
 if ($isWarmup) {
+  exit 0
+}
+if ($env:RETRO_PRINTER_DAEMON -eq '1') {
+  while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $tabIdx = $line.IndexOf([char]9)
+    if ($tabIdx -le 0) {
+      [Console]::Out.WriteLine('ERR:Invalid daemon print payload')
+      [Console]::Out.Flush()
+      continue
+    }
+    $targetPrinter = $line.Substring(0, $tabIdx)
+    $b64Payload = $line.Substring($tabIdx + 1).Trim()
+    try {
+      $bytes = [Convert]::FromBase64String($b64Payload)
+      [RawPrinterHelper]::SendBytes($targetPrinter, $bytes)
+      [Console]::Out.WriteLine('OK')
+    } catch {
+      $msg = $_.Exception.Message -replace "[\r\n]+", ' '
+      [Console]::Out.WriteLine("ERR:$msg")
+    }
+    [Console]::Out.Flush()
+  }
   exit 0
 }
 $b64 = [Console]::In.ReadToEnd().Trim()
@@ -333,9 +357,115 @@ export async function getWindowsPrinterStatus(
  */
 export class WindowsRawSpoolerTransport implements RawPrintTransport {
   private warmupPromise: Promise<void> | null = null;
+  private worker: ReturnType<typeof spawn> | null = null;
+  private stdoutBuf = '';
+  private stderrBuf = '';
+  private pendingJob: {
+    resolve: () => void;
+    reject: (err: Error) => void;
+    cleanup: () => void;
+  } | null = null;
 
   needsColdCompile(): boolean {
     return process.platform === 'win32' && !fs.existsSync(RAW_PRINTER_DLL_PATH);
+  }
+
+  dispose(): void {
+    this.resetWorker('Print transport disposed');
+  }
+
+  private resetWorker(reason?: string): void {
+    const child = this.worker;
+    this.worker = null;
+    this.stdoutBuf = '';
+    const pending = this.pendingJob;
+    this.pendingJob = null;
+    if (pending) {
+      pending.cleanup();
+      pending.reject(new Error(reason || 'Windows printer spooler worker stopped'));
+    }
+    if (child && !child.killed) {
+      try {
+        child.kill();
+      } catch {
+        // Ignore kill errors during cleanup
+      }
+    }
+    this.stderrBuf = '';
+  }
+
+  private ensureWorker(): ReturnType<typeof spawn> {
+    if (this.worker && !this.worker.killed && this.worker.exitCode === null) {
+      return this.worker;
+    }
+    this.stdoutBuf = '';
+    this.stderrBuf = '';
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WINDOWS_RAW_SPOOLER_ENCODED_CMD],
+      {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: {
+          ...process.env,
+          RETRO_PRINTER_DAEMON: '1',
+          RETRO_RAW_PRINTER_DLL: RAW_PRINTER_DLL_PATH,
+        },
+      },
+    );
+    this.worker = child;
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      this.stdoutBuf += chunk.toString();
+      let nlIdx = this.stdoutBuf.indexOf('\n');
+      while (nlIdx !== -1) {
+        const line = this.stdoutBuf.slice(0, nlIdx).trim();
+        this.stdoutBuf = this.stdoutBuf.slice(nlIdx + 1);
+        if (line && this.pendingJob) {
+          const pending = this.pendingJob;
+          this.pendingJob = null;
+          pending.cleanup();
+          if (line === 'OK') {
+            pending.resolve();
+          } else {
+            const errMsg = line.startsWith('ERR:') ? line.slice(4).trim() : line;
+            pending.reject(new Error(errMsg || 'Windows printer spooler error'));
+          }
+        }
+        nlIdx = this.stdoutBuf.indexOf('\n');
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      this.stderrBuf += chunk.toString();
+    });
+
+    child.stdin?.on('error', (err) => {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED') {
+        return;
+      }
+      if (this.worker === child) {
+        this.resetWorker(err.message);
+      }
+    });
+
+    child.on('error', (err) => {
+      if (this.worker === child) {
+        this.resetWorker(err.message);
+      }
+    });
+
+    child.on('close', (code) => {
+      if (this.worker === child) {
+        const msg =
+          cleanPowerShellStderr(this.stderrBuf) ||
+          (code === 0 ? 'Windows printer spooler worker exited' : `PowerShell spooler exited with code ${code}`);
+        this.resetWorker(msg);
+      }
+    });
+
+    return child;
   }
 
   warmup(): Promise<void> {
@@ -384,80 +514,29 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
     }
 
     return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WINDOWS_RAW_SPOOLER_ENCODED_CMD],
-        {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-          signal,
-          env: {
-            ...process.env,
-            RETRO_PRINTER_NAME: printerName,
-            RETRO_RAW_PRINTER_DLL: RAW_PRINTER_DLL_PATH,
-          },
-        },
-      );
-
+      if (this.pendingJob) {
+        reject(new Error('Print job already in progress'));
+        return;
+      }
+      const child = this.ensureWorker();
+      if (!child.stdin || !child.stdin.writable) {
+        this.resetWorker('Printer spooler stdin is unavailable');
+        reject(new Error('Printer spooler stdin is unavailable'));
+        return;
+      }
       const onAbort = () => {
-        if (!child.killed) {
-          child.kill();
-        }
-        if (!settled) {
-          settled = true;
-          reject(new Error('Print aborted'));
-        }
+        // Kill hung worker so the next queued job gets a fresh spooler process
+        this.resetWorker('Print aborted');
       };
 
       signal?.addEventListener('abort', onAbort, { once: true });
-
       const cleanup = () => {
         signal?.removeEventListener('abort', onAbort);
       };
 
-      let stderr = '';
-      child.stderr.on('data', (chunk: Buffer | string) => {
-        stderr += chunk.toString();
-      });
-
-      child.on('error', (err) => {
-        cleanup();
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
-      });
-
-      child.on('close', (code) => {
-        cleanup();
-        if (settled) {
-          return;
-        }
-        settled = true;
-        if (code === 0) {
-          resolve();
-        } else {
-          const message =
-            cleanPowerShellStderr(stderr) || `PowerShell spooler exited with code ${code}`;
-          reject(new Error(message));
-        }
-      });
-
-      child.stdin.on('error', (err) => {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED') {
-          return;
-        }
-        cleanup();
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
-      });
-
-      child.stdin.write(data.toString('base64'));
-      child.stdin.end();
+      this.pendingJob = { resolve, reject, cleanup };
+      const safeName = printerName.replace(/[\t\r\n]+/g, ' ').trim();
+      child.stdin.write(`${safeName}\t${data.toString('base64')}\n`);
     });
   }
 }
@@ -533,6 +612,10 @@ export class PrintQueue {
     private readonly transport: RawPrintTransport,
     private readonly defaultTimeoutMs = 5000,
   ) {}
+
+  dispose(): void {
+    this.transport.dispose?.();
+  }
 
   enqueueRaw(
     printerName: string,

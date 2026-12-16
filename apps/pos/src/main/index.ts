@@ -4,7 +4,7 @@ import { app, BrowserWindow, dialog, Menu, shell } from 'electron';
 import type Database from 'better-sqlite3';
 import { openDatabase } from './db/connection';
 import { seedDefaultsIfEmpty } from './db/seed';
-import { registerIpcHandlers } from './ipc/handlers';
+import { registerIpcHandlers, unregisterIpcHandlers } from './ipc/handlers';
 import { runBackupNow } from './services/backupService';
 import { getRestaurantSettings } from './services/posQueryService';
 import { createAppUpdateService, type AppUpdateService } from './services/updateService';
@@ -217,6 +217,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('will-quit', () => {
+    unregisterIpcHandlers();
     if (initialBackupTimer) clearTimeout(initialBackupTimer);
     if (backupTimer) clearInterval(backupTimer);
     if (whatsappWorker) {

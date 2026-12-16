@@ -740,7 +740,7 @@ export function SettingsAndMenuView({
     setTestingPrint(true);
     setErrorBanner(null);
     try {
-      const res = await window.posApi.testPrint();
+      const res = await window.posApi.testPrint(form.printer_name.trim() || undefined);
       onPrintResults(res);
       const allOk = res.every((r) => r.ok);
       onStatusMessage(

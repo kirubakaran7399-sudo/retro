@@ -130,7 +130,11 @@ const REGISTERED_CHANNELS = [
   'updates:install',
 ] as const;
 
+let activePrintQueue: PrintQueue | null = null;
+
 export function unregisterIpcHandlers(): void {
+  activePrintQueue?.dispose();
+  activePrintQueue = null;
   for (const ch of REGISTERED_CHANNELS) {
     ipcMain.removeHandler(ch);
   }
@@ -141,6 +145,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
 
   const logoCache = options.logoCache ?? new LogoRasterCache();
   const printQueue = options.printQueue ?? new PrintQueue(createDefaultPrintTransport());
+  activePrintQueue = printQueue;
   const updateService = options.updateService ?? createAppUpdateService();
   const getWindow = options.getWindow ?? (() => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null);
   const menuPhotosDir =
@@ -153,8 +158,11 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     settings: RestaurantSettings,
     label: string,
     payload: Buffer,
+    printerNameOverride?: string,
   ): Promise<PrintJobOutcome> {
-    const res = await printQueue.enqueueRaw(settings.printer_name || 'ATPOS HL-300', payload);
+    const targetPrinter =
+      printerNameOverride?.trim() || settings.printer_name || 'ATPOS HL-300';
+    const res = await printQueue.enqueueRaw(targetPrinter, payload);
     return {
       label,
       ok: res.ok,
@@ -162,6 +170,36 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       error: res.error,
       rawBase64: res.ok ? undefined : payload.toString('base64'),
     };
+  }
+
+  function emitPrintOutcome(outcome: PrintJobOutcome): void {
+    if (outcome.ok) return;
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('print:outcome', outcome);
+    }
+  }
+
+  function dispatchBackgroundPrintJobs(
+    settings: RestaurantSettings,
+    jobs: Array<{ label: string; payload: Buffer }>,
+  ): void {
+    if (jobs.length === 0) return;
+    void (async () => {
+      for (const job of jobs) {
+        try {
+          const outcome = await enqueueEscPos(settings, job.label, job.payload);
+          emitPrintOutcome(outcome);
+        } catch (err) {
+          emitPrintOutcome({
+            label: job.label,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+            rawBase64: job.payload.toString('base64'),
+          });
+        }
+      }
+    })();
   }
 
   function getCachedLogo(settings: RestaurantSettings): Buffer | undefined {
@@ -283,13 +321,15 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       .prepare(`SELECT * FROM kots WHERE order_id = ? AND id > ? ORDER BY id ASC`)
       .all(order.id, beforeMaxKotId) as Kot[];
 
-    const printResults: PrintJobOutcome[] = [];
-    for (const kot of newKots) {
-      const buf = formatKotEscPos(kot, order, settings);
-      printResults.push(await enqueueEscPos(settings, `KOT #${kot.kot_number_daily}`, buf));
-    }
+    dispatchBackgroundPrintJobs(
+      settings,
+      newKots.map((kot) => ({
+        label: `KOT #${kot.kot_number_daily}`,
+        payload: formatKotEscPos(kot, order, settings),
+      })),
+    );
 
-    return { order, printResults };
+    return { order, printResults: [] };
   });
 
   ipcMain.handle(
@@ -311,10 +351,10 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       const { order, cancelKot } = cancelKotItem(db, orderId, orderItemId, newQty, reason, ownerPin);
       const settings = getRestaurantSettings(db);
       const buf = formatKotEscPos(cancelKot, order, settings);
-      const printResults = [
-        await enqueueEscPos(settings, `CANCEL KOT #${cancelKot.kot_number_daily}`, buf),
-      ];
-      return { order, cancelKot, printResults };
+      dispatchBackgroundPrintJobs(settings, [
+        { label: `CANCEL KOT #${cancelKot.kot_number_daily}`, payload: buf },
+      ]);
+      return { order, cancelKot, printResults: [] };
     },
   );
 
@@ -331,39 +371,42 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     const settings = getRestaurantSettings(db);
     const logoRaster = getCachedLogo(settings);
 
-    if (result.outboxItem) {
-      const receiptsDir =
-        options.receiptsDir ??
-        (options.defaultBackupDir
-          ? path.resolve(options.defaultBackupDir, '..', 'receipts')
-          : path.join(app?.getPath?.('userData') ?? process.cwd(), 'receipts'));
-      try {
-        const pdfPath = await buildReceiptPdf(result, settings, receiptsDir);
-        db.prepare(`UPDATE whatsapp_outbox SET pdf_path = ? WHERE id = ?`).run(
-          pdfPath,
-          result.outboxItem.id,
-        );
-        result.outboxItem.pdf_path = pdfPath;
-      } catch (err) {
-        console.error('[POS] Receipt PDF generation failed (worker will retry):', err);
-      }
-      options.triggerWhatsappWorker?.();
-    }
-
-    const printResults: PrintJobOutcome[] = [];
+    const receiptsDir =
+      options.receiptsDir ??
+      (options.defaultBackupDir
+        ? path.resolve(options.defaultBackupDir, '..', 'receipts')
+        : path.join(app?.getPath?.('userData') ?? process.cwd(), 'receipts'));
 
     const newKots = result.kots.filter((k) => k.id > beforeMaxKotId);
-    for (const kot of newKots) {
-      const kotBuf = formatKotEscPos(kot, result.order, settings);
-      printResults.push(await enqueueEscPos(settings, `KOT #${kot.kot_number_daily}`, kotBuf));
+    const printJobs: Array<{ label: string; payload: Buffer }> = [
+      ...newKots.map((kot) => ({
+        label: `KOT #${kot.kot_number_daily}`,
+        payload: formatKotEscPos(kot, result.order, settings),
+      })),
+      {
+        label: `Bill ${result.order.invoice_number ?? result.order.id}`,
+        payload: formatCustomerBillEscPos(result.order, settings, { logoRaster }),
+      },
+    ];
+    dispatchBackgroundPrintJobs(settings, printJobs);
+
+    if (result.outboxItem) {
+      const outboxId = result.outboxItem.id;
+      void (async () => {
+        try {
+          const pdfPath = await buildReceiptPdf(result, settings, receiptsDir);
+          db.prepare(`UPDATE whatsapp_outbox SET pdf_path = ? WHERE id = ?`).run(
+            pdfPath,
+            outboxId,
+          );
+        } catch (err) {
+          console.error('[POS] Receipt PDF generation failed (worker will retry):', err);
+        }
+        options.triggerWhatsappWorker?.();
+      })();
     }
 
-    const billBuf = formatCustomerBillEscPos(result.order, settings, { logoRaster });
-    printResults.push(
-      await enqueueEscPos(settings, `Bill ${result.order.invoice_number ?? result.order.id}`, billBuf),
-    );
-
-    return { result, printResults };
+    return { result, printResults: [] };
   });
 
   ipcMain.handle(
@@ -372,10 +415,10 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       const { order, creditNote } = voidOrderWithCreditNote(db, orderId, reason, restoreStock, ownerPin);
       const settings = getRestaurantSettings(db);
       const cnBuf = formatCreditNoteEscPos(creditNote, order, settings);
-      const printResults = [
-        await enqueueEscPos(settings, `Credit Note ${creditNote.credit_note_number}`, cnBuf),
-      ];
-      return { order, creditNote, printResults };
+      dispatchBackgroundPrintJobs(settings, [
+        { label: `Credit Note ${creditNote.credit_note_number}`, payload: cnBuf },
+      ]);
+      return { order, creditNote, printResults: [] };
     },
   );
 
@@ -460,7 +503,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
         return { csv };
       }
 
-      fs.writeFileSync(res.filePath, csv, 'utf8');
+      fs.writeFileSync(res.filePath, `\uFEFF${csv}`, 'utf8');
       return { csv, savedPath: res.filePath };
     },
   );
@@ -552,7 +595,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     return getWindowsPrinterStatus(targetName, { virtualPreview: options.virtualPreview });
   });
 
-  ipcMain.handle('print:testPrint', async () => {
+  ipcMain.handle('print:testPrint', async (_event, printerName?: string) => {
     const settings = getRestaurantSettings(db);
     const nowIso = new Date().toISOString();
     const sampleOrder: OrderWithItems = {
@@ -661,12 +704,13 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     };
 
     const billBuf = formatCustomerBillEscPos(sampleOrder, settings, {
+      isTest: true,
       logoRaster: getCachedLogo(settings),
     });
-    const kotBuf = formatKotEscPos(sampleKot, sampleOrder, settings);
+    const kotBuf = formatKotEscPos(sampleKot, sampleOrder, settings, { isTest: true });
 
-    const billOutcome = await enqueueEscPos(settings, 'Test Bill', billBuf);
-    const kotOutcome = await enqueueEscPos(settings, 'Test KOT', kotBuf);
+    const billOutcome = await enqueueEscPos(settings, 'Test Bill', billBuf, printerName);
+    const kotOutcome = await enqueueEscPos(settings, 'Test KOT', kotBuf, printerName);
     return [billOutcome, kotOutcome];
   });
 

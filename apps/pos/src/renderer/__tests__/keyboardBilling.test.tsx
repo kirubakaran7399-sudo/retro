@@ -269,6 +269,7 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
       { label: 'Test KOT', ok: true },
     ]),
     retryPrint: vi.fn(async () => ({ label: 'Retry', ok: true })),
+    onPrintOutcome: vi.fn(() => () => undefined),
     retryWhatsappReceipt: vi.fn(async (outboxId: number) => ({
       id: outboxId,
       order_id: 1,

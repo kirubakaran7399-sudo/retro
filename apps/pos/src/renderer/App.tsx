@@ -177,6 +177,13 @@ export default function App() {
   }, [statusMessage]);
 
   useEffect(() => {
+    if (typeof window.posApi.onPrintOutcome !== 'function') return;
+    return window.posApi.onPrintOutcome((outcome) => {
+      handlePrintResults([outcome]);
+    });
+  }, []);
+
+  useEffect(() => {
     if (!drawerOpen) return;
     drawerCloseBtnRef.current?.focus();
     const handleKeyDown = (e: KeyboardEvent) => {

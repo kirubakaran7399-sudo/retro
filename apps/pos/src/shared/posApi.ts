@@ -298,8 +298,9 @@ export interface PosApi {
   reprintCreditNote(orderId: number): Promise<PrintJobOutcome[]>;
   printDailyZReport(businessDate: string, ownerPin: string): Promise<PrintJobOutcome[]>;
   getPrinterStatus(printerName?: string): Promise<PrinterStatusDto>;
-  testPrint(): Promise<PrintJobOutcome[]>;
+  testPrint(printerName?: string): Promise<PrintJobOutcome[]>;
   retryPrint(rawBase64: string, label: string): Promise<PrintJobOutcome>;
+  onPrintOutcome(callback: (outcome: PrintJobOutcome) => void): () => void;
   retryWhatsappReceipt(outboxId: number): Promise<WhatsappOutboxItem>;
 
   selectFolder(defaultPath?: string): Promise<string | null>;

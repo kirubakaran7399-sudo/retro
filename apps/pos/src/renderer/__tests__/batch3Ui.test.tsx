@@ -236,6 +236,7 @@ function installApi(overrides: Partial<PosApi> = {}): PosApi {
     reprintKot: vi.fn(async () => []),
     reprintCreditNote: vi.fn(async () => []),
     retryPrint: vi.fn(async () => ({ label: 'Retry', ok: true })),
+    onPrintOutcome: vi.fn(() => () => undefined),
     retryWhatsappReceipt: vi.fn(async () => ({} as never)),
     selectFolder: vi.fn(async () => null),
     lookupCustomerByPhone: vi.fn(async () => null),

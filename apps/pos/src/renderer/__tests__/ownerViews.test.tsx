@@ -226,6 +226,7 @@ function installPosApi(overrides: Record<string, unknown> = {}) {
       detail: 'Spooler online',
     })),
     testPrint: vi.fn(async () => [{ label: 'Test Bill', ok: true }]),
+    onPrintOutcome: vi.fn(() => () => undefined),
     listRecentOrders: vi.fn(async () => [] as OrderHistoryEntry[]),
     voidOrderWithCreditNote: vi.fn(async () => ({})),
     reprintCreditNote: vi.fn(async () => [{ label: 'Credit Note', ok: true }]),

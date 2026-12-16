@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { PosApi } from '../shared/posApi';
+import type { PosApi, PrintJobOutcome } from '../shared/posApi';
 
 const posApi: PosApi = {
   verifyPin: (pin) => ipcRenderer.invoke('auth:verifyPin', pin),
@@ -67,8 +67,13 @@ const posApi: PosApi = {
   printDailyZReport: (businessDate, ownerPin) =>
     ipcRenderer.invoke('print:dailyZReport', businessDate, ownerPin),
   getPrinterStatus: (printerName) => ipcRenderer.invoke('print:getPrinterStatus', printerName),
-  testPrint: () => ipcRenderer.invoke('print:testPrint'),
+  testPrint: (printerName) => ipcRenderer.invoke('print:testPrint', printerName),
   retryPrint: (rawBase64, label) => ipcRenderer.invoke('print:retry', rawBase64, label),
+  onPrintOutcome: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, outcome: PrintJobOutcome) => callback(outcome);
+    ipcRenderer.on('print:outcome', listener);
+    return () => ipcRenderer.removeListener('print:outcome', listener);
+  },
   retryWhatsappReceipt: (outboxId) => ipcRenderer.invoke('whatsapp:retry', outboxId),
 
   selectFolder: (defaultPath) => ipcRenderer.invoke('dialog:selectFolder', defaultPath),

@@ -987,4 +987,35 @@ describe('windowsSpooler PrintQueue', () => {
       '+ FullyQualifiedErrorId : Win32Exception';
     expect(cleanPowerShellStderr(raw)).toBe('The printer name is invalid.');
   });
+
+  it('marks test bill and test KOT with clear TEST PRINT banners instead of TAX INVOICE', () => {
+    const order = makeOrder();
+    const settings = makeSettings();
+    const billText = extractPrintableLines(
+      formatCustomerBillEscPos(order, settings, { isTest: true }),
+    ).join('\n');
+    expect(billText).toContain('*** TEST PRINT - NOT A BILL ***');
+    expect(billText).toContain('TEST RECEIPT');
+    expect(billText).not.toContain('TAX INVOICE');
+
+    const kotText = extractPrintableLines(
+      formatKotEscPos(
+        {
+          id: 0,
+          order_id: 0,
+          kot_number_daily: 1,
+          business_date: '2026-12-13',
+          kot_type: 'ORDER',
+          cancel_reason: null,
+          approved_by_staff_id: null,
+          items_json: '[]',
+          printed_at: '2026-12-13T10:00:00.000Z',
+        },
+        order,
+        settings,
+        { isTest: true },
+      ),
+    ).join('\n');
+    expect(kotText).toContain('*** TEST KOT - NOT FOR KITCHEN ***');
+  });
 });
