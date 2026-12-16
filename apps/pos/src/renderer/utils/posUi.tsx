@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
+  ['PIN_RATE_LIMITED', 'Too many incorrect PIN attempts. Please wait 30 seconds before trying again.'],
   ['INVALID_OWNER_PIN', 'Incorrect Owner PIN. Please check the PIN and try again.'],
   ['INVALID_PIN', 'Incorrect staff PIN. Please check the digits and try again.'],
   [
@@ -13,15 +14,27 @@ const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
     'That short code is already used by another menu item. Choose a unique short code or clear it.',
   ],
   [
-    'DUPLICATE_MENU_ITEM',
+    'MENU_ITEM_ALREADY_EXISTS',
     'A menu item with that name already exists in this category.',
+  ],
+  [
+    'CATEGORY_ALREADY_EXISTS',
+    'A category with that name already exists.',
+  ],
+  [
+    'VARIANT_ALREADY_EXISTS',
+    'A variant with that name already exists for this item.',
+  ],
+  [
+    'ADDON_ALREADY_EXISTS',
+    'An add-on with that name already exists.',
   ],
   ['ORDER_ALREADY_SETTLED', 'This order has already been paid and closed.'],
   [
     'OWNER_PIN_REQUIRED_FOR_DISCOUNT',
     'Owner PIN is required to apply or increase a discount.',
   ],
-  ['AGGREGATOR_ID_INVALID', 'Enter the 4-digit Swiggy or Zomato order code (0000-9999).'],
+  ['INVALID_AGGREGATOR_ID', 'Enter the 4-digit Swiggy or Zomato order code (0000-9999).'],
   ['CANNOT_MOVE_OR_MERGE_PAID', 'Settled orders cannot be moved or merged between tables.'],
   ['INSUFFICIENT_STOCK', 'Not enough stock is available for this deduction.'],
 ];

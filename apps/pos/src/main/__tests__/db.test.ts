@@ -21,6 +21,7 @@ import {
   updateRestaurantSettings,
   uploadMenuItemPhoto,
   upsertAddon,
+  upsertCategory,
   upsertMenuItem,
   upsertMenuItemVariant,
 } from '../services/posQueryService';
@@ -674,30 +675,55 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       expect(removed.photo_path).toBeNull();
       expect(getMenuPhotoDataUrl(croppedUpload.photo_path!, photosDir)).toBeNull();
 
-      // Case-insensitive create-path upsert updates existing item instead of creating duplicate
+      // Case-insensitive create-path rejects duplicates instead of silently overwriting
       const beforeCount = (
         db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items WHERE category_id = ?`).get(vegBurger.category_id) as {
           cnt: number;
         }
       ).cnt;
-      const caseUpdated = upsertMenuItem(db, {
-        categoryId: vegBurger.category_id,
-        name: '  classic veg burger  ',
-        dineInPricePaise: 11500,
-        takeawayPricePaise: 11500,
-        swiggyPricePaise: 11500,
-        zomatoPricePaise: 11500,
-        isAvailable: true,
-        ownerPin: '1234',
-      });
+      expect(() =>
+        upsertMenuItem(db, {
+          categoryId: vegBurger.category_id,
+          name: '  classic veg burger  ',
+          dineInPricePaise: 11500,
+          takeawayPricePaise: 11500,
+          swiggyPricePaise: 11500,
+          zomatoPricePaise: 11500,
+          isAvailable: true,
+          ownerPin: '1234',
+        }),
+      ).toThrow('MENU_ITEM_ALREADY_EXISTS');
       const afterCount = (
         db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items WHERE category_id = ?`).get(vegBurger.category_id) as {
           cnt: number;
         }
       ).cnt;
-      expect(caseUpdated.id).toBe(vegBurger.id);
-      expect(caseUpdated.dine_in_price_paise).toBe(11500);
       expect(afterCount).toBe(beforeCount);
+
+      expect(() =>
+        upsertCategory(db, {
+          name: `  ${catalog.categories[0].name.toLowerCase()}  `,
+          ownerPin: '1234',
+        }),
+      ).toThrow('CATEGORY_ALREADY_EXISTS');
+
+      expect(() =>
+        upsertMenuItemVariant(db, {
+          menuItemId: club.id,
+          name: `  ${club.variants[0].name.toLowerCase()}  `,
+          dineInPricePaise: 15000,
+          ownerPin: '1234',
+        }),
+      ).toThrow('VARIANT_ALREADY_EXISTS');
+
+      expect(() =>
+        upsertAddon(db, {
+          name: `  ${catalog.addons[0].name.toLowerCase()}  `,
+          pricePaise: 2500,
+          isGlobal: true,
+          ownerPin: '1234',
+        }),
+      ).toThrow('ADDON_ALREADY_EXISTS');
 
       // Raw SQL insert with differing case/whitespace in same category is blocked by schema unique index
       expect(() =>

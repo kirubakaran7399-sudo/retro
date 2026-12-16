@@ -130,8 +130,8 @@ export function updateRestaurantSettings(
   patch: Partial<Record<keyof RestaurantSettings, string>>,
   ownerPin: string,
 ): RestaurantSettings {
+  requireOwner(db, ownerPin);
   const tx = db.transaction(() => {
-    requireOwner(db, ownerPin);
     if (patch.restaurant_name !== undefined && !patch.restaurant_name.trim()) {
       throw new Error('RESTAURANT_NAME_REQUIRED');
     }
@@ -272,14 +272,20 @@ export function upsertCategory(
   db: Database.Database,
   input: { id?: number; name: string; sortOrder?: number; ownerPin: string },
 ): Category {
+  requireOwner(db, input.ownerPin);
   const tx = db.transaction(() => {
-    requireOwner(db, input.ownerPin);
     const trimmed = input.name.trim();
     if (!trimmed) {
       throw new Error('CATEGORY_NAME_REQUIRED');
     }
 
     if (input.id !== undefined) {
+      const dup = db
+        .prepare(`SELECT id FROM categories WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ?`)
+        .get(trimmed, input.id) as { id: number } | undefined;
+      if (dup) {
+        throw new Error(`CATEGORY_ALREADY_EXISTS: ${trimmed}`);
+      }
       const row = db
         .prepare(
           `UPDATE categories
@@ -294,13 +300,17 @@ export function upsertCategory(
       return { ...row, is_active: row.is_active === 1 };
     }
 
+    const dup = db
+      .prepare(`SELECT id FROM categories WHERE LOWER(TRIM(name)) = LOWER(?)`)
+      .get(trimmed) as { id: number } | undefined;
+    if (dup) {
+      throw new Error(`CATEGORY_ALREADY_EXISTS: ${trimmed}`);
+    }
+
     const row = db
       .prepare(
         `INSERT INTO categories (name, sort_order, is_active)
          VALUES (?, ?, 1)
-         ON CONFLICT(name) DO UPDATE SET
-           sort_order = COALESCE(excluded.sort_order, categories.sort_order),
-           is_active = 1
          RETURNING id, name, sort_order, is_active`,
       )
       .get(trimmed, input.sortOrder ?? 99) as CategoryRow;
@@ -329,8 +339,8 @@ function mapMenuItemRow(row: MenuItemRow): MenuItem {
 }
 
 export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInputDto): MenuItem {
+  requireOwner(db, input.ownerPin);
   const tx = db.transaction(() => {
-    requireOwner(db, input.ownerPin);
     const name = input.name.trim();
     if (!name) {
       throw new Error('MENU_ITEM_NAME_REQUIRED');
@@ -351,20 +361,16 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
       if (dupName) {
         throw new Error(`MENU_ITEM_ALREADY_EXISTS: ${name}`);
       }
+    } else {
+      const dupName = db
+        .prepare(`SELECT id FROM menu_items WHERE category_id = ? AND LOWER(TRIM(name)) = LOWER(?)`)
+        .get(input.categoryId, name) as { id: number } | undefined;
+      if (dupName) {
+        throw new Error(`MENU_ITEM_ALREADY_EXISTS: ${name}`);
+      }
     }
 
-    const existingByName =
-      input.id === undefined
-        ? (db
-            .prepare(
-              `SELECT id, is_veg, photo_path FROM menu_items WHERE category_id = ? AND LOWER(TRIM(name)) = LOWER(?)`,
-            )
-            .get(input.categoryId, name) as
-            | { id: number; is_veg: number; photo_path: string | null }
-            | undefined)
-        : undefined;
-
-    const conflictTargetId = input.id ?? existingByName?.id ?? -1;
+    const conflictTargetId = input.id ?? -1;
 
     if (shortCode) {
       const clash = db
@@ -413,31 +419,6 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
       if (!row) {
         throw new Error(`MENU_ITEM_NOT_FOUND: ${input.id}`);
       }
-    } else if (existingByName) {
-      const nextIsVeg = input.isVeg === undefined ? existingByName.is_veg : input.isVeg ? 1 : 0;
-      const nextPhotoPath = input.photoPath === undefined ? existingByName.photo_path : input.photoPath;
-      row = db
-        .prepare(
-          `UPDATE menu_items
-           SET short_code = ?,
-               dine_in_price_paise = ?, takeaway_price_paise = ?,
-               swiggy_price_paise = ?, zomato_price_paise = ?,
-               stock_item_id = ?, is_available = ?, is_veg = ?, photo_path = ?
-           WHERE id = ?
-           RETURNING *`,
-        )
-        .get(
-          shortCode,
-          dineIn,
-          takeaway,
-          swiggy,
-          zomato,
-          stockItemId,
-          isAvailable,
-          nextIsVeg,
-          nextPhotoPath,
-          existingByName.id,
-        ) as MenuItemRow;
     } else {
       const isVegVal = input.isVeg === false ? 0 : 1;
       const photoPathVal = input.photoPath ?? null;
@@ -480,8 +461,8 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
 }
 
 export function upsertMenuItemVariant(db: Database.Database, input: UpsertVariantInputDto): MenuItemVariant {
+  requireOwner(db, input.ownerPin);
   const tx = db.transaction(() => {
-    requireOwner(db, input.ownerPin);
     const name = input.name.trim();
     if (!name) {
       throw new Error('VARIANT_NAME_REQUIRED');
@@ -518,19 +499,19 @@ export function upsertMenuItemVariant(db: Database.Database, input: UpsertVarian
         throw new Error(`VARIANT_NOT_FOUND: ${input.id}`);
       }
     } else {
+      const dup = db
+        .prepare(`SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND LOWER(TRIM(name)) = LOWER(?)`)
+        .get(input.menuItemId, name) as { id: number } | undefined;
+      if (dup) {
+        throw new Error(`VARIANT_ALREADY_EXISTS: ${name}`);
+      }
+
       row = db
         .prepare(
           `INSERT INTO menu_item_variants (
              menu_item_id, name, dine_in_price_paise, takeaway_price_paise,
              swiggy_price_paise, zomato_price_paise, stock_item_id, sort_order, is_active
            ) VALUES (?, ?, ?, ?, ?, ?, ?, 99, ?)
-           ON CONFLICT(menu_item_id, name) DO UPDATE SET
-             dine_in_price_paise = excluded.dine_in_price_paise,
-             takeaway_price_paise = excluded.takeaway_price_paise,
-             swiggy_price_paise = excluded.swiggy_price_paise,
-             zomato_price_paise = excluded.zomato_price_paise,
-             stock_item_id = excluded.stock_item_id,
-             is_active = excluded.is_active
            RETURNING *`,
         )
         .get(input.menuItemId, name, dineIn, takeaway, swiggy, zomato, stockItemId, isActive) as VariantRow;
@@ -555,8 +536,8 @@ export function upsertMenuItemVariant(db: Database.Database, input: UpsertVarian
 }
 
 export function upsertAddon(db: Database.Database, input: UpsertAddonInputDto): Addon {
+  requireOwner(db, input.ownerPin);
   const tx = db.transaction(() => {
-    requireOwner(db, input.ownerPin);
     const name = input.name.trim();
     if (!name) {
       throw new Error('ADDON_NAME_REQUIRED');
@@ -587,15 +568,17 @@ export function upsertAddon(db: Database.Database, input: UpsertAddonInputDto): 
         throw new Error(`ADDON_NOT_FOUND: ${input.id}`);
       }
     } else {
+      const dup = db
+        .prepare(`SELECT id FROM addons WHERE LOWER(TRIM(name)) = LOWER(?)`)
+        .get(name) as { id: number } | undefined;
+      if (dup) {
+        throw new Error(`ADDON_ALREADY_EXISTS: ${name}`);
+      }
+
       row = db
         .prepare(
           `INSERT INTO addons (name, price_paise, stock_item_id, is_global, is_active, sort_order)
            VALUES (?, ?, ?, ?, ?, 99)
-           ON CONFLICT(name) DO UPDATE SET
-             price_paise = excluded.price_paise,
-             stock_item_id = excluded.stock_item_id,
-             is_global = excluded.is_global,
-             is_active = excluded.is_active
            RETURNING *`,
         )
         .get(name, pricePaise, stockItemId, isGlobal, isActive) as AddonRow;
