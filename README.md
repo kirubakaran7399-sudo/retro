@@ -8,10 +8,11 @@ Offline-first Windows Desktop Point of Sale (POS) built with Electron, React, Ty
 
 Download the latest release from **[GitHub Releases](https://github.com/kirubakaran7399-sudo/retro/releases/latest)**:
 
-1. **Standard Installer (Recommended — includes Auto-Updates):** Download **`The-Retro-Cafeteria-POS-Setup-0.1.2.exe`** (or the latest `Setup` `.exe` asset).
-   - Double-click to install, create Desktop and Start Menu shortcuts, register in Windows Apps & Features, and receive automatic background updates when online.
-2. **Portable Version (Manual Updates Only):** Download **`The-Retro-Cafeteria-POS-Portable-0.1.2.exe`**.
-   - Save it to any folder or USB drive and double-click to run directly.
+1. **One-Click Installer (`v0.1.3` — includes Auto-Updates):** Download **`The-Retro-Cafeteria-POS-Setup-0.1.3.exe`** (the single Setup `.exe` asset).
+   - **1-Click Install:** Double-click to install per-user (no administrator/UAC prompt needed), create Desktop and Start Menu shortcuts, launch automatically after installation, and receive automatic background updates when online.
+   - **1-Click Uninstall (Data Safe):** Uninstall anytime in 1 click via **Windows Settings → Apps → Installed apps → The Retro Cafeteria POS**. Uninstalling removes only the application — your local database, bills, GST reports, backups, and product photos in `%APPDATA%\@retro\pos\` remain untouched.
+
+> **Upgrading from `v0.1.2` (All-Users Install):** If you previously installed `v0.1.2` system-wide ("All Users"), uninstall `v0.1.2` once from **Windows Settings → Apps** before running the `v0.1.3` Setup `.exe`. Your shop data in `%APPDATA%\@retro\pos\` will be preserved.
 
 > **Windows SmartScreen Note:** Because this open-source build is not commercially code-signed, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info** → **Run anyway**.
 
@@ -57,7 +58,7 @@ On first launch, the app automatically creates a local database in `%APPDATA%\@r
 
 - **Background Check & Download:** Installed Setup builds (`v0.1.1+`) quietly check GitHub Releases for newer versions 15 seconds after startup and every 6 hours when online (never interrupting offline billing).
 - **Owner-Only Control:** Open **Settings & Menu** (Owner PIN) → **Backups → App Updates** to see the current version, run **Check for Updates**, or click **Restart & Install Update** once a download completes. Shop orders, menu, photos, and settings in `%APPDATA%\@retro\pos\` stay untouched across updates.
-- **Publishing Future Updates (Developers):** Bump `"version"` in `apps/pos/package.json`, commit to `main`, and push a version tag (e.g. `git tag v0.1.2 && git push origin main v0.1.2`). GitHub Actions automatically tests, builds the `.exe` installers + `latest.yml`, and publishes the Release.
+- **Publishing Future Updates (Developers):** Bump `"version"` in `apps/pos/package.json`, commit to `main`, and push a version tag (e.g. `git tag v0.1.3 && git push origin main v0.1.3`). GitHub Actions automatically tests, builds the Setup `.exe` installer + `latest.yml`, and publishes the Release.
 
 ---
 
@@ -85,7 +86,7 @@ On first launch, the app automatically creates a local database in `%APPDATA%\@r
 ### Prerequisites
 
 - **Node.js 20+** and **npm**
-- **Windows 10/11** (for `electron-builder` NSIS/Portable builds and Windows Raw Print Spooler)
+- **Windows 10/11** (for `electron-builder` NSIS builds and Windows Raw Print Spooler)
 - Build tools for native `better-sqlite3` if rebuilding from source
 
 ### Commands
@@ -107,7 +108,7 @@ npm --workspace=@retro/pos run build
 npx --yes @electron/rebuild -f -w better-sqlite3 -v 33.4.11
 npm --workspace=@retro/pos run dev
 
-# Build Windows Setup (.exe) + Portable (.exe) into release/
+# Build Windows Setup (.exe) into release/
 npm --workspace=@retro/pos run package:win
 ```
 

@@ -1,6 +1,6 @@
 {
   "name": "@retro/pos",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Offline-first Windows Desktop POS for The Retro Cafeteria",
   "author": "The Retro Cafeteria",
   "private": true,
@@ -9,8 +9,8 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "package:win": "electron-vite build && electron-builder --win nsis portable",
-    "release:win": "electron-vite build && electron-builder --win nsis portable --publish always",
+    "package:win": "electron-vite build && electron-builder --win nsis",
+    "release:win": "electron-vite build && electron-builder --win nsis --publish always",
     "test": "vitest run"
   },
   "build": {
@@ -53,26 +53,20 @@
           "arch": [
             "x64"
           ]
-        },
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
         }
       ],
       "icon": "build/icon.ico"
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "The Retro Cafeteria POS",
+      "uninstallDisplayName": "The Retro Cafeteria POS",
       "artifactName": "The-Retro-Cafeteria-POS-Setup-${version}.${ext}"
-    },
-    "portable": {
-      "artifactName": "The-Retro-Cafeteria-POS-Portable-${version}.${ext}"
     }
   },
   "dependencies": {
