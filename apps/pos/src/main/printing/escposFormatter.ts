@@ -406,6 +406,10 @@ export function validateLogoBmp(bmpPath: string): ValidateLogoBmpResult {
   try {
     const buf = fs.readFileSync(resolved);
     encodeMonochromeBmpToEscPos(buf);
+    const bpp = buf.readUInt16LE(28);
+    if (bpp !== 1) {
+      return { ok: false, error: `Logo BMP must be 1-bit monochrome (got ${bpp}-bit)` };
+    }
     return {
       ok: true,
       width: buf.readInt32LE(18),

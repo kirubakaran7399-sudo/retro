@@ -22,5 +22,11 @@ describe('humanizePosError (m1)', () => {
     expect(humanizePosError(new Error('INVALID_AGGREGATOR_ID'), 'Fallback')).toBe(
       'Enter the 4-digit Swiggy or Zomato order code (0000-9999).',
     );
+    expect(humanizePosError(new Error('PIN_ALREADY_IN_USE'), 'Fallback')).toContain(
+      'already assigned to another active staff account',
+    );
+    expect(humanizePosError(new Error('POSITIVE_PRICE_REQUIRED'), 'Fallback')).toContain(
+      'at least one positive price',
+    );
   });
 });

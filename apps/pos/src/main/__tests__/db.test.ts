@@ -664,6 +664,20 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
         updateRestaurantSettings(db, { logo_path: path.join(path.dirname(legacyPath), 'missing-logo.bmp') }, '1234'),
       ).toThrow('INVALID_LOGO_BMP');
 
+      // BO-m4: Non-variant menu item with 0 across all 4 channel prices is rejected
+      expect(() =>
+        upsertMenuItem(db, {
+          categoryId: vegBurger.category_id,
+          name: 'Zero Price Item',
+          dineInPricePaise: 0,
+          takeawayPricePaise: 0,
+          swiggyPricePaise: 0,
+          zomatoPricePaise: 0,
+          isAvailable: true,
+          ownerPin: '1234',
+        }),
+      ).toThrow('POSITIVE_PRICE_REQUIRED');
+
       // Photo upload, rapid re-upload (same-ms safety), data URL read, and removal
       const photoSrcDir = path.dirname(legacyPath);
       const srcPng = path.join(photoSrcDir, 'burger.png');

@@ -3,6 +3,8 @@ import { AlertTriangle, X } from 'lucide-react';
 
 const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
   ['PIN_RATE_LIMITED', 'Too many incorrect PIN attempts. Please wait 30 seconds before trying again.'],
+  ['PIN_ALREADY_IN_USE', 'That PIN is already assigned to another active staff account. Choose a different PIN.'],
+  ['INVALID_PIN_FORMAT', 'PIN must be 4 to 8 digits.'],
   ['INVALID_OWNER_PIN', 'Incorrect Owner PIN. Please check the PIN and try again.'],
   ['INVALID_PIN', 'Incorrect staff PIN. Please check the digits and try again.'],
   [
@@ -38,6 +40,7 @@ const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
   ['CANNOT_MOVE_OR_MERGE_PAID', 'Settled orders cannot be moved or merged between tables.'],
   ['INSUFFICIENT_STOCK', 'Not enough stock is available for this deduction.'],
   ['INVALID_LOGO_BMP', 'Logo must be an existing uncompressed 1-bit monochrome (.bmp) file (max 576px wide).'],
+  ['POSITIVE_PRICE_REQUIRED', 'Enter at least one positive price for non-variant items.'],
 ];
 
 /** Converts Electron IPC wrapper strings and internal error codes into plain POS copy. */

@@ -360,6 +360,22 @@ export function upsertMenuItem(db: Database.Database, input: UpsertMenuItemInput
     const takeaway = assertValidPaise(input.takeawayPricePaise, 'takeawayPricePaise');
     const swiggy = assertValidPaise(input.swiggyPricePaise, 'swiggyPricePaise');
     const zomato = assertValidPaise(input.zomatoPricePaise, 'zomatoPricePaise');
+    const existingRowForVariants =
+      input.id !== undefined
+        ? (db.prepare(`SELECT has_variants FROM menu_items WHERE id = ?`).get(input.id) as
+            | { has_variants: number }
+            | undefined)
+        : undefined;
+    if (
+      (!existingRowForVariants || existingRowForVariants.has_variants === 0) &&
+      dineIn === 0 &&
+      takeaway === 0 &&
+      swiggy === 0 &&
+      zomato === 0
+    ) {
+      throw new Error('POSITIVE_PRICE_REQUIRED');
+    }
+
     const shortCode = input.shortCode?.trim() ? input.shortCode.trim().toUpperCase() : null;
     const stockItemId = input.stockItemId ?? null;
     const isAvailable = input.isAvailable ? 1 : 0;

@@ -825,6 +825,14 @@ describe('windowsSpooler PrintQueue', () => {
     expect(validateLogoBmp(invalidBmp).ok).toBe(false);
     expect(validateLogoBmp(path.join(dir, 'missing.bmp')).ok).toBe(false);
 
+    // M6: 24-bit BMP is rejected by validateLogoBmp (requires 1-bit monochrome)
+    const bmp24Path = path.join(dir, 'test-24bit.bmp');
+    fs.writeFileSync(bmp24Path, build24BitBmp(8, 2, new Set(['0,0'])));
+    expect(validateLogoBmp(bmp24Path)).toEqual({
+      ok: false,
+      error: 'Logo BMP must be 1-bit monochrome (got 24-bit)',
+    });
+
     const virtualStatus = await getWindowsPrinterStatus('ATPOS HL-300', { virtualPreview: true });
     expect(virtualStatus.status).toBe('VIRTUAL_PREVIEW');
   });
