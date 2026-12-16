@@ -2358,8 +2358,8 @@ export function SettingsAndMenuView({
               </div>
               {form.currency_symbol === '₹' && (
                 <p className="mt-1.5 rounded-lg border border-[#D98A1F]/40 bg-[#D98A1F]/10 px-2.5 py-1.5 text-[11px] text-[#2B1E16]">
-                  80mm thermal &amp; PDF receipts automatically print <strong>Rs.</strong> when ₹ is
-                  selected so amounts stay sharp and aligned; the POS screen always displays ₹.
+                  80mm thermal receipts print <strong>₹</strong> using a custom ESC/POS glyph; PDF
+                  receipts print <strong>Rs.</strong> and the POS screen displays ₹.
                 </p>
               )}
             </div>

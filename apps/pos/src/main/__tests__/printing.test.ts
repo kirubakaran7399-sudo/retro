@@ -170,6 +170,16 @@ function extractPrintableLinesWithWidth(buf: Buffer): Array<{ text: string; maxC
       if (cmd === 0x40) {
         activeMaxCols = 48;
         i += 2;
+      } else if (cmd === 0x26) {
+        const yBytes = buf[i + 2];
+        const c1 = buf[i + 3];
+        const c2 = buf[i + 4];
+        let pos = i + 5;
+        for (let c = c1; c <= c2; c += 1) {
+          const xCols = buf[pos] ?? 0;
+          pos += 1 + yBytes * xCols;
+        }
+        i = pos;
       } else {
         i += 3;
       }
@@ -452,11 +462,15 @@ describe('escposFormatter', () => {
     expect(text).toContain('UPI');
   });
 
-  it('sanitizes ₹ currency symbol to Rs. on thermal ESC/POS and formats PROFORMA / ESTIMATE bill variant', () => {
+  it('encodes ₹ via ESC & custom 12x24 glyph (no raw UTF-8 Γé╣) and formats PROFORMA / ESTIMATE bill variant', () => {
     const order = makeOrder();
     const settings = makeSettings({ currency_symbol: '₹' });
 
     const buf = formatCustomerBillEscPos(order, settings, { isProforma: true });
+    expect(buf.includes(Buffer.from([0x1b, 0x26, 0x03, 0x7e, 0x7e, 0x0c]))).toBe(true);
+    expect(buf.includes(Buffer.from([0x1b, 0x25, 0x01]))).toBe(true);
+    expect(buf.includes(Buffer.from([0xe2, 0x82, 0xb9]))).toBe(false);
+
     const lines = extractPrintableLines(buf);
     for (const line of lines) {
       expect(line.length).toBeLessThanOrEqual(48);
@@ -465,7 +479,7 @@ describe('escposFormatter', () => {
 
     expect(text).toContain('*** PROFORMA / ESTIMATE ***');
     expect(text).toContain('NOT A TAX INVOICE');
-    expect(text).toContain('Rs.420.00');
+    expect(text).toContain('~420.00');
     expect(text).not.toContain('₹');
     expect(buf.subarray(-4)).toEqual(Buffer.from([0x1d, 0x56, 0x42, 0x00]));
   });

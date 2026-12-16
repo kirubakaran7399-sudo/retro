@@ -15,6 +15,24 @@ const DOUBLE_SIZE_LINE_WIDTH = 24;
 const MAX_RASTER_WIDTH_PX = 576;
 
 const ESC_INIT = Buffer.from([0x1b, 0x40]);
+const ESC_SELECT_USER_CHARSET = Buffer.from([0x1b, 0x25, 0x01]);
+const RUPEE_USER_CHAR = '~';
+// 12x24 Font A dot pattern for '₹' mapped to ASCII 0x7E ('~') via ESC & (3 bytes/col, MSB=top)
+const ESC_DEFINE_RUPEE_CHAR = Buffer.from([
+  0x1b, 0x26, 0x03, 0x7e, 0x7e, 0x0c,
+  0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00,
+  0x0c, 0xcc, 0x00,
+  0x0c, 0xce, 0x00,
+  0x0c, 0xcf, 0x00,
+  0x0c, 0xcd, 0x80,
+  0x0e, 0xd8, 0xc0,
+  0x0f, 0xf8, 0x60,
+  0x0d, 0xe0, 0x30,
+  0x0c, 0xc0, 0x18,
+  0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00,
+]);
 const ALIGN_LEFT = Buffer.from([0x1b, 0x61, 0x00]);
 const ALIGN_CENTER = Buffer.from([0x1b, 0x61, 0x01]);
 const BOLD_ON = Buffer.from([0x1b, 0x45, 0x01]);
@@ -121,6 +139,13 @@ export function wrapText(text: string, maxWidth = LINE_WIDTH): string[] {
 class EscPosBuilder {
   private readonly chunks: Buffer[] = [ESC_INIT];
   private lineWidth = LINE_WIDTH;
+  private useCustomRupee = false;
+
+  enableCustomRupeeGlyph(): this {
+    this.useCustomRupee = true;
+    this.chunks.push(ESC_DEFINE_RUPEE_CHAR, ESC_SELECT_USER_CHARSET);
+    return this;
+  }
 
   alignLeft(): this {
     this.chunks.push(ALIGN_LEFT);
@@ -152,7 +177,10 @@ class EscPosBuilder {
 
   line(text = ''): this {
     const safe = text.length > this.lineWidth ? wrapText(text, this.lineWidth).join('\n') : text;
-    this.chunks.push(Buffer.from(`${safe}\n`, 'utf8'));
+    const encoded = this.useCustomRupee
+      ? safe.replace(/~/g, '-').replace(/₹/g, RUPEE_USER_CHAR)
+      : safe;
+    this.chunks.push(Buffer.from(`${encoded}\n`, 'utf8'));
     return this;
   }
 
@@ -492,8 +520,11 @@ function appendOrderItemsSection(
  */
 function safeThermalCurrencySymbol(symbol: string | undefined): string {
   const trimmed = (symbol ?? '').trim();
-  // 80mm ESC/POS printers default to CP437 and garble/overflow multi-byte UTF-8 ₹ (Γé╣)
-  if (!trimmed || trimmed === '₹' || /[^\x20-\x7e]/.test(trimmed)) {
+  if (trimmed === '₹') {
+    return '₹';
+  }
+  // 80mm ESC/POS printers default to CP437 and garble/overflow other non-ASCII symbols
+  if (!trimmed || /[^\x20-\x7e]/.test(trimmed)) {
     return 'Rs.';
   }
   return trimmed;
@@ -506,6 +537,9 @@ export function formatCustomerBillEscPos(
 ): Buffer {
   const sym = safeThermalCurrencySymbol(settings.currency_symbol);
   const b = new EscPosBuilder();
+  if (sym === '₹') {
+    b.enableCustomRupeeGlyph();
+  }
 
   if (options.logoRaster && options.logoRaster.length > 0) {
     b.alignCenter().raw(options.logoRaster).line();
@@ -693,6 +727,9 @@ export function formatCreditNoteEscPos(
 ): Buffer {
   const sym = safeThermalCurrencySymbol(settings.currency_symbol);
   const b = new EscPosBuilder();
+  if (sym === '₹') {
+    b.enableCustomRupeeGlyph();
+  }
 
   appendRestaurantHeader(b, settings);
   b.divider('=');
@@ -735,6 +772,9 @@ export function formatDailyZReportEscPos(
 ): Buffer {
   const sym = safeThermalCurrencySymbol(settings.currency_symbol);
   const b = new EscPosBuilder();
+  if (sym === '₹') {
+    b.enableCustomRupeeGlyph();
+  }
 
   appendRestaurantHeader(b, settings);
   b.divider('=');
