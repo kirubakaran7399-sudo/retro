@@ -30,8 +30,9 @@ function encodePowerShellCommand(script: string): string {
 const WINDOWS_RAW_SPOOLER_PS_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $isWarmup = $env:RETRO_PRINTER_WARMUP -eq '1'
+$isDaemon = $env:RETRO_PRINTER_DAEMON -eq '1'
 $printerName = $env:RETRO_PRINTER_NAME
-if (-not $isWarmup -and [string]::IsNullOrWhiteSpace($printerName)) {
+if (-not $isWarmup -and -not $isDaemon -and [string]::IsNullOrWhiteSpace($printerName)) {
   throw 'Printer name is required'
 }
 $dllPath = $env:RETRO_RAW_PRINTER_DLL
