@@ -13,7 +13,7 @@
       "sort_order": 2
     },
     {
-      "name": "Classic Fried Chicken",
+      "name": "Fried Chicken",
       "sort_order": 3
     },
     {
@@ -49,24 +49,20 @@
       "sort_order": 11
     },
     {
-      "name": "Waffle Sticks",
+      "name": "Ice Creams",
       "sort_order": 12
     },
     {
-      "name": "Ice Creams",
+      "name": "Shakes & Cold Coffee",
       "sort_order": 13
     },
     {
-      "name": "Shakes & Cold Coffee",
+      "name": "Mojitos",
       "sort_order": 14
     },
     {
-      "name": "Mojitos",
-      "sort_order": 15
-    },
-    {
       "name": "Warm Sips",
-      "sort_order": 16
+      "sort_order": 15
     }
   ],
   "addons": [
@@ -92,7 +88,7 @@
   "items": [
     {
       "category": "Signatures",
-      "name": "Lay's Chicken (Signature)",
+      "name": "Lay's Chicken",
       "short_code": "SIG-LC",
       "dine_in_price_paise": 14900,
       "takeaway_price_paise": null,
@@ -136,25 +132,10 @@
       "is_veg": false
     },
     {
-      "category": "Signatures",
-      "name": "Oreo Blast",
-      "short_code": "SIG-OB",
-      "dine_in_price_paise": 14900,
-      "takeaway_price_paise": null,
-      "swiggy_price_paise": null,
-      "zomato_price_paise": null,
-      "has_variants": false,
-      "variants": [],
-      "allowed_addons": [],
-      "is_available": true,
-      "sort_order": 4,
-      "is_veg": true
-    },
-    {
       "category": "Burgers",
       "name": "Classic Veg Burger",
       "short_code": "BRG-CV",
-      "dine_in_price_paise": 10900,
+      "dine_in_price_paise": 9900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -169,7 +150,7 @@
       "category": "Burgers",
       "name": "Fried Chicken Burger",
       "short_code": "BRG-FC",
-      "dine_in_price_paise": 18900,
+      "dine_in_price_paise": 15900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -184,7 +165,7 @@
       "category": "Burgers",
       "name": "Cheesy Chicken Burger",
       "short_code": "BRG-CC",
-      "dine_in_price_paise": 19900,
+      "dine_in_price_paise": 18900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -212,7 +193,7 @@
     },
     {
       "category": "Burgers",
-      "name": "Bunless Crispy Chicken Burger",
+      "name": "No Bun Burger",
       "short_code": "BRG-BC",
       "dine_in_price_paise": 19900,
       "takeaway_price_paise": null,
@@ -229,7 +210,7 @@
       "category": "Burgers",
       "name": "Double Down Burger",
       "short_code": "BRG-DD",
-      "dine_in_price_paise": 24900,
+      "dine_in_price_paise": 21900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -241,7 +222,7 @@
       "is_veg": false
     },
     {
-      "category": "Classic Fried Chicken",
+      "category": "Fried Chicken",
       "name": "Chicken Popcorn",
       "short_code": "CFC-CP",
       "dine_in_price_paise": 12000,
@@ -256,7 +237,7 @@
       "is_veg": false
     },
     {
-      "category": "Classic Fried Chicken",
+      "category": "Fried Chicken",
       "name": "Breast (2 pcs)",
       "short_code": "CFC-BR",
       "dine_in_price_paise": 13000,
@@ -271,7 +252,7 @@
       "is_veg": false
     },
     {
-      "category": "Classic Fried Chicken",
+      "category": "Fried Chicken",
       "name": "Chicken Strips (5 pcs)",
       "short_code": "CFC-CS",
       "dine_in_price_paise": 13900,
@@ -286,7 +267,7 @@
       "is_veg": false
     },
     {
-      "category": "Classic Fried Chicken",
+      "category": "Fried Chicken",
       "name": "Chicken Lollipop (5 pcs)",
       "short_code": "CFC-CL",
       "dine_in_price_paise": 14900,
@@ -301,10 +282,10 @@
       "is_veg": false
     },
     {
-      "category": "Classic Fried Chicken",
-      "name": "Lay's Chicken",
-      "short_code": "CFC-LC",
-      "dine_in_price_paise": 15000,
+      "category": "Fried Chicken",
+      "name": "Hot Wings (4 pcs)",
+      "short_code": "CFC-CW",
+      "dine_in_price_paise": 17900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -313,21 +294,6 @@
       "allowed_addons": [],
       "is_available": true,
       "sort_order": 5,
-      "is_veg": false
-    },
-    {
-      "category": "Classic Fried Chicken",
-      "name": "Chicken Wings (4 pcs)",
-      "short_code": "CFC-CW",
-      "dine_in_price_paise": 18000,
-      "takeaway_price_paise": null,
-      "swiggy_price_paise": null,
-      "zomato_price_paise": null,
-      "has_variants": false,
-      "variants": [],
-      "allowed_addons": [],
-      "is_available": true,
-      "sort_order": 6,
       "is_veg": false
     },
     {
@@ -362,21 +328,6 @@
     },
     {
       "category": "Wraps",
-      "name": "Dynamite Chicken Wrap",
-      "short_code": "WRP-DC",
-      "dine_in_price_paise": 14900,
-      "takeaway_price_paise": null,
-      "swiggy_price_paise": null,
-      "zomato_price_paise": null,
-      "has_variants": false,
-      "variants": [],
-      "allowed_addons": [],
-      "is_available": true,
-      "sort_order": 3,
-      "is_veg": false
-    },
-    {
-      "category": "Wraps",
       "name": "Jumbo Loaded Wrap",
       "short_code": "WRP-JL",
       "dine_in_price_paise": 16900,
@@ -387,7 +338,7 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4,
+      "sort_order": 3,
       "is_veg": false
     },
     {
@@ -437,6 +388,21 @@
     },
     {
       "category": "Shawarma",
+      "name": "Lay's Shawarma",
+      "short_code": "SHW-LR",
+      "dine_in_price_paise": 13000,
+      "takeaway_price_paise": null,
+      "swiggy_price_paise": null,
+      "zomato_price_paise": null,
+      "has_variants": false,
+      "variants": [],
+      "allowed_addons": [],
+      "is_available": true,
+      "sort_order": 4,
+      "is_veg": false
+    },
+    {
+      "category": "Shawarma",
       "name": "Classic Plate Shawarma",
       "short_code": "SHW-CP",
       "dine_in_price_paise": 13000,
@@ -447,7 +413,7 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 4,
+      "sort_order": 5,
       "is_veg": false
     },
     {
@@ -462,7 +428,7 @@
       "variants": [],
       "allowed_addons": [],
       "is_available": true,
-      "sort_order": 5,
+      "sort_order": 6,
       "is_veg": false
     },
     {
@@ -470,21 +436,6 @@
       "name": "Peri Peri Plate Shawarma",
       "short_code": "SHW-PP",
       "dine_in_price_paise": 14000,
-      "takeaway_price_paise": null,
-      "swiggy_price_paise": null,
-      "zomato_price_paise": null,
-      "has_variants": false,
-      "variants": [],
-      "allowed_addons": [],
-      "is_available": true,
-      "sort_order": 6,
-      "is_veg": false
-    },
-    {
-      "category": "Shawarma",
-      "name": "Lay's Roll Shawarma",
-      "short_code": "SHW-LR",
-      "dine_in_price_paise": 13000,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -700,21 +651,6 @@
       "is_available": true,
       "sort_order": 3,
       "is_veg": true
-    },
-    {
-      "category": "Fries",
-      "name": "Chicken Loaded Fries",
-      "short_code": "FRI-LD",
-      "dine_in_price_paise": 13900,
-      "takeaway_price_paise": null,
-      "swiggy_price_paise": null,
-      "zomato_price_paise": null,
-      "has_variants": false,
-      "variants": [],
-      "allowed_addons": [],
-      "is_available": true,
-      "sort_order": 4,
-      "is_veg": false
     },
     {
       "category": "Momos",
@@ -988,94 +924,84 @@
     },
     {
       "category": "Waffles",
-      "name": "Milk Chocolate Drizzle",
-      "short_code": "WAF-MC",
-      "dine_in_price_paise": 9900,
+      "name": "Milk Chocolate Stick Waffle",
+      "short_code": "WFS-MC",
+      "dine_in_price_paise": 4900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [
-        "Add Ice Cream Scoop"
-      ],
+      "allowed_addons": [],
       "is_available": true,
       "sort_order": 1,
       "is_veg": true
     },
     {
       "category": "Waffles",
-      "name": "White Chocolate Melt",
-      "short_code": "WAF-WC",
-      "dine_in_price_paise": 9900,
+      "name": "Dark & White Stick Waffle",
+      "short_code": "WFS-DW",
+      "dine_in_price_paise": 4900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [
-        "Add Ice Cream Scoop"
-      ],
+      "allowed_addons": [],
       "is_available": true,
       "sort_order": 2,
       "is_veg": true
     },
     {
       "category": "Waffles",
-      "name": "KitKat Crunch",
-      "short_code": "WAF-KK",
-      "dine_in_price_paise": 11900,
+      "name": "KitKat Stick Waffle",
+      "short_code": "WFS-KK",
+      "dine_in_price_paise": 5900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [
-        "Add Ice Cream Scoop"
-      ],
+      "allowed_addons": [],
       "is_available": true,
       "sort_order": 3,
       "is_veg": true
     },
     {
       "category": "Waffles",
-      "name": "Oreo Crush",
-      "short_code": "WAF-OR",
-      "dine_in_price_paise": 12900,
+      "name": "Oreo Stick Waffle",
+      "short_code": "WFS-OR",
+      "dine_in_price_paise": 6900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [
-        "Add Ice Cream Scoop"
-      ],
+      "allowed_addons": [],
       "is_available": true,
       "sort_order": 4,
       "is_veg": true
     },
     {
       "category": "Waffles",
-      "name": "Triple Chocolate Overload",
-      "short_code": "WAF-TC",
-      "dine_in_price_paise": 13900,
+      "name": "Triple Chocolate Stick Waffle",
+      "short_code": "WFS-TC",
+      "dine_in_price_paise": 7900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [
-        "Add Ice Cream Scoop"
-      ],
+      "allowed_addons": [],
       "is_available": true,
       "sort_order": 5,
       "is_veg": true
     },
     {
       "category": "Waffles",
-      "name": "Biscoff Bliss",
-      "short_code": "WAF-BS",
-      "dine_in_price_paise": 14900,
+      "name": "Milk Chocolate Drizzle Waffle",
+      "short_code": "WAF-MC",
+      "dine_in_price_paise": 9900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -1090,9 +1016,9 @@
     },
     {
       "category": "Waffles",
-      "name": "Nutty Nutella",
-      "short_code": "WAF-NT",
-      "dine_in_price_paise": 15900,
+      "name": "White Chocolate Melt Waffle",
+      "short_code": "WAF-WC",
+      "dine_in_price_paise": 9900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -1106,78 +1032,88 @@
       "is_veg": true
     },
     {
-      "category": "Waffle Sticks",
-      "name": "Milk Chocolate",
-      "short_code": "WFS-MC",
-      "dine_in_price_paise": 4900,
+      "category": "Waffles",
+      "name": "KitKat Crunch Waffle",
+      "short_code": "WAF-KK",
+      "dine_in_price_paise": 11900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [],
+      "allowed_addons": [
+        "Add Ice Cream Scoop"
+      ],
       "is_available": true,
-      "sort_order": 1,
+      "sort_order": 8,
       "is_veg": true
     },
     {
-      "category": "Waffle Sticks",
-      "name": "Dark & White Chocolate",
-      "short_code": "WFS-DW",
-      "dine_in_price_paise": 4900,
+      "category": "Waffles",
+      "name": "Oreo Crush Waffle",
+      "short_code": "WAF-OR",
+      "dine_in_price_paise": 12900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [],
+      "allowed_addons": [
+        "Add Ice Cream Scoop"
+      ],
       "is_available": true,
-      "sort_order": 2,
+      "sort_order": 9,
       "is_veg": true
     },
     {
-      "category": "Waffle Sticks",
-      "name": "KitKat Crunch",
-      "short_code": "WFS-KK",
-      "dine_in_price_paise": 5900,
+      "category": "Waffles",
+      "name": "Triple Chocolate Overload Waffle",
+      "short_code": "WAF-TC",
+      "dine_in_price_paise": 13900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [],
+      "allowed_addons": [
+        "Add Ice Cream Scoop"
+      ],
       "is_available": true,
-      "sort_order": 3,
+      "sort_order": 10,
       "is_veg": true
     },
     {
-      "category": "Waffle Sticks",
-      "name": "Oreo Crush",
-      "short_code": "WFS-OR",
-      "dine_in_price_paise": 6900,
+      "category": "Waffles",
+      "name": "Biscoff Bliss Waffle",
+      "short_code": "WAF-BS",
+      "dine_in_price_paise": 14900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [],
+      "allowed_addons": [
+        "Add Ice Cream Scoop"
+      ],
       "is_available": true,
-      "sort_order": 4,
+      "sort_order": 11,
       "is_veg": true
     },
     {
-      "category": "Waffle Sticks",
-      "name": "Triple Chocolate",
-      "short_code": "WFS-TC",
-      "dine_in_price_paise": 7900,
+      "category": "Waffles",
+      "name": "Nutty Nutella Waffle",
+      "short_code": "WAF-NT",
+      "dine_in_price_paise": 15900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
       "has_variants": false,
       "variants": [],
-      "allowed_addons": [],
+      "allowed_addons": [
+        "Add Ice Cream Scoop"
+      ],
       "is_available": true,
-      "sort_order": 5,
+      "sort_order": 12,
       "is_veg": true
     },
     {
@@ -1272,7 +1208,7 @@
     },
     {
       "category": "Shakes & Cold Coffee",
-      "name": "Vanilla Velvet",
+      "name": "Creamy Vanilla Shake",
       "short_code": "SHK-VV",
       "dine_in_price_paise": 7900,
       "takeaway_price_paise": null,
@@ -1287,7 +1223,7 @@
     },
     {
       "category": "Shakes & Cold Coffee",
-      "name": "Golden Butterscotch",
+      "name": "Butterscotch Shake",
       "short_code": "SHK-GB",
       "dine_in_price_paise": 8900,
       "takeaway_price_paise": null,
@@ -1302,7 +1238,7 @@
     },
     {
       "category": "Shakes & Cold Coffee",
-      "name": "Blackcurrant Blast",
+      "name": "Blackcurrant Shake",
       "short_code": "SHK-BB",
       "dine_in_price_paise": 8900,
       "takeaway_price_paise": null,
@@ -1317,7 +1253,7 @@
     },
     {
       "category": "Shakes & Cold Coffee",
-      "name": "Strawberry Pop",
+      "name": "Strawberry Shake",
       "short_code": "SHK-SP",
       "dine_in_price_paise": 8900,
       "takeaway_price_paise": null,
@@ -1332,8 +1268,8 @@
     },
     {
       "category": "Shakes & Cold Coffee",
-      "name": "Oreo Madness",
-      "short_code": "SHK-OM",
+      "name": "KitKat Shake",
+      "short_code": "SHK-KS",
       "dine_in_price_paise": 8900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
@@ -1347,9 +1283,9 @@
     },
     {
       "category": "Shakes & Cold Coffee",
-      "name": "KitKat Snap",
-      "short_code": "SHK-KS",
-      "dine_in_price_paise": 8900,
+      "name": "Chocolate Shake",
+      "short_code": "SHK-CB",
+      "dine_in_price_paise": 9900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -1362,8 +1298,8 @@
     },
     {
       "category": "Shakes & Cold Coffee",
-      "name": "Choco Bomb",
-      "short_code": "SHK-CB",
+      "name": "Nutty Nutella Shake",
+      "short_code": "SHK-ND",
       "dine_in_price_paise": 9900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
@@ -1377,9 +1313,9 @@
     },
     {
       "category": "Shakes & Cold Coffee",
-      "name": "Nutella Dream",
-      "short_code": "SHK-ND",
-      "dine_in_price_paise": 9900,
+      "name": "Oreo Blast Shake",
+      "short_code": "SIG-OB",
+      "dine_in_price_paise": 14900,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,
@@ -1514,7 +1450,7 @@
       "category": "Warm Sips",
       "name": "Coffee",
       "short_code": "WRM-CF",
-      "dine_in_price_paise": 2000,
+      "dine_in_price_paise": 2500,
       "takeaway_price_paise": null,
       "swiggy_price_paise": null,
       "zomato_price_paise": null,

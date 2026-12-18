@@ -155,6 +155,19 @@ export function updateRestaurantSettings(
         throw new Error('INVALID_BACKUP_RETENTION');
       }
     }
+    const normalizedValues: Partial<Record<string, string>> = {};
+    for (const key of ['invoice_prefix', 'credit_note_prefix', 'aggregator_prefix'] as const) {
+      if (patch[key] !== undefined) {
+        const trimmed = String(patch[key]).trim();
+        if (!trimmed || /[/\s]/.test(trimmed)) {
+          throw new Error('INVALID_INVOICE_PREFIX');
+        }
+        normalizedValues[key] = trimmed;
+      }
+    }
+    if (patch.gstin !== undefined) {
+      normalizedValues.gstin = String(patch.gstin).trim().toUpperCase();
+    }
     if (patch.logo_path !== undefined) {
       const trimmedLogo = String(patch.logo_path).trim();
       if (trimmedLogo) {
@@ -173,7 +186,7 @@ export function updateRestaurantSettings(
 
     for (const [key, value] of Object.entries(patch)) {
       if (!allowedKeys.has(key) || value === undefined) continue;
-      upsert.run(key, String(value));
+      upsert.run(key, normalizedValues[key] ?? String(value));
     }
 
     return getRestaurantSettings(db);
@@ -311,10 +324,21 @@ export function upsertCategory(
     }
 
     const dup = db
-      .prepare(`SELECT id FROM categories WHERE LOWER(TRIM(name)) = LOWER(?)`)
-      .get(trimmed) as { id: number } | undefined;
+      .prepare(`SELECT id, is_active FROM categories WHERE LOWER(TRIM(name)) = LOWER(?)`)
+      .get(trimmed) as { id: number; is_active: number } | undefined;
     if (dup) {
-      throw new Error(`CATEGORY_ALREADY_EXISTS: ${trimmed}`);
+      if (dup.is_active === 1) {
+        throw new Error(`CATEGORY_ALREADY_EXISTS: ${trimmed}`);
+      }
+      const reactivated = db
+        .prepare(
+          `UPDATE categories
+           SET name = ?, sort_order = COALESCE(?, sort_order), is_active = 1
+           WHERE id = ?
+           RETURNING id, name, sort_order, is_active`,
+        )
+        .get(trimmed, input.sortOrder ?? null, dup.id) as CategoryRow;
+      return { ...reactivated, is_active: reactivated.is_active === 1 };
     }
 
     const row = db
@@ -500,6 +524,9 @@ export function upsertMenuItemVariant(db: Database.Database, input: UpsertVarian
     const zomato = assertValidPaise(input.zomatoPricePaise ?? swiggy, 'zomatoPricePaise');
     const stockItemId = input.stockItemId ?? null;
     const isActive = input.isActive === false ? 0 : 1;
+    if (isActive === 1 && dineIn === 0 && takeaway === 0 && swiggy === 0 && zomato === 0) {
+      throw new Error('POSITIVE_PRICE_REQUIRED');
+    }
 
     let row: VariantRow | undefined;
     if (input.id !== undefined) {
@@ -548,10 +575,34 @@ export function upsertMenuItemVariant(db: Database.Database, input: UpsertVarian
         .prepare(`SELECT COUNT(*) AS cnt FROM menu_item_variants WHERE menu_item_id = ? AND is_active = 1`)
         .get(input.menuItemId) as { cnt: number }
     ).cnt;
-    db.prepare(`UPDATE menu_items SET has_variants = ? WHERE id = ?`).run(
-      activeCount > 0 ? 1 : 0,
-      input.menuItemId,
-    );
+    if (activeCount > 0) {
+      db.prepare(`UPDATE menu_items SET has_variants = 1 WHERE id = ?`).run(input.menuItemId);
+    } else {
+      const parent = db
+        .prepare(
+          `SELECT dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise
+           FROM menu_items WHERE id = ?`,
+        )
+        .get(input.menuItemId) as
+        | {
+            dine_in_price_paise: number;
+            takeaway_price_paise: number;
+            swiggy_price_paise: number;
+            zomato_price_paise: number;
+          }
+        | undefined;
+      const allZeroBase =
+        parent !== undefined &&
+        parent.dine_in_price_paise === 0 &&
+        parent.takeaway_price_paise === 0 &&
+        parent.swiggy_price_paise === 0 &&
+        parent.zomato_price_paise === 0;
+      db.prepare(
+        allZeroBase
+          ? `UPDATE menu_items SET has_variants = 0, is_available = 0 WHERE id = ?`
+          : `UPDATE menu_items SET has_variants = 0 WHERE id = ?`,
+      ).run(input.menuItemId);
+    }
 
     return {
       ...row,

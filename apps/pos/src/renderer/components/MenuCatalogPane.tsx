@@ -239,6 +239,12 @@ export function MenuCatalogPane({
     setFocusedIndex(null);
   }, [searchQuery, selectedCategoryId]);
 
+  useEffect(() => {
+    if (selectedCategoryId !== 'ALL' && !activeCategories.some((c) => c.id === selectedCategoryId)) {
+      setSelectedCategoryId('ALL');
+    }
+  }, [activeCategories, selectedCategoryId]);
+
   // Esc clears active search or grid focus when no modal is open
   useEffect(() => {
     if (!isActiveTab || externalModalOpen) return;
@@ -258,6 +264,12 @@ export function MenuCatalogPane({
     window.addEventListener('keydown', handleWindowKeyDown);
     return () => window.removeEventListener('keydown', handleWindowKeyDown);
   }, [isActiveTab, externalModalOpen, searchQuery, focusedIndex]);
+
+  function handleSelectCategory(categoryId: number | 'ALL') {
+    setSelectedCategoryId(categoryId);
+    setSearchQuery('');
+    setFocusedIndex(null);
+  }
 
   function handleViewModeChange(nextMode: MenuViewMode) {
     setViewMode(nextMode);
@@ -378,7 +390,13 @@ export function MenuCatalogPane({
             type="text"
             aria-label="Search menu items"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              const nextValue = e.target.value;
+              setSearchQuery(nextValue);
+              if (nextValue.trim().length > 0 && selectedCategoryId !== 'ALL') {
+                setSelectedCategoryId('ALL');
+              }
+            }}
             onKeyDown={handleSearchKeyDown}
             placeholder="Search item or short code..."
             className="w-full h-full rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] pl-9 pr-8 text-[14px] text-[#2B1E16] placeholder:text-[#6E5A4B]/70 focus:border-[#D98A1F] focus:outline-none focus:ring-2 focus:ring-[#D98A1F]/20 transition-colors"
@@ -461,7 +479,7 @@ export function MenuCatalogPane({
             type="button"
             role="tab"
             aria-selected={selectedCategoryId === 'ALL'}
-            onClick={() => setSelectedCategoryId('ALL')}
+            onClick={() => handleSelectCategory('ALL')}
             className={`h-[34px] px-3.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 border transition-colors ${
               selectedCategoryId === 'ALL'
                 ? 'bg-[#D98A1F] border-[#D98A1F] text-[#2B1E16] font-bold'
@@ -479,7 +497,7 @@ export function MenuCatalogPane({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setSelectedCategoryId(cat.id)}
+                onClick={() => handleSelectCategory(cat.id)}
                 className={`h-[34px] px-3.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 border transition-colors ${
                   active
                     ? 'bg-[#D98A1F] border-[#D98A1F] text-[#2B1E16] font-bold'

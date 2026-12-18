@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, type RefObject } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
@@ -55,7 +55,99 @@ const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
   ['CANCEL_REASON_REQUIRED', 'Please enter a reason before cancelling a KOT item.'],
   ['MENU_ITEM_UNAVAILABLE', 'One or more items in this order are currently sold out or unavailable.'],
   ['TABLE_ALREADY_OCCUPIED', 'That table already has an active running order.'],
+  ['MENU_ITEM_NAME_REQUIRED', 'Please enter a menu item name.'],
+  ['CATEGORY_NAME_REQUIRED', 'Please enter a category name.'],
+  ['VARIANT_NAME_REQUIRED', 'Please enter a variant name.'],
+  ['ADDON_NAME_REQUIRED', 'Please enter an add-on name.'],
+  ['INVENTORY_NAME_REQUIRED', 'Please enter a stock item name.'],
+  ['INVALID_PAISE_PRICE', 'Price must be zero or a positive amount.'],
+  ['INVALID_MENU_PAYLOAD', 'Menu import payload is invalid. Verify categories and items and try again.'],
+  ['INVALID_MOVEMENT_QTY', 'Enter a valid positive quantity for this stock movement.'],
+  ['INVALID_UNIT_COST', 'Unit cost must be zero or a positive amount.'],
+  ['INVALID_LOW_STOCK_THRESHOLD', 'Low stock threshold must be zero or a positive number.'],
+  ['INVENTORY_ITEM_NOT_FOUND', 'Stock item could not be found. Refresh inventory and try again.'],
+  ['VARIANT_NOT_FOUND', 'Menu item variant could not be found. Refresh menu and try again.'],
+  ['ADDON_NOT_FOUND', 'Add-on could not be found. Refresh menu and try again.'],
+  ['MENU_ITEM_NOT_FOUND', 'Menu item could not be found. Refresh menu and try again.'],
+  ['INVALID_INVOICE_PREFIX', 'Invoice prefix must be 1 to 10 alphanumeric characters.'],
+  ['INVALID_CREDIT_NOTE_PREFIX', 'Credit Note prefix must be 1 to 10 alphanumeric characters.'],
+  ['INVALID_AGGREGATOR_PREFIX', 'Aggregator prefix must be 1 to 10 alphanumeric characters.'],
 ];
+
+const FOCUSABLE_DIALOG_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+/** Traps Tab/Shift+Tab inside a mounted dialog and restores focus on close. */
+export function useDialogFocusTrap(
+  dialogRef: RefObject<HTMLElement | null>,
+  active = true,
+): void {
+  useEffect(() => {
+    if (!active) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const previousFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    dialog.focus();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const focusables = Array.from(
+        dialog.querySelectorAll<HTMLElement>(FOCUSABLE_DIALOG_SELECTOR),
+      ).filter((el) => {
+        if (el.getAttribute('aria-hidden') === 'true') return false;
+        const style = window.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      });
+
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialog.focus();
+        return;
+      }
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const current = document.activeElement as HTMLElement | null;
+
+      if (!current || !dialog.contains(current) || current === dialog) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+        return;
+      }
+
+      if (e.shiftKey && current === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && current === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      const currentActive = document.activeElement;
+      if (
+        previousFocused &&
+        previousFocused.isConnected &&
+        previousFocused !== document.body &&
+        (!currentActive || currentActive === document.body || dialog.contains(currentActive))
+      ) {
+        previousFocused.focus();
+      }
+    };
+  }, [active, dialogRef]);
+}
 
 /** Converts Electron IPC wrapper strings and internal error codes into plain POS copy. */
 export function humanizePosError(err: unknown, fallback: string): string {

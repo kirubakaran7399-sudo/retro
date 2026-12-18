@@ -491,6 +491,9 @@ describe('reportService', () => {
         { menuItemId: 3, variantId: null, itemName: '@HYPERLINK("http://evil")', qty: 1, revenuePaise: 10000 },
         { menuItemId: 4, variantId: null, itemName: '\t=1+1', qty: 1, revenuePaise: 10000 },
         { menuItemId: 5, variantId: null, itemName: '\r=1+1', qty: 1, revenuePaise: 10000 },
+        { menuItemId: 6, variantId: null, itemName: '  =1+1', qty: 1, revenuePaise: 10000 },
+        { menuItemId: 7, variantId: null, itemName: '\n=1+1', qty: 1, revenuePaise: 10000 },
+        { menuItemId: 8, variantId: null, itemName: ' \t+SUM(1,1)', qty: 1, revenuePaise: 10000 },
       ],
     });
 
@@ -500,6 +503,56 @@ describe('reportService', () => {
     expect(csv).toContain('"\'@HYPERLINK(""http://evil"")"');
     expect(csv).toContain("'\t=1+1");
     expect(csv).toContain('"\'\r=1+1"');
+    expect(csv).toContain("'  =1+1");
+    expect(csv).toContain('"\'\n=1+1"');
+    expect(csv).toContain("' \t+SUM(1,1)");
+  });
+
+  it('subtracts line-level discounts from Top Selling Items revenuePaise and excludes aggregator voids from creditNoteTaxablePaise', () => {
+    const { db } = setupDb();
+    try {
+      const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
+      const tea = db
+        .prepare(`SELECT id, dine_in_price_paise FROM menu_items WHERE name = 'Tea'`)
+        .get() as { id: number; dine_in_price_paise: number };
+
+      const day = new Date(2026, 5, 20, 14, 0, 0);
+
+      // Direct order with item-level discount (2 * 1500 - 400 = 2600 net line revenue)
+      settleOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashier.id,
+        now: day,
+        items: [{ menuItemId: tea.id, qty: 2, discountPaise: 400 }],
+        ownerPin: '1234',
+        payments: [{ method: 'CASH', amountPaise: tea.dine_in_price_paise * 2 - 400 }],
+      });
+
+      // Swiggy order subsequently voided via credit note (Sec 9(5) must not pollute creditNoteTaxablePaise)
+      const swiggy = settleOrder(db, {
+        channel: 'SWIGGY',
+        orderMode: 'AGGREGATOR',
+        externalAggregatorId: '8801',
+        staffId: cashier.id,
+        now: day,
+        items: [{ menuItemId: tea.id, qty: 1 }],
+      });
+      voidOrderWithCreditNote(db, swiggy.order.id, 'Swiggy cancelled', false, '1234', day);
+
+      const report = getDailyReport(db, '2026-06-20');
+      expect(report.topItems).toHaveLength(1);
+      expect(report.topItems[0].itemName).toBe('Tea');
+      expect(report.topItems[0].qty).toBe(2);
+      expect(report.topItems[0].revenuePaise).toBe(tea.dine_in_price_paise * 2 - 400);
+
+      expect(report.aggregatorCreditNoteTotalPaise).toBe(swiggy.order.total_paise);
+      expect(report.directCreditNoteTotalPaise).toBe(0);
+      expect(report.creditNoteTotalPaise).toBe(swiggy.order.total_paise);
+      expect(report.creditNoteTaxablePaise).toBe(0);
+    } finally {
+      db.close();
+    }
   });
 });
 

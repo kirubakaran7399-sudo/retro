@@ -518,6 +518,12 @@ export default function App() {
             session={session}
             ownerPin={ownerPin}
             onRequestOwnerPin={() => setRequestingInventoryOwnerPin(true)}
+            onClearOwnerPin={() => {
+              if (session.role !== 'OWNER') {
+                setOwnerPin(null);
+              }
+              setRequestingInventoryOwnerPin(false);
+            }}
             catalog={catalog}
             onCatalogUpdated={refreshCatalog}
             currencySymbol={UI_CURRENCY_SYMBOL}

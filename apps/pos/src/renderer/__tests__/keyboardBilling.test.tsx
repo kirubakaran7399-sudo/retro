@@ -1699,4 +1699,139 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     expect(await screen.findByText('App Updates')).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: /Restart & Install Update/i })).toBeInTheDocument();
   });
+
+  it('clears search when clicking a category tab and resets category pill to All when typing a search query', async () => {
+    installMockPosApi();
+    render(<App />);
+    await loginWithPin('0000');
+
+    const searchInput = screen.getByLabelText(/search menu items/i) as HTMLInputElement;
+    const allTab = screen.getByRole('tab', { name: /^All$/i });
+    const friesCategoryTab = screen.getByRole('tab', { name: /Quick Bites & Fries/i });
+
+    // Select a specific category first
+    fireEvent.click(friesCategoryTab);
+    expect(friesCategoryTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: /Classic Salted Fries/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Classic Cold Coffee/i })).not.toBeInTheDocument();
+
+    // Typing a global search query switches active category pill back to All and shows search matches
+    fireEvent.change(searchInput, { target: { value: 'coffee' } });
+    expect(allTab).toHaveAttribute('aria-selected', 'true');
+    expect(friesCategoryTab).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByRole('button', { name: /Classic Cold Coffee/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Classic Salted Fries/i })).not.toBeInTheDocument();
+
+    // Clicking a category tab clears search and displays that category's items
+    fireEvent.click(friesCategoryTab);
+    expect(searchInput.value).toBe('');
+    expect(friesCategoryTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: /Classic Salted Fries/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Classic Cold Coffee/i })).not.toBeInTheDocument();
+
+    // Searching again then clicking All clears search and displays all items
+    fireEvent.change(searchInput, { target: { value: 'fries' } });
+    expect(screen.queryByRole('button', { name: /Classic Cold Coffee/i })).not.toBeInTheDocument();
+    fireEvent.click(allTab);
+    expect(searchInput.value).toBe('');
+    expect(screen.getByRole('button', { name: /Classic Cold Coffee/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Classic Salted Fries/i })).toBeInTheDocument();
+  });
+
+  it('disables and blocks cart + increment when an item becomes Sold Out while keeping - active, and guards VariantAddonModal', () => {
+    installMockPosApi();
+    const { rerender } = render(
+      <PosBilling
+        session={{ staffId: 2, name: 'Cashier', role: 'CASHIER' }}
+        catalog={{ categories: SAMPLE_CATEGORIES, items: SAMPLE_ITEMS, addons: SAMPLE_ADDONS }}
+        settings={SAMPLE_SETTINGS}
+        openOrders={[]}
+        onRefreshOpenOrders={vi.fn(async () => undefined)}
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    // Add Classic Salted Fries and increment once while available -> qty 2
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+    const cartPanel = screen.getByTestId('cart-panel');
+    const incBtn = within(cartPanel).getByRole('button', {
+      name: /Increase quantity of Classic Salted Fries/i,
+    });
+    expect(incBtn).not.toBeDisabled();
+    fireEvent.click(incBtn);
+    expect(within(cartPanel).getByText('2')).toBeInTheDocument();
+
+    // Catalog updates so Classic Salted Fries becomes Sold Out
+    const soldOutItems = SAMPLE_ITEMS.map((it) =>
+      it.id === 20 ? { ...it, is_available: false } : it,
+    );
+    rerender(
+      <PosBilling
+        session={{ staffId: 2, name: 'Cashier', role: 'CASHIER' }}
+        catalog={{ categories: SAMPLE_CATEGORIES, items: soldOutItems, addons: SAMPLE_ADDONS }}
+        settings={SAMPLE_SETTINGS}
+        openOrders={[]}
+        onRefreshOpenOrders={vi.fn(async () => undefined)}
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    const blockedIncBtn = within(cartPanel).getByRole('button', {
+      name: /Classic Salted Fries is sold out or unavailable/i,
+    });
+    expect(blockedIncBtn).toBeDisabled();
+    fireEvent.click(blockedIncBtn);
+    expect(within(cartPanel).getByText('2')).toBeInTheDocument();
+
+    // Opening VariantAddonModal on sold-out item blocks + and Update Line
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /Customize Classic Salted Fries/i }));
+    const modal = screen.getByRole('dialog', { name: /Customize Classic Salted Fries/i });
+    expect(within(modal).getByRole('button', { name: /Increase quantity/i })).toBeDisabled();
+    expect(within(modal).getByRole('button', { name: /Update Line/i })).toBeDisabled();
+    fireEvent.click(within(modal).getByRole('button', { name: /^Cancel$/i }));
+
+    // Decrement (-) remains active so cashier can reduce or remove sold-out line
+    const decBtn = within(cartPanel).getByRole('button', {
+      name: /Decrease quantity of Classic Salted Fries/i,
+    });
+    expect(decBtn).not.toBeDisabled();
+    fireEvent.click(decBtn);
+    expect(within(cartPanel).getByText('1')).toBeInTheDocument();
+  });
+
+  it('traps Tab and Shift+Tab inside VariantAddonModal and restores focus on close', async () => {
+    installMockPosApi();
+    render(<App />);
+    await loginWithPin('0000');
+
+    const coffeeTile = screen.getByRole('button', { name: /Classic Cold Coffee/i });
+    coffeeTile.focus();
+    fireEvent.click(coffeeTile);
+
+    const dialog = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
+    expect(document.activeElement).toBe(dialog);
+
+    const closeBtn = within(dialog).getByRole('button', { name: /Close customize modal/i });
+    const confirmBtn = within(dialog).getByRole('button', { name: /Add to Order/i });
+
+    // Tab from dialog container moves to first focusable element
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Shift+Tab from first element wraps to last focusable element
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(confirmBtn);
+
+    // Tab from last element wraps back to first focusable element
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(closeBtn);
+
+    fireEvent.click(closeBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Customize Classic Cold Coffee/i })).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(coffeeTile);
+  });
 });

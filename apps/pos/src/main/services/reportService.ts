@@ -167,8 +167,8 @@ function buildSalesReport(
       aggregatorCreditNoteTotalPaise += row.amount_paise;
     } else {
       directCreditNoteTotalPaise += row.amount_paise;
+      creditNoteTaxablePaise += row.taxable_paise;
     }
-    creditNoteTaxablePaise += row.taxable_paise;
     creditNoteCgstPaise += row.cgst_paise;
     creditNoteSgstPaise += row.sgst_paise;
     return {
@@ -189,7 +189,7 @@ function buildSalesReport(
          oi.variant_id AS variantId,
          oi.item_name_snapshot AS itemName,
          COALESCE(SUM(oi.qty), 0) AS qty,
-         COALESCE(SUM(oi.line_total_paise), 0) AS revenuePaise
+         COALESCE(SUM(MAX(0, oi.line_total_paise - oi.discount_paise)), 0) AS revenuePaise
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        WHERE o.status = 'SETTLED'
@@ -268,7 +268,7 @@ export function getMonthlyReport(db: Database.Database, yearMonth: string): Sale
 
 function csvCell(value: string | number): string {
   let str = String(value);
-  if (/^[=+\-@\t\r]/.test(str)) {
+  if (/^[=+\-@\t\r]|^[\s\r\n\t]*[=+\-@]/.test(str)) {
     str = `'${str}`;
   }
   if (/[",\r\n]/.test(str)) {

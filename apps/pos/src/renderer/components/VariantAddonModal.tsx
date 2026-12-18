@@ -8,6 +8,7 @@ import {
   getItemAvailableAddons,
   type CartAddonSelection,
 } from '../types';
+import { useDialogFocusTrap } from '../utils/posUi';
 
 const UI_CURRENCY = '₹';
 
@@ -110,9 +111,7 @@ export function VariantAddonModal({
     formatPaiseInput(Math.max(0, Math.round(initialDiscountPaise))),
   );
 
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
+  useDialogFocusTrap(dialogRef);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -138,6 +137,9 @@ export function VariantAddonModal({
 
   const variantMissingError =
     (item.has_variants || activeVariants.length > 0) && selectedVariant === null;
+  const isSelectedVariantActive = selectedVariant ? selectedVariant.is_active : !item.has_variants;
+  const isSellableSelection =
+    item.is_available && !variantMissingError && isSelectedVariantActive;
 
   const basePricePaise = selectedVariant
     ? getChannelPricePaise(selectedVariant, channel)
@@ -205,7 +207,7 @@ export function VariantAddonModal({
   }
 
   function handleConfirm() {
-    if (variantMissingError) return;
+    if (!isSellableSelection) return;
 
     onConfirm({
       variant: selectedVariant,
@@ -263,6 +265,15 @@ export function VariantAddonModal({
             className="mb-4 rounded-[8px] border border-[#C62828]/40 bg-[#C62828]/10 px-3 py-2 text-xs font-medium text-[#C62828]"
           >
             No active variants available for this item.
+          </div>
+        )}
+
+        {!variantMissingError && !isSellableSelection && (
+          <div
+            role="alert"
+            className="mb-4 rounded-[8px] border border-[#C62828]/40 bg-[#C62828]/10 px-3 py-2 text-xs font-medium text-[#C62828]"
+          >
+            This item or selected variant is currently sold out or unavailable.
           </div>
         )}
 
@@ -475,8 +486,17 @@ export function VariantAddonModal({
             <button
               type="button"
               aria-label="Increase quantity"
-              onClick={() => setQty((q) => q + 1)}
-              className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 text-[#2B1E16] font-bold"
+              disabled={!isSellableSelection}
+              title={
+                isSellableSelection
+                  ? 'Increase quantity'
+                  : 'Item or variant is sold out / unavailable'
+              }
+              onClick={() => {
+                if (!isSellableSelection) return;
+                setQty((q) => q + 1);
+              }}
+              className="w-8 h-8 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/70 disabled:opacity-40 disabled:cursor-not-allowed text-[#2B1E16] font-bold"
             >
               +
             </button>
@@ -492,9 +512,9 @@ export function VariantAddonModal({
             </button>
             <button
               type="button"
-              disabled={variantMissingError}
+              disabled={!isSellableSelection}
               onClick={handleConfirm}
-              className="px-4 py-2 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF] tabular-nums"
+              className="px-4 py-2 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-bold text-[#FFFFFF] tabular-nums"
             >
               {`${confirmLabel} (${formatCurrency(netLinePaise, UI_CURRENCY)})`}
             </button>

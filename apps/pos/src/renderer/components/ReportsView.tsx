@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Clock, Download, Printer } from 'lucide-react';
+import { Clock, Download, Loader2, Printer, X } from 'lucide-react';
 import { computeBusinessDate, formatCurrency } from '@retro/shared';
 import type { PrintJobOutcome, SalesReportDto } from '../../shared/posApi';
 import { humanizePosError } from '../utils/posUi';
@@ -110,7 +110,7 @@ export function ReportsView({
   }, [loadReport]);
 
   async function handleExportCsv() {
-    if (exporting || exportLockRef.current || !report || error) return;
+    if (exporting || exportLockRef.current || !report) return;
     if (!isValidPeriod(periodType, periodValue)) {
       setError(
         periodType === 'DAILY'
@@ -141,7 +141,6 @@ export function ReportsView({
       periodType !== 'DAILY' ||
       !periodValid ||
       !report ||
-      error ||
       printingZReport ||
       zReportLockRef.current
     ) {
@@ -204,6 +203,16 @@ export function ReportsView({
               <Clock className="w-3 h-3 text-[#D98A1F]" />
               Cutoff: {formatCutoffHour(businessDayCutoffHour)}
             </span>
+            {loading && report && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1 rounded-full border border-[#D98A1F]/40 bg-[#D98A1F]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#9A5B0A]"
+              >
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Updating...
+              </span>
+            )}
           </div>
           <p className="text-xs text-[#6E5A4B] mt-0.5">
             Direct Cash/UPI/Card (5% GST) vs Swiggy/Zomato Sec 9(5) Gross Payouts &amp; Credit Notes.
@@ -261,7 +270,6 @@ export function ReportsView({
               printingZReport ||
               loading ||
               !periodValid ||
-              Boolean(error) ||
               !report
             }
             onClick={() => void handlePrintDailyZReport()}
@@ -273,7 +281,7 @@ export function ReportsView({
 
           <button
             type="button"
-            disabled={exporting || loading || !periodValid || Boolean(error) || !report}
+            disabled={exporting || loading || !periodValid || !report}
             onClick={() => void handleExportCsv()}
             className="px-3.5 py-2 rounded-lg border border-[#2E7D4F]/35 bg-[#2E7D4F] hover:bg-[#256640] disabled:opacity-50 text-xs font-bold text-[#FFFFFF] flex items-center gap-1.5"
           >
@@ -286,9 +294,17 @@ export function ReportsView({
       {error && (
         <div
           role="alert"
-          className="rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-[#C62828]"
+          className="flex items-center justify-between gap-2 rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-[#C62828]"
         >
-          {error}
+          <span>{error}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setError(null)}
+            className="rounded p-0.5 text-[#C62828] hover:bg-[#C62828]/15"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -299,7 +315,7 @@ export function ReportsView({
       )}
 
       {report && (
-        <div className="space-y-4">
+        <div className={loading ? 'space-y-4 opacity-60 transition-opacity' : 'space-y-4'}>
           {/* 5 KPI Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
             {/* 1. Net Direct Sales */}

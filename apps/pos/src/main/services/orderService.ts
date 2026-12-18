@@ -629,6 +629,10 @@ function preverifyDiscountOwnerPin(db: Database.Database, ownerPin: string | und
   return owner.id;
 }
 
+function roundQty(qty: number): number {
+  return Math.round(qty * 1e6) / 1e6;
+}
+
 function deductAutoSaleInventory(db: Database.Database, orderId: number, staffId: number): void {
   const items = hydrateOrderItems(db, orderId);
   const qtyByInventoryId = new Map<number, number>();
@@ -660,11 +664,11 @@ function deductAutoSaleInventory(db: Database.Database, orderId: number, staffId
   }
 
   const selectInventory = db.prepare(
-    `SELECT id, unit_cost_paise, tracking_mode, is_active FROM inventory_items WHERE id = ?`,
+    `SELECT id, current_qty, unit_cost_paise, tracking_mode, is_active FROM inventory_items WHERE id = ?`,
   );
   const updateInventoryQty = db.prepare(
     `UPDATE inventory_items
-     SET current_qty = current_qty - ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     SET current_qty = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
      WHERE id = ?`,
   );
   const insertMovement = db.prepare(
@@ -675,17 +679,19 @@ function deductAutoSaleInventory(db: Database.Database, orderId: number, staffId
 
   for (const [inventoryItemId, deductQty] of qtyByInventoryId.entries()) {
     const inv = selectInventory.get(inventoryItemId) as
-      | { id: number; unit_cost_paise: number; tracking_mode: string; is_active: number }
+      | { id: number; current_qty: number; unit_cost_paise: number; tracking_mode: string; is_active: number }
       | undefined;
 
     if (!inv || inv.is_active !== 1 || inv.tracking_mode !== 'AUTO_SALE') {
       continue;
     }
 
-    updateInventoryQty.run(deductQty, inventoryItemId);
+    const roundedDeduct = roundQty(deductQty);
+    const nextQty = roundQty(inv.current_qty - roundedDeduct);
+    updateInventoryQty.run(nextQty, inventoryItemId);
     insertMovement.run(
       inventoryItemId,
-      -deductQty,
+      -roundedDeduct,
       inv.unit_cost_paise,
       orderId,
       `Auto-sale deduction for order #${orderId}`,
@@ -1439,9 +1445,12 @@ export function voidOrderWithCreditNote(
         )
         .all(order.id) as Array<{ inventory_item_id: number; qty_to_restore: number; unit_cost_paise: number }>;
 
+      const selectRestoreInv = db.prepare(
+        `SELECT current_qty FROM inventory_items WHERE id = ? AND is_active = 1`,
+      );
       const restoreInv = db.prepare(
         `UPDATE inventory_items
-         SET current_qty = current_qty + ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         SET current_qty = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE id = ? AND is_active = 1`,
       );
       const insertRestoreMovement = db.prepare(
@@ -1451,12 +1460,16 @@ export function voidOrderWithCreditNote(
       );
 
       for (const row of deductions) {
-        if (row.qty_to_restore <= 0) continue;
-        const res = restoreInv.run(row.qty_to_restore, row.inventory_item_id);
+        const restoreQty = roundQty(row.qty_to_restore);
+        if (restoreQty <= 0) continue;
+        const inv = selectRestoreInv.get(row.inventory_item_id) as { current_qty: number } | undefined;
+        if (!inv) continue;
+        const nextQty = roundQty(inv.current_qty + restoreQty);
+        const res = restoreInv.run(nextQty, row.inventory_item_id);
         if (res.changes === 0) continue;
         insertRestoreMovement.run(
           row.inventory_item_id,
-          row.qty_to_restore,
+          restoreQty,
           row.unit_cost_paise,
           order.id,
           `Void restore for ${creditNoteNumber}`,

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRightLeft, Clock, Printer, X } from 'lucide-react';
 import { formatCurrency, type OrderWithItems } from '@retro/shared';
 import { TABLE_NUMBERS } from '../types';
+import { useDialogFocusTrap } from '../utils/posUi';
 
 const UI_CURRENCY = '₹';
 
@@ -55,8 +56,9 @@ export function TableGridModal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
+  useDialogFocusTrap(dialogRef);
+
   useEffect(() => {
-    dialogRef.current?.focus();
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
@@ -393,7 +395,7 @@ export function TableGridModal({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleTableClick(tableNum)}
-                  className="text-left w-full focus:outline-none disabled:cursor-not-allowed"
+                  className="text-left w-full rounded-[4px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D98A1F] disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-base font-bold text-[#2B1E16] tabular-nums">

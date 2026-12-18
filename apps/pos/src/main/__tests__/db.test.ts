@@ -10,6 +10,7 @@ import {
   DEFAULT_RETRO_MENU,
   importMenuFromCsv,
   importMenuFromJson,
+  MENU_SEED_VERSION,
   seedDefaultsIfEmpty,
 } from '../db/seed';
 import {
@@ -125,7 +126,7 @@ describe('pinCrypto', () => {
 });
 
 describe('seedDefaultsIfEmpty & menu importers', () => {
-  it('seeds default settings, Owner/Cashier PINs, 16-category/95-item menu, and inventory idempotently', () => {
+  it('seeds default settings, Owner/Cashier PINs, 15-category/94-item menu, and inventory idempotently', () => {
     const db = openDatabase(createTempDbPath());
 
     try {
@@ -183,14 +184,15 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
 
       const categoryCount = (db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c;
       const itemCount = (db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c;
-      expect(categoryCount).toBe(16);
-      expect(itemCount).toBe(98);
+      expect(categoryCount).toBe(15);
+      expect(itemCount).toBe(94);
+      expect(settings.menu_seed_version).toBe(MENU_SEED_VERSION);
 
       const sigItem = db
         .prepare(`SELECT name, short_code, dine_in_price_paise FROM menu_items WHERE name = ?`)
-        .get("Lay's Chicken (Signature)") as { name: string; short_code: string; dine_in_price_paise: number } | undefined;
+        .get("Lay's Chicken") as { name: string; short_code: string; dine_in_price_paise: number } | undefined;
       expect(sigItem).toEqual({
-        name: "Lay's Chicken (Signature)",
+        name: "Lay's Chicken",
         short_code: 'SIG-LC',
         dine_in_price_paise: 14900,
       });
@@ -230,15 +232,15 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
         db.prepare(`SELECT value FROM settings WHERE key = 'restaurant_name'`).get() as { value: string }
       ).value;
       expect(updatedName).toBe('CUSTOM NAME');
-      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(16);
-      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(98);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(15);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(94);
       expect((db.prepare(`SELECT COUNT(*) AS c FROM staff_users`).get() as { c: number }).c).toBe(2);
     } finally {
       db.close();
     }
   });
 
-  it('imports the 16-category / 98-item official JSON payload with variants & add-ons idempotently and replaces sample items when replaceExisting=true', () => {
+  it('imports the 15-category / 94-item official JSON payload with variants & add-ons idempotently and replaces sample items when replaceExisting=true', () => {
     const db = openDatabase(createTempDbPath());
 
     try {
@@ -251,8 +253,8 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       const payload: MenuImportPayload = structuredClone(DEFAULT_RETRO_MENU);
       const stats1 = importMenuFromJson(db, payload, { replaceExisting: true });
 
-      expect(stats1.categoriesCount).toBe(16);
-      expect(stats1.itemsCount).toBe(98);
+      expect(stats1.categoriesCount).toBe(15);
+      expect(stats1.itemsCount).toBe(94);
       expect(stats1.variantsCount).toBe(2);
       expect(stats1.addonsCount).toBe(3);
 
@@ -266,11 +268,11 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       sandwichItem.dineInPricePaise = 19900;
 
       const stats2 = importMenuFromJson(db, updatedPayload, { replaceExisting: true });
-      expect(stats2.categoriesCount).toBe(16);
-      expect(stats2.itemsCount).toBe(98);
+      expect(stats2.categoriesCount).toBe(15);
+      expect(stats2.itemsCount).toBe(94);
 
-      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(16);
-      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(98);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(15);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(94);
 
       const updatedRow = db
         .prepare(`SELECT dine_in_price_paise FROM menu_items WHERE name = 'Club Sandwich'`)
@@ -793,7 +795,7 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
     }
   });
 
-  it('copies bundled receipt BMP and all 98 seed photos into userData on fresh seed without personal overrides', () => {
+  it('copies bundled receipt BMP and all 94 seed photos into userData on fresh seed without personal overrides', () => {
     const dbPath = createTempDbPath();
     const userDataDir = path.join(path.dirname(dbPath), 'fresh-user-data');
     const resourcesDir = path.resolve(__dirname, '../../../resources');
@@ -821,7 +823,7 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       expect(settings.currency_symbol).toBe('Rs.');
 
       const catalog = getCatalog(db);
-      expect(catalog.items).toHaveLength(98);
+      expect(catalog.items).toHaveLength(94);
       const photosDir = path.join(userDataDir, 'menu-photos');
       for (const item of catalog.items) {
         expect(item.photo_path).toMatch(/^retro-media:\/\/menu-photos\/item-\d+-[A-Z0-9-]+\.png$/);
@@ -844,6 +846,239 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
         .get() as { value: string };
       expect(afterItem.photo_path).toBeNull();
       expect(afterLogo.value).toBe('');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('re-imports JSON and CSV with differing case/whitespace without UNIQUE constraint errors and normalizes short_code', () => {
+    const db = openDatabase(createTempDbPath());
+
+    try {
+      importMenuFromJson(db, {
+        categories: [{ name: 'Burgers', sortOrder: 1 }],
+        addons: [{ name: 'Extra Cheese', pricePaise: 2000, isGlobal: true, sortOrder: 1 }],
+        items: [
+          {
+            category: 'Burgers',
+            name: 'Classic Veg Burger',
+            shortCode: 'brg-cv',
+            dineInPricePaise: 9900,
+            variants: [{ name: 'Regular', dineInPricePaise: 9900, sortOrder: 1 }],
+            addonNames: ['Extra Cheese'],
+          },
+        ],
+      });
+
+      // Re-import via JSON with differing case and surrounding whitespace
+      const jsonStats = importMenuFromJson(db, {
+        categories: [{ name: '  burgers  ', sortOrder: 1 }],
+        addons: [{ name: '  extra cheese  ', pricePaise: 2500, isGlobal: true, sortOrder: 1 }],
+        items: [
+          {
+            category: '  BURGERS ',
+            name: '  classic veg burger  ',
+            shortCode: '  brg-cv  ',
+            dineInPricePaise: 10900,
+            variants: [{ name: '  regular  ', dineInPricePaise: 10900, sortOrder: 1 }],
+            addonNames: ['  EXTRA CHEESE  '],
+          },
+        ],
+      });
+      expect(jsonStats).toEqual({
+        categoriesCount: 1,
+        itemsCount: 1,
+        variantsCount: 1,
+        addonsCount: 1,
+      });
+
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(1);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(1);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM addons`).get() as { c: number }).c).toBe(1);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_item_variants`).get() as { c: number }).c).toBe(1);
+
+      const updatedItem = db
+        .prepare(`SELECT name, short_code, dine_in_price_paise FROM menu_items`)
+        .get() as { name: string; short_code: string; dine_in_price_paise: number };
+      expect(updatedItem).toEqual({
+        name: 'classic veg burger',
+        short_code: 'BRG-CV',
+        dine_in_price_paise: 10900,
+      });
+
+      // Re-import via CSV with differing case across variant rows and existing categories/addons
+      const csv = [
+        'category,name,short_code,dine_in_price_paise,variant_name,addon_names',
+        '  burgers  ,  Classic Veg Burger  ,  brg-cv  ,11900,,  extra cheese  ',
+        'Sandwiches,Club Sandwich,  snd-cl  ,13900,Veg,  EXTRA CHEESE  ',
+        '  sandwiches  ,  club sandwich  ,,13900,Non-Veg,  extra cheese  ',
+      ].join('\n');
+
+      const csvStats = importMenuFromCsv(db, csv);
+      expect(csvStats.categoriesCount).toBe(2);
+      expect(csvStats.itemsCount).toBe(2);
+      expect(csvStats.variantsCount).toBe(2);
+
+      const club = db
+        .prepare(`SELECT id, short_code, has_variants FROM menu_items WHERE LOWER(name) = 'club sandwich'`)
+        .get() as { id: number; short_code: string; has_variants: number };
+      expect(club.short_code).toBe('SND-CL');
+      expect(club.has_variants).toBe(1);
+
+      const clubVariants = db
+        .prepare(`SELECT name FROM menu_item_variants WHERE menu_item_id = ? AND is_active = 1 ORDER BY name`)
+        .all(club.id) as Array<{ name: string }>;
+      expect(clubVariants.map((v) => v.name)).toEqual(['Non-Veg', 'Veg']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('auto-upgrades a legacy 16-category/98-item DB with existing orders once, preserving orders, stock links, and photos', () => {
+    const dbPath = createTempDbPath();
+    const userDataDir = path.join(path.dirname(dbPath), 'upgrade-user-data');
+    const resourcesDir = path.resolve(__dirname, '../../../resources');
+    const db = openDatabase(dbPath);
+
+    try {
+      // Simulate pre-2026-12-menu-94 DB (e.g. legacy 16-category/98-item menu without menu_seed_version)
+      seedDefaultsIfEmpty(db);
+      db.prepare(`DELETE FROM settings WHERE key = 'menu_seed_version'`).run();
+
+      // Inject legacy 16th category & old names/prices to verify upgrade replaces them
+      db.prepare(`INSERT INTO categories (name, sort_order, is_active) VALUES ('Classic Fried Chicken', 16, 1)`).run();
+      const legacyCat = db
+        .prepare(`SELECT id FROM categories WHERE name = 'Classic Fried Chicken'`)
+        .get() as { id: number };
+      db.prepare(`INSERT INTO categories (name, sort_order, is_active) VALUES ('Waffle Sticks', 17, 1)`).run();
+      const sigCat = db.prepare(`SELECT id FROM categories WHERE name = 'Signatures'`).get() as { id: number };
+
+      // Rename Lay's Chicken -> Lay's Chicken (Signature) and set old Coffee price 2000
+      db.prepare(`UPDATE menu_items SET name = ? WHERE short_code = 'SIG-LC'`).run(
+        "Lay's Chicken (Signature)",
+      );
+      db.prepare(`UPDATE menu_items SET dine_in_price_paise = 2000 WHERE short_code = 'WRM-CF'`).run();
+      // Move Oreo Blast back to Signatures as in 98-item menu
+      db.prepare(
+        `UPDATE menu_items SET category_id = ?, name = 'Oreo Blast' WHERE short_code = 'SIG-OB'`,
+      ).run(sigCat.id);
+      // Add legacy Chicken Wings in Classic Fried Chicken
+      db.prepare(
+        `INSERT INTO menu_items (category_id, name, short_code, dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise, is_available, is_veg, sort_order)
+         VALUES (?, 'Chicken Wings (4 pcs)', 'CFC-CW', 18000, 18000, 18000, 18000, 1, 0, 1)`,
+      ).run(legacyCat.id);
+
+      // Attach stock_item_id and custom photo_path to items that stay and items that move/rename
+      const invCoffee = db
+        .prepare(
+          `INSERT INTO inventory_items (name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode)
+           VALUES ('Legacy Coffee Beans', 'pcs', 10, 1000, 2, 'AUTO_SALE') RETURNING id`,
+        )
+        .get() as { id: number };
+      const invOreo = db
+        .prepare(
+          `INSERT INTO inventory_items (name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode)
+           VALUES ('Legacy Oreo Pack', 'pcs', 12, 1500, 2, 'AUTO_SALE') RETURNING id`,
+        )
+        .get() as { id: number };
+      db.prepare(
+        `UPDATE menu_items SET stock_item_id = ?, photo_path = 'retro-media://menu-photos/custom-coffee.png' WHERE short_code = 'WRM-CF'`,
+      ).run(invCoffee.id);
+      db.prepare(
+        `UPDATE menu_items SET stock_item_id = ?, photo_path = 'retro-media://menu-photos/custom-oreo.png' WHERE short_code = 'SIG-OB'`,
+      ).run(invOreo.id);
+
+      // Create a historical order referencing Lay's Chicken (Signature) so replaceExisting keeps it archived
+      const owner = db.prepare(`SELECT id FROM staff_users WHERE role = 'OWNER'`).get() as { id: number };
+      const legacySigItem = db
+        .prepare(`SELECT id FROM menu_items WHERE short_code = 'SIG-LC'`)
+        .get() as { id: number };
+      const orderRow = db
+        .prepare(
+          `INSERT INTO orders (channel, order_mode, status, gst_liability, business_date, daily_token, invoice_number, fy_code, total_paise, created_by_staff_id)
+           VALUES ('TAKEAWAY', 'COUNTER_PAY', 'SETTLED', 'RESTAURANT_5PCT', '2026-12-17', 1, 'RC/26-27/0001', '26-27', 14900, ?) RETURNING id`,
+        )
+        .get(owner.id) as { id: number };
+      db.prepare(
+        `INSERT INTO order_items (order_id, menu_item_id, item_name_snapshot, qty, base_unit_price_paise, unit_price_paise, line_total_paise)
+         VALUES (?, ?, ?, 1, 14900, 14900, 14900)`,
+      ).run(orderRow.id, legacySigItem.id, "Lay's Chicken (Signature)");
+
+      // Run startup seed: should perform one-time upgrade to 15 categories / 94 active items
+      seedDefaultsIfEmpty(db, { userDataDir, resourcesDir });
+
+      const versionRow = db
+        .prepare(`SELECT value FROM settings WHERE key = 'menu_seed_version'`)
+        .get() as { value: string } | undefined;
+      expect(versionRow?.value).toBe(MENU_SEED_VERSION);
+
+      const activeCategories = (
+        db.prepare(`SELECT COUNT(*) AS c FROM categories WHERE is_active = 1`).get() as { c: number }
+      ).c;
+      const availableItems = (
+        db.prepare(`SELECT COUNT(*) AS c FROM menu_items WHERE is_available = 1`).get() as { c: number }
+      ).c;
+      expect(activeCategories).toBe(15);
+      expect(availableItems).toBe(94);
+
+      // Historical order & referenced legacy item preserved
+      const preservedOrder = db
+        .prepare(`SELECT item_name_snapshot FROM order_items WHERE order_id = ?`)
+        .get(orderRow.id) as { item_name_snapshot: string } | undefined;
+      expect(preservedOrder?.item_name_snapshot).toBe("Lay's Chicken (Signature)");
+      const archivedLegacySig = db
+        .prepare(`SELECT is_available FROM menu_items WHERE id = ?`)
+        .get(legacySigItem.id) as { is_available: number };
+      expect(archivedLegacySig.is_available).toBe(0);
+
+      // Upgraded items have new names, prices, preserved stock links/custom photos, and bundled photos
+      const upgradedCoffee = db
+        .prepare(
+          `SELECT dine_in_price_paise, stock_item_id, photo_path
+           FROM menu_items WHERE short_code = 'WRM-CF' AND is_available = 1`,
+        )
+        .get() as { dine_in_price_paise: number; stock_item_id: number | null; photo_path: string | null };
+      expect(upgradedCoffee).toEqual({
+        dine_in_price_paise: 2500,
+        stock_item_id: invCoffee.id,
+        photo_path: 'retro-media://menu-photos/custom-coffee.png',
+      });
+
+      const upgradedOreo = db
+        .prepare(
+          `SELECT mi.name, c.name AS category_name, mi.stock_item_id, mi.photo_path
+           FROM menu_items mi
+           JOIN categories c ON c.id = mi.category_id
+           WHERE mi.short_code = 'SIG-OB' AND mi.is_available = 1`,
+        )
+        .get() as { name: string; category_name: string; stock_item_id: number | null; photo_path: string | null };
+      expect(upgradedOreo).toEqual({
+        name: 'Oreo Blast Shake',
+        category_name: 'Shakes & Cold Coffee',
+        stock_item_id: invOreo.id,
+        photo_path: 'retro-media://menu-photos/custom-oreo.png',
+      });
+
+      const upgradedWings = db
+        .prepare(
+          `SELECT mi.name, c.name AS category_name, mi.dine_in_price_paise, mi.photo_path
+           FROM menu_items mi
+           JOIN categories c ON c.id = mi.category_id
+           WHERE mi.short_code = 'CFC-CW' AND mi.is_available = 1`,
+        )
+        .get() as { name: string; category_name: string; dine_in_price_paise: number; photo_path: string | null };
+      expect(upgradedWings.name).toBe('Hot Wings (4 pcs)');
+      expect(upgradedWings.category_name).toBe('Fried Chicken');
+      expect(upgradedWings.dine_in_price_paise).toBe(17900);
+      expect(upgradedWings.photo_path).toMatch(/^retro-media:\/\/menu-photos\/item-\d+-CFC-CW\.png$/);
+
+      // Idempotency on second startup: owner edits (e.g. price change) must NOT be overwritten
+      db.prepare(`UPDATE menu_items SET dine_in_price_paise = 2800 WHERE short_code = 'WRM-CF' AND is_available = 1`).run();
+      seedDefaultsIfEmpty(db, { userDataDir, resourcesDir });
+      const afterSecondStart = db
+        .prepare(`SELECT dine_in_price_paise FROM menu_items WHERE short_code = 'WRM-CF' AND is_available = 1`)
+        .get() as { dine_in_price_paise: number };
+      expect(afterSecondStart.dine_in_price_paise).toBe(2800);
     } finally {
       db.close();
     }

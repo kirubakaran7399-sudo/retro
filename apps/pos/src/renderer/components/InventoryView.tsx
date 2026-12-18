@@ -21,6 +21,7 @@ export interface InventoryViewProps {
   session?: StaffSession;
   ownerPin: string | null;
   onRequestOwnerPin?: () => void;
+  onClearOwnerPin?: () => void;
   catalog?: CatalogData;
   onCatalogUpdated?: () => Promise<void>;
   currencySymbol: string;
@@ -34,6 +35,11 @@ const EMPTY_CATALOG: CatalogData = { categories: [], items: [], addons: [] };
 
 function roundQty(qty: number): number {
   return Math.round(qty * 1e6) / 1e6;
+}
+
+function formatQty(qty: number): string {
+  const clean = Number(qty.toFixed(6));
+  return String(Object.is(clean, -0) ? 0 : clean);
 }
 
 function itemWorthPaise(item: InventoryItem): number {
@@ -67,6 +73,7 @@ export function InventoryView({
   session,
   ownerPin,
   onRequestOwnerPin,
+  onClearOwnerPin,
   catalog,
   onCatalogUpdated,
   currencySymbol,
@@ -91,6 +98,8 @@ export function InventoryView({
   const inlineAdjustLockRef = useRef(false);
 
   // Raw Stock & Valuation tab state
+  const [stockSearch, setStockSearch] = useState('');
+  const [lowStockOnly, setLowStockOnly] = useState(false);
   const [summary, setSummary] = useState<InventorySummaryDto>({
     items: [],
     totalStockWorthPaise: 0,
@@ -153,6 +162,24 @@ export function InventoryView({
     void loadSummary();
   }, [loadSummary]);
 
+  useEffect(() => {
+    if (ownerPin === null) {
+      setMovPin('');
+      setCatPin('');
+      setInlineAdjustItemId(null);
+      setInlineAdjustQty('');
+    }
+  }, [ownerPin]);
+
+  useEffect(() => {
+    if (
+      menuCategoryFilter !== 'ALL' &&
+      !resolvedCatalog.categories.some((c) => String(c.id) === menuCategoryFilter)
+    ) {
+      setMenuCategoryFilter('ALL');
+    }
+  }, [resolvedCatalog.categories, menuCategoryFilter]);
+
   // Esc closes open stock modals when not submitting
   useEffect(() => {
     if (!movementTarget && !showCatalogModal) return;
@@ -207,6 +234,32 @@ export function InventoryView({
       ),
     );
   }, [summary.items, summary.totalStockWorthPaise]);
+
+  const filteredStockItems = useMemo(() => {
+    const q = stockSearch.trim().toLowerCase();
+    return summary.items.filter((item) => {
+      if (lowStockOnly && item.current_qty > item.low_stock_threshold) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.unit.toLowerCase().includes(q) ||
+        (TRACKING_MODE_LABEL[item.tracking_mode] ?? item.tracking_mode).toLowerCase().includes(q)
+      );
+    });
+  }, [summary.items, stockSearch, lowStockOnly]);
+
+  function switchToMenuTab() {
+    if (activeTab === 'stock') {
+      onClearOwnerPin?.();
+      setMovementTarget(null);
+      setShowCatalogModal(false);
+      setMovPin('');
+      setCatPin('');
+      setInlineAdjustItemId(null);
+      setInlineAdjustQty('');
+    }
+    setActiveTab('menu');
+  }
 
   async function handleToggleAvailability(item: MenuItemWithDetails) {
     if (togglingIdsRef.current.has(item.id)) return;
@@ -295,9 +348,9 @@ export function InventoryView({
     setEditingItem(item);
     setCatName(item.name);
     setCatUnit(item.unit);
-    setCatQty(String(item.current_qty));
+    setCatQty(formatQty(item.current_qty));
     setCatCostRs(String(item.unit_cost_paise / 100));
-    setCatThreshold(String(item.low_stock_threshold));
+    setCatThreshold(formatQty(item.low_stock_threshold));
     setCatMode(item.tracking_mode);
     setCatPin(ownerPin ?? '');
     setCatError(null);
@@ -460,7 +513,7 @@ export function InventoryView({
             type="button"
             role="tab"
             aria-selected={activeTab === 'menu'}
-            onClick={() => setActiveTab('menu')}
+            onClick={switchToMenuTab}
             className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
               activeTab === 'menu'
                 ? 'bg-[#D98A1F] text-[#FFFFFF]'
@@ -601,7 +654,7 @@ export function InventoryView({
                                   : 'text-[#2B1E16]'
                               }`}
                             >
-                              {linkedInv.name}: {linkedInv.current_qty} {linkedInv.unit}
+                              {linkedInv.name}: {formatQty(linkedInv.current_qty)} {linkedInv.unit}
                             </span>
                             {isInlineEditing ? (
                               <div className="inline-flex items-center gap-1">
@@ -737,7 +790,7 @@ export function InventoryView({
             <div className="flex items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={() => setActiveTab('menu')}
+                onClick={switchToMenuTab}
                 className="px-4 py-2.5 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-xs font-semibold text-[#2B1E16]"
               >
                 Back to Menu Availability
@@ -786,6 +839,60 @@ export function InventoryView({
             </button>
           </div>
 
+          {summary.lowStockCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setLowStockOnly((prev) => !prev)}
+              className={`w-full rounded-lg border px-3.5 py-2.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                lowStockOnly
+                  ? 'border-[#C62828]/50 bg-[#C62828]/15 text-[#C62828]'
+                  : 'border-[#D98A1F]/40 bg-[#D98A1F]/10 hover:bg-[#D98A1F]/15 text-[#2B1E16]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 font-semibold">
+                <AlertTriangle className="w-4 h-4 text-[#C62828] shrink-0" />
+                {summary.lowStockCount} {summary.lowStockCount === 1 ? 'item is' : 'items are'} at or below low-stock threshold
+              </span>
+              <span className="font-bold underline shrink-0">
+                {lowStockOnly ? 'Show All Items' : 'View Low Stock Only'}
+              </span>
+            </button>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-1 min-w-[260px] items-center gap-2">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-3.5 h-3.5 text-[#6E5A4B] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  aria-label="Search raw stock items"
+                  value={stockSearch}
+                  onChange={(e) => setStockSearch(e.target.value)}
+                  placeholder="Search stock items by name or unit..."
+                  className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] pl-8 pr-3 py-2 text-xs text-[#2B1E16] placeholder:text-[#6E5A4B]/70 focus:border-[#D98A1F] focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={lowStockOnly}
+                onClick={() => setLowStockOnly((prev) => !prev)}
+                className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  lowStockOnly
+                    ? 'border-[#C62828]/40 bg-[#C62828]/15 text-[#C62828]'
+                    : 'border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] text-[#2B1E16]'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Low Stock Only ({summary.lowStockCount})
+              </button>
+            </div>
+
+            <span className="rounded-full border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-1 text-xs font-medium text-[#6E5A4B] tabular-nums">
+              Showing {filteredStockItems.length} of {summary.items.length}
+            </span>
+          </div>
+
           {loadError && (
             <div
               role="alert"
@@ -815,7 +922,7 @@ export function InventoryView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E3D7C5]">
-                {summary.items.map((item) => {
+                {filteredStockItems.map((item) => {
                   const isLow = item.current_qty <= item.low_stock_threshold;
                   const worthPaise = itemWorthPaise(item);
                   return (
@@ -830,7 +937,7 @@ export function InventoryView({
                           )}
                         </div>
                         <div className="text-[11px] text-[#6E5A4B] tabular-nums">
-                          Threshold: {item.low_stock_threshold} {item.unit}
+                          Threshold: {formatQty(item.low_stock_threshold)} {item.unit}
                         </div>
                       </td>
                       <td className="px-4 py-3">
@@ -839,7 +946,7 @@ export function InventoryView({
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right font-bold text-[#2B1E16] tabular-nums">
-                        {item.current_qty} {item.unit}
+                        {formatQty(item.current_qty)} {item.unit}
                       </td>
                       <td className="px-4 py-3 text-right text-[#6E5A4B] tabular-nums">
                         {formatCurrency(item.unit_cost_paise, currencySymbol)}
@@ -886,6 +993,27 @@ export function InventoryView({
                   <tr>
                     <td colSpan={6} className="px-4 py-10 text-center text-[#6E5A4B]">
                       Loading inventory items...
+                    </td>
+                  </tr>
+                )}
+                {!loadingSummary && summary.items.length > 0 && filteredStockItems.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-[#6E5A4B]">
+                      <div className="flex flex-col items-center gap-2.5">
+                        <span>No stock items match the current search or low-stock filter.</span>
+                        {(stockSearch.trim() || lowStockOnly) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStockSearch('');
+                              setLowStockOnly(false);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] text-xs font-semibold text-[#2B1E16]"
+                          >
+                            Clear filters
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 )}

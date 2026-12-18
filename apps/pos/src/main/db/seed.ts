@@ -118,8 +118,18 @@ export const DEFAULT_RETRO_MENU: MenuImportPayload = normalizeMenuImportPayload(
   officialMenuJson as unknown as MenuImportPayload,
 );
 
+export const MENU_SEED_VERSION = '2026-12-menu-94';
+
 function nullToUndefined<T>(value: T | null | undefined): T | undefined {
   return value === null ? undefined : value;
+}
+
+function normalizeShortCode(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toUpperCase();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 /**
@@ -186,7 +196,7 @@ function normalizeMenuImportPayload(raw: MenuImportPayload): MenuImportPayload {
         return {
           category: e.category as string,
           name: e.name as string,
-          shortCode: (e.shortCode ?? e.short_code) as string | null | undefined,
+          shortCode: normalizeShortCode(e.shortCode ?? e.short_code),
           dineInPricePaise: (e.dineInPricePaise ?? e.dine_in_price_paise) as number,
           takeawayPricePaise: nullToUndefined(
             (e.takeawayPricePaise ?? e.takeaway_price_paise) as number | null | undefined,
@@ -319,61 +329,77 @@ export function importMenuFromJson(
   validateMenuPayload(normalizedPayload);
 
   const tx = db.transaction((data: MenuImportPayload): ImportStats => {
-    const upsertCategory = db.prepare(`
-      INSERT INTO categories (name, sort_order, is_active)
-      VALUES (?, ?, 1)
-      ON CONFLICT(name) DO UPDATE SET
-        sort_order = excluded.sort_order,
-        is_active = 1
-      RETURNING id
+    const selectCategoryByName = db.prepare(
+      `SELECT id FROM categories WHERE LOWER(TRIM(name)) = LOWER(?)`,
+    );
+    const updateCategory = db.prepare(
+      `UPDATE categories SET name = ?, sort_order = ?, is_active = 1 WHERE id = ?`,
+    );
+    const insertCategory = db.prepare(
+      `INSERT INTO categories (name, sort_order, is_active) VALUES (?, ?, 1) RETURNING id`,
+    );
+
+    const selectAddonByName = db.prepare(
+      `SELECT id FROM addons WHERE LOWER(TRIM(name)) = LOWER(?)`,
+    );
+    const updateAddon = db.prepare(
+      `UPDATE addons
+       SET name = ?, price_paise = ?, is_global = ?, is_active = 1, sort_order = ?
+       WHERE id = ?`,
+    );
+    const insertAddon = db.prepare(
+      `INSERT INTO addons (name, price_paise, is_global, is_active, sort_order)
+       VALUES (?, ?, ?, 1, ?)
+       RETURNING id`,
+    );
+
+    const selectMenuItemByCategoryAndName = db.prepare(
+      `SELECT id FROM menu_items WHERE category_id = ? AND LOWER(TRIM(name)) = LOWER(?)`,
+    );
+    const updateMenuItem = db.prepare(`
+      UPDATE menu_items SET
+        name = ?,
+        short_code = ?,
+        has_variants = ?,
+        dine_in_price_paise = ?,
+        takeaway_price_paise = ?,
+        swiggy_price_paise = ?,
+        zomato_price_paise = ?,
+        is_available = ?,
+        is_veg = CASE WHEN ? = 1 THEN ? ELSE is_veg END,
+        photo_path = COALESCE(?, photo_path),
+        sort_order = ?
+      WHERE id = ?
     `);
-
-    const upsertAddon = db.prepare(`
-      INSERT INTO addons (name, price_paise, is_global, is_active, sort_order)
-      VALUES (?, ?, ?, 1, ?)
-      ON CONFLICT(name) DO UPDATE SET
-        price_paise = excluded.price_paise,
-        is_global = excluded.is_global,
-        is_active = 1,
-        sort_order = excluded.sort_order
-      RETURNING id
-    `);
-
-    const selectAddonByName = db.prepare(`SELECT id FROM addons WHERE name = ?`);
-
-    const upsertMenuItem = db.prepare(`
+    const insertMenuItem = db.prepare(`
       INSERT INTO menu_items (
         category_id, name, short_code, has_variants,
         dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
         is_available, is_veg, photo_path, sort_order
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(category_id, name) DO UPDATE SET
-        short_code = excluded.short_code,
-        has_variants = excluded.has_variants,
-        dine_in_price_paise = excluded.dine_in_price_paise,
-        takeaway_price_paise = excluded.takeaway_price_paise,
-        swiggy_price_paise = excluded.swiggy_price_paise,
-        zomato_price_paise = excluded.zomato_price_paise,
-        is_available = excluded.is_available,
-        is_veg = CASE WHEN ? = 1 THEN excluded.is_veg ELSE menu_items.is_veg END,
-        photo_path = COALESCE(excluded.photo_path, menu_items.photo_path),
-        sort_order = excluded.sort_order
       RETURNING id
     `);
 
-    const upsertVariant = db.prepare(`
+    const selectVariantByItemAndName = db.prepare(
+      `SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND LOWER(TRIM(name)) = LOWER(?)`,
+    );
+    const updateVariant = db.prepare(`
+      UPDATE menu_item_variants SET
+        name = ?,
+        dine_in_price_paise = ?,
+        takeaway_price_paise = ?,
+        swiggy_price_paise = ?,
+        zomato_price_paise = ?,
+        sort_order = ?,
+        is_active = 1
+      WHERE id = ?
+    `);
+    const insertVariant = db.prepare(`
       INSERT INTO menu_item_variants (
         menu_item_id, name,
         dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
         sort_order, is_active
       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-      ON CONFLICT(menu_item_id, name) DO UPDATE SET
-        dine_in_price_paise = excluded.dine_in_price_paise,
-        takeaway_price_paise = excluded.takeaway_price_paise,
-        swiggy_price_paise = excluded.swiggy_price_paise,
-        zomato_price_paise = excluded.zomato_price_paise,
-        sort_order = excluded.sort_order,
-        is_active = 1
     `);
 
     const deactivateItemVariants = db.prepare(
@@ -384,6 +410,16 @@ export function importMenuFromJson(
       `INSERT OR IGNORE INTO menu_item_addons (menu_item_id, addon_id) VALUES (?, ?)`,
     );
 
+    const upsertCategoryRecord = (name: string, sortOrder: number): number => {
+      const existing = selectCategoryByName.get(name) as { id: number } | undefined;
+      if (existing) {
+        updateCategory.run(name, sortOrder, existing.id);
+        return existing.id;
+      }
+      const inserted = insertCategory.get(name, sortOrder) as { id: number };
+      return inserted.id;
+    };
+
     const categoryIdByName = new Map<string, number>();
     let nextCategoryOrder = 1;
 
@@ -391,8 +427,8 @@ export function importMenuFromJson(
       const name = cat.name.trim();
       const sortOrder = cat.sortOrder ?? nextCategoryOrder;
       nextCategoryOrder = Math.max(nextCategoryOrder, sortOrder + 1);
-      const row = upsertCategory.get(name, sortOrder) as { id: number };
-      categoryIdByName.set(name, row.id);
+      const id = upsertCategoryRecord(name, sortOrder);
+      categoryIdByName.set(name.toLowerCase(), id);
     }
 
     const addonIdByName = new Map<string, number>();
@@ -401,13 +437,18 @@ export function importMenuFromJson(
     for (let i = 0; i < (data.addons ?? []).length; i += 1) {
       const addon = data.addons![i];
       const name = addon.name.trim();
-      const row = upsertAddon.get(
-        name,
-        addon.pricePaise,
-        addon.isGlobal ? 1 : 0,
-        addon.sortOrder ?? i + 1,
-      ) as { id: number };
-      addonIdByName.set(name, row.id);
+      const sortOrder = addon.sortOrder ?? i + 1;
+      const isGlobal = addon.isGlobal ? 1 : 0;
+      const existing = selectAddonByName.get(name) as { id: number } | undefined;
+      let addonId: number;
+      if (existing) {
+        updateAddon.run(name, addon.pricePaise, isGlobal, sortOrder, existing.id);
+        addonId = existing.id;
+      } else {
+        const inserted = insertAddon.get(name, addon.pricePaise, isGlobal, sortOrder) as { id: number };
+        addonId = inserted.id;
+      }
+      addonIdByName.set(name.toLowerCase(), addonId);
       addonsCount += 1;
     }
 
@@ -418,12 +459,12 @@ export function importMenuFromJson(
     for (let idx = 0; idx < data.items.length; idx += 1) {
       const entry = data.items[idx];
       const catName = entry.category.trim();
-      let categoryId = categoryIdByName.get(catName);
+      const catKey = catName.toLowerCase();
+      let categoryId = categoryIdByName.get(catKey);
       if (categoryId === undefined) {
-        const row = upsertCategory.get(catName, nextCategoryOrder) as { id: number };
+        categoryId = upsertCategoryRecord(catName, nextCategoryOrder);
         nextCategoryOrder += 1;
-        categoryId = row.id;
-        categoryIdByName.set(catName, categoryId);
+        categoryIdByName.set(catKey, categoryId);
       }
 
       const dineIn = entry.dineInPricePaise;
@@ -432,61 +473,94 @@ export function importMenuFromJson(
       const zomato = entry.zomatoPricePaise ?? swiggy;
       const variants = entry.variants ?? [];
       const hasVariants = variants.length > 0 ? 1 : 0;
+      const itemName = entry.name.trim();
+      const shortCode = normalizeShortCode(entry.shortCode) ?? null;
+      const isAvailable = entry.isAvailable === false ? 0 : 1;
+      const isVegFlag = entry.isVeg === false ? 0 : 1;
+      const hasIsVeg = entry.isVeg !== undefined ? 1 : 0;
+      const photoPath = entry.photoPath?.trim() ? entry.photoPath.trim() : null;
+      const sortOrder = entry.sortOrder ?? idx + 1;
 
-      const itemRow = upsertMenuItem.get(
-        categoryId,
-        entry.name.trim(),
-        entry.shortCode ?? null,
-        hasVariants,
-        dineIn,
-        takeaway,
-        swiggy,
-        zomato,
-        entry.isAvailable === false ? 0 : 1,
-        entry.isVeg === false ? 0 : 1,
-        entry.photoPath?.trim() ? entry.photoPath.trim() : null,
-        entry.sortOrder ?? idx + 1,
-        entry.isVeg !== undefined ? 1 : 0,
-      ) as { id: number };
-      importedItemIds.add(itemRow.id);
+      const existingItem = selectMenuItemByCategoryAndName.get(categoryId, itemName) as
+        | { id: number }
+        | undefined;
+      let itemId: number;
+      if (existingItem) {
+        updateMenuItem.run(
+          itemName,
+          shortCode,
+          hasVariants,
+          dineIn,
+          takeaway,
+          swiggy,
+          zomato,
+          isAvailable,
+          hasIsVeg,
+          isVegFlag,
+          photoPath,
+          sortOrder,
+          existingItem.id,
+        );
+        itemId = existingItem.id;
+      } else {
+        const inserted = insertMenuItem.get(
+          categoryId,
+          itemName,
+          shortCode,
+          hasVariants,
+          dineIn,
+          takeaway,
+          swiggy,
+          zomato,
+          isAvailable,
+          isVegFlag,
+          photoPath,
+          sortOrder,
+        ) as { id: number };
+        itemId = inserted.id;
+      }
+
+      importedItemIds.add(itemId);
       itemsCount += 1;
 
-      // Deactivate omitted variants on re-import; active variants are re-enabled by upsertVariant below.
-      deactivateItemVariants.run(itemRow.id);
+      // Deactivate omitted variants on re-import; active variants are re-enabled below.
+      deactivateItemVariants.run(itemId);
 
       for (let vIdx = 0; vIdx < variants.length; vIdx += 1) {
         const v = variants[vIdx];
+        const vName = v.name.trim();
         const vDine = v.dineInPricePaise;
         const vTakeaway = v.takeawayPricePaise ?? vDine;
         const vSwiggy = v.swiggyPricePaise ?? vTakeaway;
         const vZomato = v.zomatoPricePaise ?? vSwiggy;
-        upsertVariant.run(
-          itemRow.id,
-          v.name.trim(),
-          vDine,
-          vTakeaway,
-          vSwiggy,
-          vZomato,
-          v.sortOrder ?? vIdx + 1,
-        );
+        const vSort = v.sortOrder ?? vIdx + 1;
+        const existingVariant = selectVariantByItemAndName.get(itemId, vName) as
+          | { id: number }
+          | undefined;
+        if (existingVariant) {
+          updateVariant.run(vName, vDine, vTakeaway, vSwiggy, vZomato, vSort, existingVariant.id);
+        } else {
+          insertVariant.run(itemId, vName, vDine, vTakeaway, vSwiggy, vZomato, vSort);
+        }
         variantsCount += 1;
       }
 
       if (entry.addonNames !== undefined) {
-        deleteItemAddons.run(itemRow.id);
+        deleteItemAddons.run(itemId);
         for (const rawAddonName of entry.addonNames) {
           const addonName = rawAddonName.trim();
           if (!addonName) continue;
-          let addonId = addonIdByName.get(addonName);
+          const addonKey = addonName.toLowerCase();
+          let addonId = addonIdByName.get(addonKey);
           if (addonId === undefined) {
             const existing = selectAddonByName.get(addonName) as { id: number } | undefined;
             if (!existing) {
               throw new Error(`Unknown addon "${addonName}" referenced by item "${entry.name}"`);
             }
             addonId = existing.id;
-            addonIdByName.set(addonName, addonId);
+            addonIdByName.set(addonKey, addonId);
           }
-          insertItemAddon.run(itemRow.id, addonId);
+          insertItemAddon.run(itemId, addonId);
         }
       }
     }
@@ -668,7 +742,7 @@ export function importMenuFromCsv(db: Database.Database, csvText: string): Impor
     const isVeg = isVegIdx >= 0 ? parseOptionalBool(r[isVegIdx]) : undefined;
     const photoPath =
       photoPathIdx >= 0 && r[photoPathIdx]?.trim() ? r[photoPathIdx].trim() : undefined;
-    const shortCode = shortCodeIdx >= 0 && r[shortCodeIdx] ? r[shortCodeIdx] : null;
+    const shortCode = normalizeShortCode(shortCodeIdx >= 0 ? r[shortCodeIdx] : undefined) ?? null;
     const variantName = variantIdx >= 0 ? (r[variantIdx] ?? '').trim() : '';
     const addonList =
       addonsIdx >= 0 && r[addonsIdx]
@@ -678,7 +752,7 @@ export function importMenuFromCsv(db: Database.Database, csvText: string): Impor
             .filter(Boolean)
         : undefined;
 
-    const key = `${category}\u0000${name}`;
+    const key = `${category.toLowerCase()}::${name.toLowerCase()}`;
     let existing = itemsMap.get(key);
     if (!existing) {
       existing = {
@@ -696,6 +770,9 @@ export function importMenuFromCsv(db: Database.Database, csvText: string): Impor
       };
       itemsMap.set(key, existing);
     } else {
+      if (!existing.shortCode && shortCode) {
+        existing.shortCode = shortCode;
+      }
       if (isVeg !== undefined) {
         existing.isVeg = isVeg;
       }
@@ -839,13 +916,17 @@ function seedBundledAssets(
 
 /**
  * Seeds default settings, Owner ('1234') and Cashier ('0000') accounts,
- * the 16-category/98-item menu, and sample inventory items when empty.
+ * the 15-category/94-item menu, and sample inventory items when empty.
  * When userDataDir is supplied, also copies bundled receipt logo and seed menu photos on fresh seed.
  */
 export function seedDefaultsIfEmpty(db: Database.Database, options?: SeedDefaultsOptions): void {
   let isFreshMenuSeed = false;
   const tx = db.transaction(() => {
     const insertSetting = db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`);
+    const upsertSetting = db.prepare(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    );
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
       insertSetting.run(key, value);
     }
@@ -862,18 +943,54 @@ export function seedDefaultsIfEmpty(db: Database.Database, options?: SeedDefault
     const categoryCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM categories`).get() as { cnt: number }).cnt;
     if (categoryCount === 0) {
       importMenuFromJson(db, DEFAULT_RETRO_MENU);
+      upsertSetting.run('menu_seed_version', MENU_SEED_VERSION);
       isFreshMenuSeed = true;
     } else {
-      // Auto-upgrade untouched legacy sample menu on existing local DBs when zero orders exist
-      const orderCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM orders`).get() as { cnt: number }).cnt;
-      const hasLegacySample = Boolean(
-        db.prepare(`SELECT 1 FROM menu_items WHERE name = 'Espresso Single Shot'`).get(),
-      );
-      const hasOfficialSig = Boolean(
-        db.prepare(`SELECT 1 FROM categories WHERE name = 'Signatures'`).get(),
-      );
-      if (orderCount === 0 && hasLegacySample && !hasOfficialSig) {
+      const seedVersionRow = db
+        .prepare(`SELECT value FROM settings WHERE key = 'menu_seed_version'`)
+        .get() as { value: string } | undefined;
+
+      if (seedVersionRow?.value !== MENU_SEED_VERSION) {
+        const preservedByShortCode = new Map<
+          string,
+          { photoPath: string | null; stockItemId: number | null }
+        >();
+        const existingItems = db
+          .prepare(
+            `SELECT UPPER(TRIM(short_code)) AS code, photo_path, stock_item_id
+             FROM menu_items
+             WHERE short_code IS NOT NULL AND TRIM(short_code) != ''`,
+          )
+          .all() as Array<{
+            code: string;
+            photo_path: string | null;
+            stock_item_id: number | null;
+          }>;
+
+        for (const row of existingItems) {
+          const photoPath = row.photo_path?.trim() ? row.photo_path.trim() : null;
+          const stockItemId = row.stock_item_id ?? null;
+          if (photoPath !== null || stockItemId !== null) {
+            preservedByShortCode.set(row.code, { photoPath, stockItemId });
+          }
+        }
+
         importMenuFromJson(db, DEFAULT_RETRO_MENU, { replaceExisting: true });
+
+        if (preservedByShortCode.size > 0) {
+          const restoreStmt = db.prepare(
+            `UPDATE menu_items
+             SET photo_path = COALESCE(?, photo_path),
+                 stock_item_id = COALESCE(?, stock_item_id)
+             WHERE UPPER(TRIM(short_code)) = ?
+               AND is_available = 1`,
+          );
+          for (const [code, saved] of preservedByShortCode) {
+            restoreStmt.run(saved.photoPath, saved.stockItemId, code);
+          }
+        }
+
+        upsertSetting.run('menu_seed_version', MENU_SEED_VERSION);
         isFreshMenuSeed = true;
       }
     }

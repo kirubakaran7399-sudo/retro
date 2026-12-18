@@ -30,6 +30,7 @@ export interface UpsertInventoryItemInput {
   unitCostPaise: number;
   lowStockThreshold: number;
   trackingMode: TrackingMode;
+  isActive?: boolean;
   ownerPin: string;
 }
 
@@ -48,6 +49,8 @@ interface InventoryRow {
 function mapInventoryRow(row: InventoryRow): InventoryItem {
   return {
     ...row,
+    current_qty: roundQty(row.current_qty),
+    low_stock_threshold: roundQty(row.low_stock_threshold),
     is_active: row.is_active === 1,
   };
 }
@@ -210,17 +213,21 @@ function updateExistingInventoryItem(
     unitCostPaise: number;
     lowStockThreshold: number;
     trackingMode: TrackingMode;
+    isActive?: boolean;
+    currentQty?: number;
   },
 ): InventoryItem {
+  const nextIsActive = params.isActive === false ? 0 : 1;
   const updated = db
     .prepare(
       `UPDATE inventory_items
        SET name = ?,
            unit = ?,
+           current_qty = COALESCE(?, current_qty),
            unit_cost_paise = ?,
            low_stock_threshold = ?,
            tracking_mode = ?,
-           is_active = 1,
+           is_active = ?,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE id = ?
        RETURNING id, name, unit, current_qty, unit_cost_paise, low_stock_threshold, tracking_mode, is_active, updated_at`,
@@ -228,9 +235,11 @@ function updateExistingInventoryItem(
     .get(
       params.name,
       params.unit,
+      params.currentQty ?? null,
       params.unitCostPaise,
       params.lowStockThreshold,
       params.trackingMode,
+      nextIsActive,
       id,
     ) as InventoryRow;
 
@@ -287,15 +296,39 @@ export function upsertInventoryItem(
         unitCostPaise,
         lowStockThreshold,
         trackingMode: input.trackingMode,
+        isActive: input.isActive,
       });
     }
 
     const existingByName = db
-      .prepare(`SELECT id FROM inventory_items WHERE LOWER(TRIM(name)) = LOWER(?)`)
-      .get(trimmedName) as { id: number } | undefined;
+      .prepare(`SELECT id, is_active, current_qty FROM inventory_items WHERE LOWER(TRIM(name)) = LOWER(?)`)
+      .get(trimmedName) as { id: number; is_active: number; current_qty: number } | undefined;
 
     if (existingByName) {
-      throw new Error(`INVENTORY_ITEM_ALREADY_EXISTS: ${trimmedName}`);
+      if (existingByName.is_active === 1) {
+        throw new Error(`INVENTORY_ITEM_ALREADY_EXISTS: ${trimmedName}`);
+      }
+      const nextQty = input.currentQty !== undefined ? roundQty(input.currentQty) : undefined;
+      const reactivated = updateExistingInventoryItem(db, existingByName.id, {
+        name: trimmedName,
+        unit: input.unit,
+        unitCostPaise,
+        lowStockThreshold,
+        trackingMode: input.trackingMode,
+        isActive: true,
+        currentQty: nextQty,
+      });
+      if (nextQty !== undefined) {
+        const delta = roundQty(nextQty - existingByName.current_qty);
+        if (delta !== 0) {
+          db.prepare(
+            `INSERT INTO stock_movements (
+               inventory_item_id, movement_type, qty_delta, unit_cost_paise, reference_order_id, note, staff_id
+             ) VALUES (?, 'ADJUSTMENT', ?, ?, NULL, 'Reactivated stock item', ?)`,
+          ).run(reactivated.id, delta, unitCostPaise, ownerId);
+        }
+      }
+      return reactivated;
     }
 
     const initialQty = input.currentQty !== undefined ? roundQty(input.currentQty) : 0;

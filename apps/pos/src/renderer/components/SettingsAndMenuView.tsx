@@ -143,6 +143,7 @@ export function SettingsAndMenuView({
     () => (typeof window.posApi.getOwnerSettings === 'function' ? 'loading' : 'loaded'),
   );
   const dirtyFieldsRef = useRef<Set<keyof RestaurantSettings>>(new Set());
+  const relaySecretSavedRef = useRef(false);
   const [showRelaySecret, setShowRelaySecret] = useState(false);
 
   const [staffList, setStaffList] = useState<StaffUser[]>([]);
@@ -266,6 +267,7 @@ export function SettingsAndMenuView({
           const next = settingsToForm(full);
           const merged = { ...prev };
           for (const key of Object.keys(next) as Array<keyof RestaurantSettings>) {
+            if (key === 'relay_secret' && relaySecretSavedRef.current) continue;
             if (!dirtyFieldsRef.current.has(key)) {
               merged[key] = next[key];
             }
@@ -350,6 +352,15 @@ export function SettingsAndMenuView({
     setMenuPage(0);
   }, [menuSearch, menuCategoryFilter]);
 
+  useEffect(() => {
+    if (
+      menuCategoryFilter !== 'ALL' &&
+      !catalog.categories.some((c) => String(c.id) === menuCategoryFilter)
+    ) {
+      setMenuCategoryFilter('ALL');
+    }
+  }, [catalog.categories, menuCategoryFilter]);
+
   // Esc closes Variant Manager modal when OwnerPinModal is not open on top
   useEffect(() => {
     if (variantTargetItemId === null || ownerActionModal !== null) return;
@@ -363,28 +374,31 @@ export function SettingsAndMenuView({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [variantTargetItemId, ownerActionModal]);
 
-  const refreshPrinterStatus = useCallback(
-    async (printerNameOverride?: string) => {
-      if (typeof window.posApi.getPrinterStatus !== 'function') return;
-      const reqId = ++printerStatusReqRef.current;
-      setCheckingPrinter(true);
-      try {
-        const status = await window.posApi.getPrinterStatus(
-          printerNameOverride ?? form.printer_name,
-        );
-        if (reqId !== printerStatusReqRef.current) return;
-        setPrinterStatus(status);
-      } catch (err) {
-        if (reqId !== printerStatusReqRef.current) return;
-        setErrorBanner(humanizePosError(err, 'Failed to query printer status'));
-      } finally {
-        if (reqId === printerStatusReqRef.current) {
-          setCheckingPrinter(false);
-        }
+  const printerNameRef = useRef(form.printer_name);
+  printerNameRef.current = form.printer_name;
+  const backupDirRef = useRef(form.backup_dir);
+  backupDirRef.current = form.backup_dir;
+  const skipNextBackupDebounceRef = useRef(false);
+
+  const refreshPrinterStatus = useCallback(async (printerNameOverride?: string) => {
+    if (typeof window.posApi.getPrinterStatus !== 'function') return;
+    const reqId = ++printerStatusReqRef.current;
+    setCheckingPrinter(true);
+    try {
+      const status = await window.posApi.getPrinterStatus(
+        printerNameOverride ?? printerNameRef.current,
+      );
+      if (reqId !== printerStatusReqRef.current) return;
+      setPrinterStatus(status);
+    } catch (err) {
+      if (reqId !== printerStatusReqRef.current) return;
+      setErrorBanner(humanizePosError(err, 'Failed to query printer status'));
+    } finally {
+      if (reqId === printerStatusReqRef.current) {
+        setCheckingPrinter(false);
       }
-    },
-    [form.printer_name],
-  );
+    }
+  }, []);
 
   const refreshBackupStatus = useCallback(
     async (dirOverride?: string) => {
@@ -394,7 +408,7 @@ export function SettingsAndMenuView({
       try {
         const status = await window.posApi.getBackupStatus(
           ownerPin,
-          dirOverride ?? form.backup_dir,
+          dirOverride ?? backupDirRef.current,
         );
         if (reqId !== backupStatusReqRef.current) return;
         setBackupStatus(status);
@@ -407,20 +421,55 @@ export function SettingsAndMenuView({
         }
       }
     },
-    [ownerPin, form.backup_dir],
+    [ownerPin],
   );
 
-  // Query Windows Spooler status automatically when ATPOS Printer & Status tab opens
+  // Query Windows Spooler immediately when tab opens; debounce 500ms while typing printer name
+  const wasPrinterTabRef = useRef(false);
   useEffect(() => {
-    if (activeTab !== 'printer') return;
-    void refreshPrinterStatus();
-  }, [activeTab, refreshPrinterStatus]);
+    if (activeTab !== 'printer') {
+      wasPrinterTabRef.current = false;
+      return;
+    }
+    const isTabOpen = !wasPrinterTabRef.current;
+    wasPrinterTabRef.current = true;
+    if (isTabOpen) {
+      void refreshPrinterStatus(form.printer_name);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refreshPrinterStatus(form.printer_name);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, form.printer_name, refreshPrinterStatus]);
 
-  // Query backup status automatically when Backups tab opens
+  // Query backup status immediately when tab opens; debounce 500ms while typing backup dir
+  const lastBackupsEntryRef = useRef<{ active: boolean; ownerPin: string }>({
+    active: false,
+    ownerPin,
+  });
   useEffect(() => {
-    if (activeTab !== 'backups') return;
-    void refreshBackupStatus();
-  }, [activeTab, refreshBackupStatus]);
+    if (activeTab !== 'backups') {
+      lastBackupsEntryRef.current = { active: false, ownerPin };
+      return;
+    }
+    const prev = lastBackupsEntryRef.current;
+    const isImmediate = !prev.active || prev.ownerPin !== ownerPin;
+    lastBackupsEntryRef.current = { active: true, ownerPin };
+    if (isImmediate) {
+      skipNextBackupDebounceRef.current = false;
+      void refreshBackupStatus(form.backup_dir);
+      return;
+    }
+    if (skipNextBackupDebounceRef.current) {
+      skipNextBackupDebounceRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refreshBackupStatus(form.backup_dir);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, ownerPin, form.backup_dir, refreshBackupStatus]);
 
   const refreshUpdateStatus = useCallback(async () => {
     if (typeof window.posApi.getUpdateStatus !== 'function') return;
@@ -569,6 +618,25 @@ export function SettingsAndMenuView({
         fieldId: 'set-sac-code',
       };
     }
+    const prefixFields: Array<{
+      key: 'invoice_prefix' | 'credit_note_prefix' | 'aggregator_prefix';
+      label: string;
+      fieldId: string;
+    }> = [
+      { key: 'invoice_prefix', label: 'Invoice prefix', fieldId: 'set-invoice-prefix' },
+      { key: 'credit_note_prefix', label: 'Credit Note prefix', fieldId: 'set-cn-prefix' },
+      { key: 'aggregator_prefix', label: 'Aggregator prefix', fieldId: 'set-agg-prefix' },
+    ];
+    for (const { key, label, fieldId } of prefixFields) {
+      const trimmed = form[key].trim();
+      if (!trimmed || /[/\s]/.test(trimmed)) {
+        return {
+          message: `${label} is required and cannot contain "/" or spaces.`,
+          tab: 'cafe',
+          fieldId,
+        };
+      }
+    }
     if (!form.printer_name.trim()) {
       return { message: 'Windows printer name is required.', tab: 'printer', fieldId: 'set-printer-name' };
     }
@@ -693,6 +761,9 @@ export function SettingsAndMenuView({
     try {
       const dir = await window.posApi.selectFolder(form.backup_dir || undefined);
       if (dir) {
+        if (activeTab === 'backups' && dir !== form.backup_dir) {
+          skipNextBackupDebounceRef.current = true;
+        }
         updateField('backup_dir', dir);
         if (activeTab === 'backups') {
           void refreshBackupStatus(dir);
@@ -799,7 +870,13 @@ export function SettingsAndMenuView({
       return;
     }
 
-    const patch: Partial<Record<keyof RestaurantSettings, string>> = { ...form };
+    const patch: Partial<Record<keyof RestaurantSettings, string>> = {
+      ...form,
+      gstin: form.gstin.trim().toUpperCase(),
+      invoice_prefix: form.invoice_prefix.trim(),
+      credit_note_prefix: form.credit_note_prefix.trim(),
+      aggregator_prefix: form.aggregator_prefix.trim(),
+    };
     if (ownerSettingsStatus !== 'loaded' && !dirtyFieldsRef.current.has('relay_secret')) {
       delete patch.relay_secret;
     }
@@ -814,6 +891,10 @@ export function SettingsAndMenuView({
           patch.relay_secret !== undefined ? patch.relay_secret : form.relay_secret;
         dirtyFieldsRef.current.clear();
         setForm({ ...settingsToForm(updated), relay_secret: retainedSecret });
+        if (patch.relay_secret !== undefined) {
+          relaySecretSavedRef.current = true;
+          setOwnerSettingsStatus('loaded');
+        }
         onSettingsUpdated({ ...updated, relay_secret: '' });
         setOwnerActionModal(null);
         onStatusMessage('Settings saved');
@@ -918,8 +999,8 @@ export function SettingsAndMenuView({
     item: MenuItemWithDetails,
     sourcePathOrDataUrl: string,
     statusText: string,
-  ): Promise<boolean> {
-    if (photoLockRef.current) return false;
+  ): Promise<void> {
+    if (photoLockRef.current) return;
     setErrorBanner(null);
     photoLockRef.current = true;
     setPhotoBusyItemId(item.id);
@@ -927,10 +1008,6 @@ export function SettingsAndMenuView({
       await window.posApi.uploadMenuPhoto(item.id, sourcePathOrDataUrl, ownerPin);
       await onCatalogUpdated();
       onStatusMessage(statusText);
-      return true;
-    } catch (err) {
-      setErrorBanner(humanizePosError(err, 'Failed to upload item photo'));
-      return false;
     } finally {
       photoLockRef.current = false;
       setPhotoBusyItemId(null);
@@ -2502,6 +2579,9 @@ export function SettingsAndMenuView({
                     <button
                       type="button"
                       onClick={() => {
+                        if (form.backup_dir !== '') {
+                          skipNextBackupDebounceRef.current = true;
+                        }
                         updateField('backup_dir', '');
                         void refreshBackupStatus('');
                       }}
@@ -3072,27 +3152,23 @@ export function SettingsAndMenuView({
           outputMime={pendingCrop.outputMime}
           busy={photoBusyItemId === pendingCrop.item.id}
           onSaveCropped={async (dataUrl) => {
-            const ok = await submitItemPhoto(
+            await submitItemPhoto(
               pendingCrop.item,
               dataUrl,
               `Cropped photo saved for "${pendingCrop.item.name}"`,
             );
-            if (ok) {
-              setPendingCrop(null);
-            }
+            setPendingCrop(null);
           }}
           onUseFullImage={
             pendingCrop.originalPath
               ? async () => {
                   const fullPath = pendingCrop.originalPath!;
-                  const ok = await submitItemPhoto(
+                  await submitItemPhoto(
                     pendingCrop.item,
                     fullPath,
                     `Photo uploaded for "${pendingCrop.item.name}"`,
                   );
-                  if (ok) {
-                    setPendingCrop(null);
-                  }
+                  setPendingCrop(null);
                 }
               : undefined
           }

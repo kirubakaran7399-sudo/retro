@@ -65,4 +65,42 @@ describe('humanizePosError (m1)', () => {
       'UPI: pay at counter',
     );
   });
+
+  it('maps catalog, inventory, menu import, and settings prefix error codes to friendly messages', () => {
+    const cases: Array<[string, string]> = [
+      ['MENU_ITEM_NAME_REQUIRED', 'Please enter a menu item name.'],
+      ['CATEGORY_NAME_REQUIRED', 'Please enter a category name.'],
+      ['VARIANT_NAME_REQUIRED', 'Please enter a variant name.'],
+      ['ADDON_NAME_REQUIRED', 'Please enter an add-on name.'],
+      ['INVENTORY_NAME_REQUIRED', 'Please enter a stock item name.'],
+      ['INVALID_PAISE_PRICE', 'Price must be zero or a positive amount.'],
+      [
+        'INVALID_MENU_PAYLOAD',
+        'Menu import payload is invalid. Verify categories and items and try again.',
+      ],
+      ['INVALID_MOVEMENT_QTY', 'Enter a valid positive quantity for this stock movement.'],
+      ['INVALID_UNIT_COST', 'Unit cost must be zero or a positive amount.'],
+      ['INVALID_LOW_STOCK_THRESHOLD', 'Low stock threshold must be zero or a positive number.'],
+      [
+        'INVENTORY_ITEM_NOT_FOUND',
+        'Stock item could not be found. Refresh inventory and try again.',
+      ],
+      ['VARIANT_NOT_FOUND', 'Menu item variant could not be found. Refresh menu and try again.'],
+      ['ADDON_NOT_FOUND', 'Add-on could not be found. Refresh menu and try again.'],
+      ['MENU_ITEM_NOT_FOUND', 'Menu item could not be found. Refresh menu and try again.'],
+      ['INVALID_INVOICE_PREFIX', 'Invoice prefix must be 1 to 10 alphanumeric characters.'],
+      ['INVALID_CREDIT_NOTE_PREFIX', 'Credit Note prefix must be 1 to 10 alphanumeric characters.'],
+      ['INVALID_AGGREGATOR_PREFIX', 'Aggregator prefix must be 1 to 10 alphanumeric characters.'],
+    ];
+
+    for (const [code, expected] of cases) {
+      expect(humanizePosError(new Error(code), 'Fallback')).toBe(expected);
+      expect(
+        humanizePosError(
+          new Error(`Error invoking remote method 'catalog:action': Error: ${code}: detail`),
+          'Fallback',
+        ),
+      ).toBe(expected);
+    }
+  });
 });

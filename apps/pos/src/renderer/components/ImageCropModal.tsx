@@ -114,6 +114,7 @@ export function ImageCropModal({
   const [error, setError] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const inFlightRef = useRef(false);
   const dragStateRef = useRef<{
     handle: DragHandle;
     startClientX: number;
@@ -194,7 +195,8 @@ export function ImageCropModal({
 
   async function handleConfirmCrop() {
     const img = imgRef.current;
-    if (!img || !naturalSize || busy) return;
+    if (!img || !naturalSize || busy || inFlightRef.current) return;
+    inFlightRef.current = true;
     setError(null);
     try {
       const sx = Math.max(0, Math.round(crop.x * naturalSize.width));
@@ -219,16 +221,21 @@ export function ImageCropModal({
       await onSaveCropped(dataUrl);
     } catch (err) {
       setError(humanizePosError(err, 'Failed to crop and save image'));
+    } finally {
+      inFlightRef.current = false;
     }
   }
 
   async function handleSkipCrop() {
-    if (!onUseFullImage || busy) return;
+    if (!onUseFullImage || busy || inFlightRef.current) return;
+    inFlightRef.current = true;
     setError(null);
     try {
       await onUseFullImage();
     } catch (err) {
       setError(humanizePosError(err, 'Failed to upload full image'));
+    } finally {
+      inFlightRef.current = false;
     }
   }
 

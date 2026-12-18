@@ -108,6 +108,19 @@ function isItemSellable(item: MenuItemWithDetails): boolean {
   return item.is_available && (!item.has_variants || item.variants.some((v) => v.is_active));
 }
 
+function isCartLineSellable(
+  line: BillingCartLine,
+  itemById: Map<number, MenuItemWithDetails>,
+): boolean {
+  const item = itemById.get(line.menuItemId);
+  if (!item || !item.is_available) return false;
+  if (line.variantId !== null) {
+    const variant = item.variants.find((v) => v.id === line.variantId);
+    return Boolean(variant?.is_active);
+  }
+  return !item.has_variants;
+}
+
 function hasUnsavedOrderEdits(
   cart: BillingCartLine[],
   activeOpenOrder: OrderWithItems | null,
@@ -544,6 +557,7 @@ export function PosBilling({
 
   function updateLineQty(line: BillingCartLine, delta: number) {
     if (holdingRef.current || holdingOrder) return;
+    if (delta > 0 && !isCartLineSellable(line, itemById)) return;
     const nextQty = line.qty + delta;
     if (line.orderItemId && line.kotPrintedQty > 0 && nextQty < line.kotPrintedQty) {
       searchInputRef.current?.blur();
@@ -1286,6 +1300,7 @@ export function PosBilling({
               const grossLinePaise = unitPaise * line.qty;
               const netLinePaise = Math.max(0, grossLinePaise - (line.discountPaise ?? 0));
               const itemDef = itemById.get(line.menuItemId);
+              const lineSellable = isCartLineSellable(line, itemById);
 
               return (
                 <div
@@ -1310,7 +1325,7 @@ export function PosBilling({
                         kotPrintedQty: line.kotPrintedQty,
                       });
                     }}
-                    className="min-w-0 flex-1 text-left focus:outline-none disabled:cursor-default group"
+                    className="min-w-0 flex-1 text-left rounded-[4px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D98A1F] disabled:cursor-default group"
                   >
                     <div className="text-[13px] font-semibold text-[#2B1E16] truncate group-hover:text-[#B83B2A] transition-colors">
                       {line.itemName}
@@ -1360,10 +1375,19 @@ export function PosBilling({
                     </span>
                     <button
                       type="button"
-                      disabled={holdingOrder}
-                      aria-label={`Increase quantity of ${line.itemName}`}
+                      disabled={holdingOrder || !lineSellable}
+                      aria-label={
+                        lineSellable
+                          ? `Increase quantity of ${line.itemName}`
+                          : `${line.itemName} is sold out or unavailable`
+                      }
+                      title={
+                        lineSellable
+                          ? `Increase quantity of ${line.itemName}`
+                          : 'Item or variant is sold out / unavailable'
+                      }
                       onClick={() => updateLineQty(line, 1)}
-                      className="w-7 h-7 rounded-[6px] border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] disabled:opacity-45 text-[#2B1E16] font-bold text-xs flex items-center justify-center"
+                      className="w-7 h-7 rounded-[6px] border border-[#E3D7C5] bg-[#FBF6EE] hover:bg-[#F3EADA] disabled:opacity-45 disabled:cursor-not-allowed text-[#2B1E16] font-bold text-xs flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D98A1F]"
                     >
                       +
                     </button>

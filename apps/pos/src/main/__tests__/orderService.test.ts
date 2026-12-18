@@ -377,20 +377,20 @@ describe('orderService lifecycle', () => {
         staffId: cashierId,
         now: bizNow,
         items: [
-          { menuItemId: coffee.id, qty: 2 }, // 2 * 2000 = 4000
+          { menuItemId: coffee.id, qty: 2 }, // 2 * 2500 = 5000
           { menuItemId: vanilla.id, qty: 1 }, // 1 * 4900 = 4900
           { menuItemId: clubSandwichId, variantId: clubNonVegId, qty: 1 }, // 13900
         ],
       });
 
-      // Subtotal = 22800; discount = 800 -> total = 22000
+      // Subtotal = 23800; discount = 800 -> total = 23000
       // Rejects discount without Owner PIN
       expect(() =>
         settleOrder(db, {
           orderId: openOrder.id,
           staffId: cashierId,
           discountPaise: 800,
-          payments: [{ method: 'CASH', amountPaise: 22000 }],
+          payments: [{ method: 'CASH', amountPaise: 23000 }],
           now: bizNow,
         }),
       ).toThrow();
@@ -415,7 +415,7 @@ describe('orderService lifecycle', () => {
         ownerPin: '1234',
         payments: [
           { method: 'CASH', amountPaise: 10000, cashTenderedPaise: 15000 },
-          { method: 'UPI', amountPaise: 12000, reference: 'UPI-REF-99' },
+          { method: 'UPI', amountPaise: 13000, reference: 'UPI-REF-99' },
         ],
         customerPhone: '9876543210',
         customerName: 'Aarav',
@@ -425,7 +425,7 @@ describe('orderService lifecycle', () => {
       expect(settled.order.status).toBe('SETTLED');
       expect(settled.order.gst_liability).toBe('RESTAURANT_5PCT');
       expect(settled.order.invoice_number).toBe('RC/26-27/0001');
-      expect(settled.order.total_paise).toBe(22000);
+      expect(settled.order.total_paise).toBe(23000);
       expect(settled.order.cgst_paise + settled.order.sgst_paise).toBeGreaterThan(0);
       expect(settled.order.payments).toHaveLength(2);
       expect(settled.order.customer?.phone_e164).toBe('+919876543210');
@@ -448,7 +448,7 @@ describe('orderService lifecycle', () => {
         settleOrder(db, {
           orderId: openOrder.id,
           staffId: cashierId,
-          payments: [{ method: 'CASH', amountPaise: 22000 }],
+          payments: [{ method: 'CASH', amountPaise: 23000 }],
           now: bizNow,
         }),
       ).toThrow('ORDER_ALREADY_SETTLED');
@@ -488,7 +488,7 @@ describe('orderService lifecycle', () => {
         staffId: cashierId,
         items: [
           { menuItemId: teaId, qty: 2 }, // 3000
-          { menuItemId: coffee.id, qty: 1 }, // 2000
+          { menuItemId: coffee.id, qty: 1 }, // 2500
         ],
         now: bizNow,
       });
@@ -523,8 +523,8 @@ describe('orderService lifecycle', () => {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
-        items: [{ menuItemId: coffee.id, qty: 3 }], // 3 * 2000 = 6000
-        payments: [{ method: 'CASH', amountPaise: 6000 }],
+        items: [{ menuItemId: coffee.id, qty: 3 }], // 3 * 2500 = 7500
+        payments: [{ method: 'CASH', amountPaise: 7500 }],
         now: bizNow,
       });
 
@@ -588,7 +588,7 @@ describe('orderService lifecycle', () => {
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
         items: [{ menuItemId: coffee.id, qty: 1 }],
-        payments: [{ method: 'CASH', amountPaise: 2000 }],
+        payments: [{ method: 'CASH', amountPaise: 2500 }],
         now: mar31,
       });
       expect(settled.order.business_date).toBe('2027-03-31');
@@ -608,7 +608,7 @@ describe('orderService lifecycle', () => {
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
         items: [{ menuItemId: coffee.id, qty: 1 }],
-        payments: [{ method: 'CASH', amountPaise: 2000 }],
+        payments: [{ method: 'CASH', amountPaise: 2500 }],
         now: mar31,
       });
       vi.useFakeTimers();
@@ -649,10 +649,10 @@ describe('orderService lifecycle', () => {
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
         items: [
-          { menuItemId: coffee.id, qty: 5 }, // 10000
+          { menuItemId: coffee.id, qty: 5 }, // 12500
           { menuItemId: teaId, qty: 1 }, // 1500
         ],
-        payments: [{ method: 'CASH', amountPaise: 11500 }],
+        payments: [{ method: 'CASH', amountPaise: 14000 }],
         customerPhone: '9876543210',
         now: bizNow,
       });
@@ -700,7 +700,7 @@ describe('orderService lifecycle', () => {
       expect(manualMovements).toBe(1);
 
       // Menu, settings, staff, and inventory current_qty preserved
-      expect((db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items`).get() as { cnt: number }).cnt).toBe(98);
+      expect((db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items`).get() as { cnt: number }).cnt).toBe(94);
       expect((db.prepare(`SELECT COUNT(*) AS cnt FROM settings`).get() as { cnt: number }).cnt).toBeGreaterThan(0);
       expect((db.prepare(`SELECT COUNT(*) AS cnt FROM staff_users`).get() as { cnt: number }).cnt).toBe(2);
       const qtyAfterReset = (
@@ -973,8 +973,8 @@ describe('orderService lifecycle', () => {
         channel: 'TAKEAWAY',
         orderMode: 'COUNTER_PAY',
         staffId: cashierId,
-        items: [{ menuItemId: coffee.id, qty: 2 }], // 4000
-        payments: [{ method: 'CARD', amountPaise: 4000, reference: 'POS-CARD-1' }],
+        items: [{ menuItemId: coffee.id, qty: 2 }], // 5000
+        payments: [{ method: 'CARD', amountPaise: 5000, reference: 'POS-CARD-1' }],
         now: bizNow,
       });
       expect(cardOrder.order.payments![0].method).toBe('CARD');
@@ -1181,7 +1181,7 @@ describe('orderService lifecycle', () => {
         staffId: cashierId,
         now: bizNow,
         items: [{ menuItemId: coffee.id, qty: 2 }],
-        payments: [{ method: 'CASH', amountPaise: 4000 }],
+        payments: [{ method: 'CASH', amountPaise: 5000 }],
       });
       const qtyAfterSale = (
         db.prepare(`SELECT current_qty FROM inventory_items WHERE id = ?`).get(coffee.stock_item_id) as {
