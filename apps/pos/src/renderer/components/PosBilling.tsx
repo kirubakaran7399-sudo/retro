@@ -245,11 +245,14 @@ export function PosBilling({
 
   const [splitTargetLine, setSplitTargetLine] = useState<BillingCartLine | null>(null);
   const [splitNoteDraft, setSplitNoteDraft] = useState('');
-  const [showTableModal, setShowTableModal] = useState(false);
+  const [tableModalIntent, setTableModalIntent] = useState<'SELECT' | 'HOLD' | 'CHECKOUT' | null>(null);
+  const showTableModal = tableModalIntent !== null;
   const [showHeldPopover, setShowHeldPopover] = useState(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
-  const [pendingHoldOwnerApproval, setPendingHoldOwnerApproval] = useState(false);
+  const [pendingOwnerApproval, setPendingOwnerApproval] = useState<
+    { kind: 'HOLD'; tableNumber: string | null } | { kind: 'PROFORMA'; orderId: number } | null
+  >(null);
 
   const [cancelKotTarget, setCancelKotTarget] = useState<{
     line: BillingCartLine;
@@ -278,7 +281,7 @@ export function PosBilling({
     externalModalOpen ||
       pendingConfirm ||
       cancelKotTarget ||
-      pendingHoldOwnerApproval ||
+      pendingOwnerApproval ||
       showCheckoutModal ||
       splitTargetLine ||
       variantModalState ||
@@ -383,7 +386,8 @@ export function PosBilling({
       setCancelKotTarget(null);
       setVariantModalState(null);
       setSplitTargetLine(null);
-      setPendingHoldOwnerApproval(false);
+      setPendingOwnerApproval(null);
+      setTableModalIntent(null);
     }
   }, [openOrders, activeOpenOrder]);
 
@@ -408,6 +412,10 @@ export function PosBilling({
 
   function openCheckoutModal() {
     if (cart.length === 0 || holdingRef.current || holdingOrder) return;
+    if (channel === 'DINE_IN' && !selectedTable) {
+      openTableModal('CHECKOUT');
+      return;
+    }
     if (isAggregator && !isValidRiderCode) {
       setErrorBanner('Enter a 4-digit Rider Pickup Code before confirming.');
       return;
@@ -419,11 +427,11 @@ export function PosBilling({
     setShowCheckoutModal(true);
   }
 
-  function openTableModal() {
+  function openTableModal(intent: 'SELECT' | 'HOLD' | 'CHECKOUT' = 'SELECT') {
     if (holdingRef.current || holdingOrder) return;
     setShowHeldPopover(false);
     searchInputRef.current?.blur();
-    setShowTableModal(true);
+    setTableModalIntent(intent);
   }
 
   function switchChannel(nextChannel: Channel, openTableAfter = false): boolean {
@@ -431,7 +439,7 @@ export function PosBilling({
     setShowHeldPopover(false);
     if (nextChannel === channel) {
       if (openTableAfter && nextChannel === 'DINE_IN') {
-        openTableModal();
+        openTableModal('SELECT');
       }
       return true;
     }
@@ -455,7 +463,7 @@ export function PosBilling({
       setAggregatorPackagingRupees('0');
       setChannel(nextChannel);
       if (openTableAfter && nextChannel === 'DINE_IN') {
-        openTableModal();
+        openTableModal('SELECT');
       }
     };
 
@@ -470,6 +478,25 @@ export function PosBilling({
         message: 'Discard unsaved cart items/changes and switch channel?',
         confirmLabel: 'Discard & Switch',
         cancelLabel: 'Keep Working',
+        onConfirm: applyChannelSwitch,
+      });
+      return false;
+    }
+
+    if (
+      !activeOpenOrder &&
+      channel === 'DINE_IN' &&
+      nextChannel !== 'DINE_IN' &&
+      selectedTable !== null &&
+      cart.length > 0
+    ) {
+      const nextLabel = CHANNEL_PILLS.find((c) => c.channel === nextChannel)?.label ?? nextChannel;
+      searchInputRef.current?.blur();
+      setPendingConfirm({
+        title: 'Clear selected table?',
+        message: `Switch to ${nextLabel} and clear selected table ${selectedTable}? Your cart items will stay with updated prices.`,
+        confirmLabel: 'Clear Table & Switch',
+        cancelLabel: 'Keep Table',
         onConfirm: applyChannelSwitch,
       });
       return false;
@@ -602,20 +629,22 @@ export function PosBilling({
     overrideOwnerPin?: string,
     keepOrderLoadedAfterSave = false,
     throwOnError = false,
+    overrideTableNumber?: string | null,
   ): Promise<OrderWithItems | null> {
     if (holdingRef.current || cart.length === 0) return null;
     if (channel !== 'DINE_IN' && channel !== 'TAKEAWAY') {
       setErrorBanner('Only Dine-In and Takeaway orders can be held.');
       return null;
     }
-    if (channel === 'DINE_IN' && !selectedTable) {
-      openTableModal();
+    const effectiveTable = overrideTableNumber ?? selectedTable;
+    if (channel === 'DINE_IN' && !effectiveTable) {
+      openTableModal('HOLD');
       return null;
     }
 
     const versionAtStart = cartVersionRef.current;
     const savedChannel = channel;
-    const savedTable = selectedTable;
+    const savedTable = effectiveTable;
     const effectiveOwnerPin = overrideOwnerPin ?? undefined;
 
     holdingRef.current = true;
@@ -682,27 +711,43 @@ export function PosBilling({
       return;
     }
     if (channel === 'DINE_IN' && !selectedTable) {
-      openTableModal();
+      openTableModal('HOLD');
       return;
     }
 
     if (totalDiscountPaise > 0 && !discountIsPreApproved) {
       searchInputRef.current?.blur();
-      setPendingHoldOwnerApproval(true);
+      setPendingOwnerApproval({ kind: 'HOLD', tableNumber: selectedTable });
       return;
     }
 
     await executeSaveOpenOrder();
   }
 
+  async function handleSaveActiveForProforma(targetOrderId: number): Promise<OrderWithItems | null> {
+    if (cart.length === 0) {
+      throw new Error('Add at least one item before saving and printing Proforma.');
+    }
+    if (totalDiscountPaise > 0 && !discountIsPreApproved) {
+      searchInputRef.current?.blur();
+      setTableModalIntent(null);
+      setPendingOwnerApproval({ kind: 'PROFORMA', orderId: targetOrderId });
+      return null;
+    }
+    return executeSaveOpenOrder(undefined, true, true);
+  }
+
   async function handleSettleConfirm(payload: CheckoutConfirmPayload) {
+    if (channel === 'DINE_IN' && !selectedTable) {
+      throw new Error('Select a table (T1–T12) before settling a Dine-In order.');
+    }
     const unsavedEdits = hasUnsavedOrderEdits(cart, activeOpenOrder);
     const res = await window.posApi.settleOrder({
       orderId: activeOpenOrder?.id,
       channel: activeOpenOrder ? undefined : channel,
       orderMode: isAggregator
         ? 'AGGREGATOR'
-        : channel === 'DINE_IN' && selectedTable
+        : channel === 'DINE_IN'
           ? 'TABLE_TAB'
           : 'COUNTER_PAY',
       tableNumber: channel === 'DINE_IN' ? selectedTable : null,
@@ -736,8 +781,19 @@ export function PosBilling({
     if (holdingRef.current || holdingOrder) return false;
     setErrorBanner(null);
     setShowHeldPopover(false);
+    const currentIntent = tableModalIntent;
 
     if (existingOrder) {
+      if (activeOpenOrder && existingOrder.id === activeOpenOrder.id) {
+        setTableModalIntent(null);
+        if (currentIntent === 'HOLD') {
+          void handleHoldOpenOrder();
+        } else if (currentIntent === 'CHECKOUT') {
+          openCheckoutModal();
+        }
+        return true;
+      }
+
       const applyLoadExisting = () => {
         bumpCartVersion();
         setChannel(existingOrder.channel);
@@ -746,11 +802,12 @@ export function PosBilling({
         setCart(hydrateCartFromOrder(existingOrder));
         setRiderCode('');
         setAggregatorPackagingRupees('0');
-        setShowTableModal(false);
+        setTableModalIntent(null);
       };
 
       if (hasUnsavedOrderEdits(cart, activeOpenOrder)) {
         searchInputRef.current?.blur();
+        setTableModalIntent(null);
         setPendingConfirm({
           title: 'Discard unsaved changes?',
           message: 'Discard unsaved cart items/changes and load this order?',
@@ -771,11 +828,12 @@ export function PosBilling({
         setCart([]);
         setChannel('DINE_IN');
         setSelectedTable(tableOrTakeaway);
-        setShowTableModal(false);
+        setTableModalIntent(null);
       };
 
       if (hasUnsavedOrderEdits(cart, activeOpenOrder)) {
         searchInputRef.current?.blur();
+        setTableModalIntent(null);
         setPendingConfirm({
           title: 'Discard unsaved changes?',
           message: 'Discard unsaved items/changes on the current tab and start a new table order?',
@@ -795,6 +853,21 @@ export function PosBilling({
     }
     setChannel('DINE_IN');
     setSelectedTable(tableOrTakeaway);
+    setTableModalIntent(null);
+
+    if (currentIntent === 'HOLD' && cart.length > 0) {
+      if (totalDiscountPaise > 0 && !discountIsPreApproved) {
+        searchInputRef.current?.blur();
+        setPendingOwnerApproval({ kind: 'HOLD', tableNumber: tableOrTakeaway });
+      } else {
+        void executeSaveOpenOrder(undefined, false, false, tableOrTakeaway);
+      }
+    } else if (currentIntent === 'CHECKOUT' && cart.length > 0) {
+      searchInputRef.current?.blur();
+      setCheckoutSubmitting(false);
+      setShowCheckoutModal(true);
+    }
+
     return true;
   }
 
@@ -865,7 +938,7 @@ export function PosBilling({
           }
         }
 
-        // If source order was merged into target order (ID changed) and had unsaved qty increments on its saved lines, preserve delta as unsaved lines
+        // Reconcile unsaved qty/discount deltas from source lines whose orderItemId merged into target order
         if (activeOpenOrder.id === fromOrderId && updated.id !== fromOrderId) {
           const updatedIds = new Set(hydratedServerLines.map((l) => l.orderItemId));
           for (const prevLocal of localByOrderItemId.values()) {
@@ -873,14 +946,60 @@ export function PosBilling({
             const prevServer = previousServerById.get(prevLocal.orderItemId);
             if (!prevServer) continue;
             const delta = prevLocal.qty - prevServer.qty;
-            if (delta > 0) {
+            const discountDelta = prevLocal.discountPaise - (prevServer.discount_paise ?? 0);
+            if (delta === 0 && discountDelta === 0) continue;
+
+            const targetBaseSig = buildBillingLineSignature(
+              prevServer.menu_item_id,
+              prevServer.variant_id,
+              prevServer.notes,
+              (prevServer.addons ?? []).map((a) => ({
+                addonId: a.addon_id,
+                name: a.addon_name_snapshot,
+                pricePaise: a.price_paise,
+                qtyPerItem: a.qty_per_item,
+              })),
+              0,
+            );
+            let matchIdx = mergedLines.findIndex(
+              (l) =>
+                buildBillingLineSignature(l.menuItemId, l.variantId, l.notes, l.addons, 0) ===
+                  targetBaseSig &&
+                l.qty >= prevServer.qty &&
+                l.discountPaise >= (prevServer.discount_paise ?? 0),
+            );
+            if (matchIdx < 0) {
+              matchIdx = mergedLines.findIndex(
+                (l) =>
+                  buildBillingLineSignature(l.menuItemId, l.variantId, l.notes, l.addons, 0) ===
+                  targetBaseSig,
+              );
+            }
+
+            if (matchIdx >= 0) {
+              const targetLine = mergedLines[matchIdx];
+              const nextQty = Math.max(targetLine.kotPrintedQty, targetLine.qty + delta);
+              const unitPaise = computeLineUnitTotalPaise(targetLine);
+              const nextDiscount = Math.max(
+                0,
+                Math.min(targetLine.discountPaise + discountDelta, unitPaise * nextQty),
+              );
+              mergedLines[matchIdx] = {
+                ...targetLine,
+                qty: nextQty,
+                discountPaise: nextDiscount,
+              };
+            } else if (delta > 0) {
               mergedLines.push({
                 ...prevLocal,
                 localId: createLocalId(),
                 orderItemId: undefined,
                 kotPrintedQty: 0,
                 qty: delta,
-                discountPaise: 0,
+                discountPaise: Math.min(
+                  Math.max(0, discountDelta),
+                  computeLineUnitTotalPaise(prevLocal) * delta,
+                ),
               });
             }
           }
@@ -1105,7 +1224,7 @@ export function PosBilling({
                 type="button"
                 data-testid="active-channel"
                 disabled={holdingOrder}
-                onClick={openTableModal}
+                onClick={() => openTableModal('SELECT')}
                 className="px-2.5 py-1 rounded-full border border-[#D98A1F]/60 bg-[#D98A1F]/15 hover:bg-[#D98A1F]/25 disabled:opacity-50 text-xs font-bold text-[#2B1E16] inline-flex items-center gap-1.5"
               >
                 <Grid3X3 className="w-3.5 h-3.5 text-[#D98A1F]" />
@@ -1757,12 +1876,15 @@ export function PosBilling({
           selectedTable={selectedTable}
           activeOpenOrder={activeOpenOrder}
           activeOrderHasUnsavedEdits={activeOrderUnsavedEdits}
+          intent={tableModalIntent ?? 'SELECT'}
           currencySymbol={currencySymbol}
           onSelectTable={handleSelectTableOrHeld}
           onMoveOrMerge={handleMoveOrMerge}
           onPrintProforma={handlePrintProforma}
-          onSaveActiveOrder={() => executeSaveOpenOrder(undefined, true, true)}
-          onClose={() => setShowTableModal(false)}
+          onSaveActiveOrder={
+            activeOpenOrder ? () => handleSaveActiveForProforma(activeOpenOrder.id) : undefined
+          }
+          onClose={() => setTableModalIntent(null)}
         />
       )}
 
@@ -1787,16 +1909,38 @@ export function PosBilling({
         />
       )}
 
-      {pendingHoldOwnerApproval && (
+      {pendingOwnerApproval && (
         <OwnerPinModal
-          title="Approve Discount to Hold Order"
-          description={`Enter Owner PIN to authorize the ${formatCurrency(totalDiscountPaise, UI_CURRENCY)} discount on this held order.`}
-          confirmLabel="Approve & Hold"
-          onCancel={() => setPendingHoldOwnerApproval(false)}
+          title={
+            pendingOwnerApproval.kind === 'PROFORMA'
+              ? 'Approve Discount & Print Proforma'
+              : 'Approve Discount to Hold Order'
+          }
+          description={
+            pendingOwnerApproval.kind === 'PROFORMA'
+              ? `Enter Owner PIN to authorize the ${formatCurrency(totalDiscountPaise, UI_CURRENCY)} discount, save the tab, and print the Proforma Draft Bill.`
+              : `Enter Owner PIN to authorize the ${formatCurrency(totalDiscountPaise, UI_CURRENCY)} discount on this held order.`
+          }
+          confirmLabel={
+            pendingOwnerApproval.kind === 'PROFORMA' ? 'Approve & Print Proforma' : 'Approve & Hold'
+          }
+          onCancel={() => setPendingOwnerApproval(null)}
           onConfirm={async (ownerPin) => {
-            const saved = await executeSaveOpenOrder(ownerPin, false, true);
-            if (saved) {
-              setPendingHoldOwnerApproval(false);
+            const approval = pendingOwnerApproval;
+            if (approval.kind === 'HOLD') {
+              const saved = await executeSaveOpenOrder(ownerPin, false, true, approval.tableNumber);
+              if (saved) {
+                setPendingOwnerApproval(null);
+              }
+              return;
+            }
+            const saved = await executeSaveOpenOrder(ownerPin, true, true);
+            if (!saved) return;
+            setPendingOwnerApproval(null);
+            try {
+              await handlePrintProforma(approval.orderId);
+            } catch {
+              // errorBanner is already set by handlePrintProforma
             }
           }}
         />
@@ -1827,9 +1971,19 @@ export function PosBilling({
             onPrintResults(res.printResults);
 
             if (res.order.status === 'CANCELLED' || res.order.items.length === 0) {
-              clearOrderState();
-              setCancelKotTarget(null);
-              onStatusMessage(`Cancelled last KOT item (${reason}) — table freed`);
+              const unsavedNewLines = cart.filter((l) => !l.orderItemId);
+              if (unsavedNewLines.length === 0) {
+                clearOrderState();
+                setCancelKotTarget(null);
+                onStatusMessage(`Cancelled last KOT item (${reason}) — table freed`);
+              } else {
+                bumpCartVersion();
+                setActiveOpenOrder(null);
+                setCart(unsavedNewLines);
+                setErrorBanner(null);
+                setCancelKotTarget(null);
+                onStatusMessage(`Cancelled last KOT item (${reason}) — unsaved items kept in cart`);
+              }
             } else {
               const updatedServerLine = res.order.items.find(
                 (item) => item.id === cancelledOrderItemId,

@@ -59,7 +59,7 @@ export interface SettingsAndMenuViewProps {
 type SettingsTab = 'cafe' | 'menu' | 'printer' | 'backups' | 'staff';
 
 const MENU_PAGE_SIZE = 50;
-const PIN_RE = /^\d{4,8}$/;
+const PIN_RE = /^\d{4}$/;
 
 function settingsToForm(settings: RestaurantSettings): Record<keyof RestaurantSettings, string> {
   return {
@@ -1251,7 +1251,7 @@ export function SettingsAndMenuView({
       return;
     }
     if (!PIN_RE.test(pinValue)) {
-      setErrorBanner(`${roleLabel} PIN must be 4 to 8 digits.`);
+      setErrorBanner(`${roleLabel} PIN must be 4 digits.`);
       return;
     }
     if (pinValue !== confirmPinValue) {
@@ -2733,15 +2733,16 @@ export function SettingsAndMenuView({
 
             <div>
               <label htmlFor="cashier-new-pin" className="block font-medium text-[#6E5A4B] mb-1">
-                New Cashier PIN (4–8 digits)
+                New Cashier PIN (4 digits)
               </label>
               <input
                 id="cashier-new-pin"
                 type="password"
                 inputMode="numeric"
+                maxLength={4}
                 value={cashierNewPin}
-                onChange={(e) => setCashierNewPin(e.target.value)}
-                placeholder="Enter 4–8 digit Cashier PIN"
+                onChange={(e) => setCashierNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="Enter 4-digit Cashier PIN"
                 className={inputCls}
               />
             </div>
@@ -2754,8 +2755,9 @@ export function SettingsAndMenuView({
                 id="cashier-confirm-pin"
                 type="password"
                 inputMode="numeric"
+                maxLength={4}
                 value={cashierConfirmPin}
-                onChange={(e) => setCashierConfirmPin(e.target.value)}
+                onChange={(e) => setCashierConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                 placeholder="Re-enter Cashier PIN"
                 className={inputCls}
               />
@@ -2763,7 +2765,7 @@ export function SettingsAndMenuView({
 
             {cashierNewPin && !PIN_RE.test(cashierNewPin) && (
               <p className="text-[11px] font-medium text-[#C62828]">
-                Cashier PIN must be 4 to 8 digits.
+                Cashier PIN must be 4 digits.
               </p>
             )}
 
@@ -2825,15 +2827,16 @@ export function SettingsAndMenuView({
 
             <div>
               <label htmlFor="owner-new-pin" className="block font-medium text-[#6E5A4B] mb-1">
-                New Owner PIN (4–8 digits)
+                New Owner PIN (4 digits)
               </label>
               <input
                 id="owner-new-pin"
                 type="password"
                 inputMode="numeric"
+                maxLength={4}
                 value={ownerNewPin}
-                onChange={(e) => setOwnerNewPin(e.target.value)}
-                placeholder="Enter 4–8 digit Owner PIN"
+                onChange={(e) => setOwnerNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="Enter 4-digit Owner PIN"
                 className={inputCls}
               />
             </div>
@@ -2846,8 +2849,9 @@ export function SettingsAndMenuView({
                 id="owner-confirm-pin"
                 type="password"
                 inputMode="numeric"
+                maxLength={4}
                 value={ownerConfirmPin}
-                onChange={(e) => setOwnerConfirmPin(e.target.value)}
+                onChange={(e) => setOwnerConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                 placeholder="Re-enter Owner PIN"
                 className={inputCls}
               />
@@ -2855,7 +2859,7 @@ export function SettingsAndMenuView({
 
             {ownerNewPin && !PIN_RE.test(ownerNewPin) && (
               <p className="text-[11px] font-medium text-[#C62828]">
-                Owner PIN must be 4 to 8 digits.
+                Owner PIN must be 4 digits.
               </p>
             )}
 

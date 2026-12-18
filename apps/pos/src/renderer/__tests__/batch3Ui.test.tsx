@@ -587,7 +587,7 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/30 seconds/i);
     // Dots cleared: pressing Unlock again asks for 4 digits
     fireEvent.click(screen.getByRole('button', { name: /Unlock POS/i }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/at least 4 digits/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/4 digits/i);
     unmount();
 
     // CTR-m2
@@ -717,7 +717,7 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
     expect(screen.queryByLabelText(/Owner PIN/i)).not.toBeInTheDocument();
   });
 
-  it('UI-2/UI-4: TableGridModal surfaces save error, Pay-First works, Esc closes during pending print, and Esc on Held popover preserves search', async () => {
+  it('UI-2/UI-4: TableGridModal removes Pay-First, surfaces save error, Esc closes during pending print, and Esc on Held popover preserves search', async () => {
     const onSelectTable = vi.fn();
     const onClose = vi.fn();
     const pendingPrint = new Promise<void>(() => undefined);
@@ -769,9 +769,8 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
       />,
     );
 
-    // Pay-First (No Table) button works
-    fireEvent.click(screen.getByRole('button', { name: /Pay-First \(No Table\)/i }));
-    expect(onSelectTable).toHaveBeenCalledWith(null, null);
+    // Pay-First (No Table) is completely removed from TableGridModal
+    expect(screen.queryByRole('button', { name: /Pay-First/i })).not.toBeInTheDocument();
 
     // Save Tab & Print Proforma surfaces save error
     fireEvent.click(screen.getByRole('button', { name: /Print Proforma/i }));

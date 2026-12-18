@@ -395,6 +395,10 @@ export function InventoryView({
       setMovError('Owner PIN is required.');
       return;
     }
+    if (trimmedPin.length !== 4) {
+      setMovError('Owner PIN must be 4 digits.');
+      return;
+    }
 
     movSubmitLockRef.current = true;
     setMovSubmitting(true);
@@ -466,6 +470,10 @@ export function InventoryView({
     const trimmedPin = catPin.trim();
     if (!trimmedPin) {
       setCatError('Owner PIN is required.');
+      return;
+    }
+    if (trimmedPin.length !== 4) {
+      setCatError('Owner PIN must be 4 digits.');
       return;
     }
 
@@ -1114,8 +1122,9 @@ export function InventoryView({
                   id="mov-pin-input"
                   type="password"
                   inputMode="numeric"
+                  maxLength={4}
                   value={movPin}
-                  onChange={(e) => setMovPin(e.target.value)}
+                  onChange={(e) => setMovPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                   className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>
@@ -1267,8 +1276,9 @@ export function InventoryView({
                   id="cat-pin-input"
                   type="password"
                   inputMode="numeric"
+                  maxLength={4}
                   value={catPin}
-                  onChange={(e) => setCatPin(e.target.value)}
+                  onChange={(e) => setCatPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                   className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>

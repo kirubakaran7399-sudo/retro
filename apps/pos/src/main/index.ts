@@ -9,6 +9,7 @@ import { runBackupNow } from './services/backupService';
 import { getRestaurantSettings } from './services/posQueryService';
 import { createAppUpdateService, type AppUpdateService } from './services/updateService';
 import { startWhatsappWorker, type WhatsappWorkerHandle } from './services/whatsappService';
+import { capturePosException, initMainSentry } from './telemetry/sentry';
 
 let mainWindow: BrowserWindow | null = null;
 let db: Database.Database | null = null;
@@ -47,6 +48,7 @@ async function maybeRunScheduledDailyBackup(database: Database.Database, default
     await runBackupNow(database, targetDir, settings.backup_retention_days);
   } catch (err) {
     console.error('[POS] Scheduled daily backup failed:', err);
+    capturePosException(err, { area: 'scheduled-backup' });
   }
 }
 
@@ -122,6 +124,8 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  initMainSentry(app.getVersion(), app.isPackaged);
+
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -208,6 +212,9 @@ if (!gotSingleInstanceLock) {
         mainWindow = createMainWindow();
       }
     });
+  }).catch((err) => {
+    console.error('[POS] Startup failed:', err);
+    capturePosException(err, { area: 'app.whenReady' });
   });
 
   app.on('window-all-closed', () => {

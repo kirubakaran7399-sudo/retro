@@ -384,8 +384,8 @@ export function CheckoutModal({
       ownerPinInputRef.current?.focus();
       return;
     }
-    if (needsOwnerPinForDiscount && ownerPin.trim().length < 4) {
-      setError('Enter at least 4 digits for Owner PIN.');
+    if (needsOwnerPinForDiscount && ownerPin.trim().length !== 4) {
+      setError('Enter 4 digits for Owner PIN.');
       ownerPinInputRef.current?.focus();
       return;
     }
@@ -670,14 +670,15 @@ export function CheckoutModal({
                     id="checkout-owner-pin"
                     type="password"
                     inputMode="numeric"
+                    maxLength={4}
                     value={ownerPin}
                     onChange={(e) => {
                       setError(null);
-                      setOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 8));
+                      setOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 4));
                     }}
                     placeholder="Enter Owner PIN"
                     className={`w-full rounded-lg border bg-[#FFFFFF] px-3 py-1.5 text-sm text-[#2B1E16] focus:outline-none ${
-                      error && ownerPin.trim().length < 4
+                      error && ownerPin.trim().length !== 4
                         ? 'border-[#C62828]'
                         : 'border-[#D98A1F]'
                     }`}

@@ -28,7 +28,7 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
   const appendDigit = useCallback((digit: string) => {
     if (submittingRef.current) return;
     setError(null);
-    setPinSync(pinRef.current.length < 8 ? pinRef.current + digit : pinRef.current);
+    setPinSync(pinRef.current.length < 4 ? pinRef.current + digit : pinRef.current);
   }, [setPinSync]);
 
   const backspacePin = useCallback(() => {
@@ -46,8 +46,8 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
   const submitPin = useCallback(async () => {
     const candidate = pinRef.current;
     if (submittingRef.current) return;
-    if (candidate.length < 4) {
-      setError('Enter at least 4 digits.');
+    if (candidate.length !== 4) {
+      setError('Enter 4 digits.');
       return;
     }
     submittingRef.current = true;
@@ -120,7 +120,7 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
     const handlePaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.id === 'staff-pin-input' || submittingRef.current) return;
-      const digits = (e.clipboardData?.getData('text') ?? '').replace(/\D/g, '').slice(0, 8);
+      const digits = (e.clipboardData?.getData('text') ?? '').replace(/\D/g, '').slice(0, 4);
       if (!digits) return;
       e.preventDefault();
       setError(null);
@@ -135,7 +135,7 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
     };
   }, [setPinSync]);
 
-  const slotCount = Math.min(8, Math.max(4, pin.length));
+  const slotCount = 4;
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#FBF6EE] p-6 relative overflow-hidden">
@@ -166,17 +166,18 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
           id="staff-pin-input"
           type="password"
           inputMode="numeric"
+          maxLength={4}
           value={pin}
           disabled={submitting}
           onChange={(e) => {
             if (submittingRef.current) return;
-            const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
+            const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
             setPinSync(digits);
             setError(null);
           }}
           onPaste={(e) => {
             if (submittingRef.current) return;
-            const digits = (e.clipboardData?.getData('text') ?? '').replace(/\D/g, '').slice(0, 8);
+            const digits = (e.clipboardData?.getData('text') ?? '').replace(/\D/g, '').slice(0, 4);
             if (!digits) return;
             e.preventDefault();
             setPinSync(digits);
@@ -273,10 +274,10 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
         </button>
 
         <p className="mt-4 text-[11px] text-center text-[#6E5A4B]">
-          Enter 4–8 digit PIN. Contact Owner if you need a PIN reset.
+          Enter 4-digit PIN. Contact Owner if you need a PIN reset.
         </p>
         <p className="mt-1.5 text-[10px] font-semibold text-center text-[#6E5A4B]/75 tabular-nums">
-          v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.2'}
+          v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.7'}
         </p>
       </div>
     </div>

@@ -132,7 +132,7 @@ export function updateStaffPin(
     throw new Error('INVALID_OWNER_PIN');
   }
   const tx = db.transaction(() => {
-    if (!/^\d{4,8}$/.test(newPin)) {
+    if (!/^\d{4}$/.test(newPin)) {
       throw new Error('INVALID_PIN_FORMAT');
     }
 

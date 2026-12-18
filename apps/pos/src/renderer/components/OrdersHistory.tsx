@@ -500,8 +500,8 @@ export function OrdersHistory({
       setVoidError('Owner PIN is required.');
       return;
     }
-    if (trimmedPin.length < 4) {
-      setVoidError('Owner PIN must be 4 to 8 digits.');
+    if (trimmedPin.length !== 4) {
+      setVoidError('Owner PIN must be 4 digits.');
       return;
     }
     voidSubmittingRef.current = true;
@@ -557,7 +557,7 @@ export function OrdersHistory({
       disabled={voiding}
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => {
-        setVoidOwnerPin((prev) => (prev.length < 8 ? `${prev}${digit}` : prev));
+        setVoidOwnerPin((prev) => (prev.length < 4 ? `${prev}${digit}` : prev));
         setVoidError(null);
       }}
       onKeyDown={(e) => {
@@ -1372,11 +1372,11 @@ export function OrdersHistory({
                   id="void-owner-pin"
                   type="password"
                   inputMode="numeric"
-                  maxLength={8}
+                  maxLength={4}
                   disabled={voiding}
                   value={voidOwnerPin}
                   onChange={(e) => {
-                    setVoidOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 8));
+                    setVoidOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 4));
                     setVoidError(null);
                   }}
                   placeholder="Enter Owner PIN"

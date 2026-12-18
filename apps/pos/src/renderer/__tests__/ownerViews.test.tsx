@@ -1371,7 +1371,7 @@ describe('OrdersHistory UX fixes', () => {
     fireEvent.change(pinInput, { target: { value: '12' } });
     fireEvent.click(submitBtn);
     expect(await within(voidDialog).findByRole('alert')).toHaveTextContent(
-      'Owner PIN must be 4 to 8 digits.',
+      'Owner PIN must be 4 digits.',
     );
     expect(api.voidOrderWithCreditNote).not.toHaveBeenCalled();
 

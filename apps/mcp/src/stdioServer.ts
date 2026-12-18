@@ -32,8 +32,8 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-0
 const CHARACTER_LIMIT = 120_000;
 
 const ERROR_HINTS: Array<[RegExp, string]> = [
-  [/INVALID_OWNER_PIN/, 'Incorrect Owner PIN. Ask the owner for their 4-8 digit Owner PIN and retry.'],
-  [/INVALID_PIN/, 'Incorrect staff PIN. Verify the 4-8 digit PIN or call pos_list_staff with Owner PIN.'],
+  [/INVALID_OWNER_PIN/, 'Incorrect Owner PIN. Ask the owner for their 4-digit Owner PIN and retry.'],
+  [/INVALID_PIN/, 'Incorrect staff PIN. Verify the 4-digit PIN or call pos_list_staff with Owner PIN.'],
   [/ORDER_NOT_FOUND/, 'Order ID not found. Call pos_get_open_orders or pos_list_orders to inspect valid order IDs.'],
   [/ORDER_NOT_INVOICED/, 'Order is still open and has no GST invoice yet. Call pos_print_proforma for a draft bill or pos_settle_order to settle it first.'],
   [/CREDIT_NOTE_NOT_FOUND/, 'No Credit Note found for this order. Only voided invoiced orders have a Credit Note; call pos_void_order first if needed.'],
@@ -47,8 +47,8 @@ const ERROR_HINTS: Array<[RegExp, string]> = [
   [/INVALID_PATH/, 'File or folder path is outside the allowed POS data directory or has an invalid extension.'],
   [/INVALID_RELAY_URL/, 'Relay URL must use https:// (or http://localhost for local testing).'],
   [/STAFF_NOT_FOUND/, 'Staff ID not found. Call pos_list_staff with Owner PIN to inspect valid staff IDs.'],
-  [/PIN_ALREADY_IN_USE/, 'That PIN is already assigned to another active staff member. Choose a unique 4-8 digit PIN.'],
-  [/INVALID_PIN_FORMAT/, 'PIN must be 4 to 8 numeric digits.'],
+  [/PIN_ALREADY_IN_USE/, 'That PIN is already assigned to another active staff member. Choose a unique 4-digit PIN.'],
+  [/INVALID_PIN_FORMAT/, 'PIN must be 4 numeric digits.'],
   [/OUTBOX_ALREADY_SENT/, 'That WhatsApp receipt was already sent.'],
   [/OUTBOX_PROCESSING/, 'That WhatsApp receipt is currently being processed. Wait a moment and check pos_list_whatsapp_outbox.'],
   [/INVALID_BUSINESS_DATE/, 'Expected businessDate in YYYY-MM-DD format.'],

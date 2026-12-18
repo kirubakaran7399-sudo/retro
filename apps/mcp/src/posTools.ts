@@ -407,10 +407,10 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
     // ── 1. Auth & Staff PINs (Settings Tab 5) ─────────────────────────────────
     {
       name: 'pos_verify_pin',
-      description: 'Verify a 4-8 digit staff PIN (Cashier or Owner) and return the active staff session.',
+      description: 'Verify a 4-digit staff PIN (Cashier or Owner) and return the active staff session.',
       inputSchema: {
         type: 'object',
-        properties: { pin: { type: 'string', description: '4-8 digit staff PIN' } },
+        properties: { pin: { type: 'string', description: '4-digit staff PIN' } },
         required: ['pin'],
       },
       handler: (args) => {
@@ -439,7 +439,7 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           targetStaffId: { type: 'number', description: 'Staff user ID to update' },
-          newPin: { type: 'string', description: 'New 4-8 digit numeric PIN' },
+          newPin: { type: 'string', description: 'New 4-digit numeric PIN' },
           ownerPin: { type: 'string', description: 'Current Owner PIN' },
         },
         required: ['targetStaffId', 'newPin', 'ownerPin'],

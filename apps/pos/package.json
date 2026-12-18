@@ -1,6 +1,6 @@
 {
   "name": "@retro/pos",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Offline-first Windows Desktop POS for The Retro Cafeteria",
   "author": "The Retro Cafeteria",
   "private": true,
@@ -71,6 +71,7 @@
   },
   "dependencies": {
     "@retro/shared": "*",
+    "@sentry/electron": "^7.20.2",
     "better-sqlite3": "^11.8.1",
     "electron-updater": "^6.8.11",
     "lucide-react": "^0.468.0",

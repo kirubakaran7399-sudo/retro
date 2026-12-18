@@ -107,8 +107,17 @@ describe('authService', () => {
       expect(verifyOwnerPin(db, '1234')).toBeNull();
       db.prepare(`UPDATE staff_users SET is_active = 1 WHERE id = ?`).run(ownerUser!.id);
 
-      // Update cashier PIN requires valid owner PIN
+      // Update cashier PIN requires valid owner PIN and strict 4-digit numeric format
       expect(() => updateStaffPin(db, cashierSession!.staffId, '5678', '0000')).toThrow();
+      expect(() => updateStaffPin(db, cashierSession!.staffId, '123', '1234')).toThrow(
+        'INVALID_PIN_FORMAT',
+      );
+      expect(() => updateStaffPin(db, cashierSession!.staffId, '12345', '1234')).toThrow(
+        'INVALID_PIN_FORMAT',
+      );
+      expect(() => updateStaffPin(db, ownerUser!.id, '12345', '1234')).toThrow(
+        'INVALID_PIN_FORMAT',
+      );
       updateStaffPin(db, cashierSession!.staffId, '5678', '1234');
       expect(verifyPin(db, '0000')).toBeNull();
       expect(verifyPin(db, '5678')).toMatchObject({ staffId: cashierSession!.staffId, role: 'CASHIER' });

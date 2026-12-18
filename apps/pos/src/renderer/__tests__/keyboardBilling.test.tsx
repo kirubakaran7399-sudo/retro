@@ -1456,7 +1456,7 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
 
     // Clicking Unlock POS with <4 digits shows inline validation
     fireEvent.click(screen.getByRole('button', { name: /Unlock POS/i }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Enter at least 4 digits\./i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Enter 4 digits\./i);
 
     // Pasting into Staff PIN input populates digits and humanizes IPC error
     const pinInput = screen.getByLabelText(/Staff PIN/i);
@@ -1833,5 +1833,225 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
       expect(screen.queryByRole('dialog', { name: /Customize Classic Cold Coffee/i })).not.toBeInTheDocument();
     });
     expect(document.activeElement).toBe(coffeeTile);
+  });
+
+  it('auto-holds on Hold (F4) without table, auto-opens Checkout on Confirm (F8) without Pay-First, and confirms dropping unheld table on channel switch', async () => {
+    const api = installMockPosApi();
+    render(<App />);
+    await loginWithPin('0000');
+
+    // 1. Add item in Dine-In without table, click Hold (F4) -> picking T4 immediately saves T4 tab & sends KOT
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+    fireEvent.keyDown(window, { key: 'F4' });
+    let tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    expect(within(tableDialog).queryByRole('button', { name: /Pay-First/i })).not.toBeInTheDocument();
+    expect(within(tableDialog).getByText(/hold order & send KOT/i)).toBeInTheDocument();
+
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T4\b/i }));
+    await waitFor(() => expect(api.saveOpenOrder).toHaveBeenCalledTimes(1));
+    expect(api.saveOpenOrder).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channel: 'DINE_IN', orderMode: 'TABLE_TAB', tableNumber: 'T4' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // 2. Add item in Dine-In without table, press Confirm Order (F8) -> picking T5 immediately opens CheckoutModal
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+    fireEvent.keyDown(window, { key: 'F8' });
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    expect(within(tableDialog).getByText(/proceed to checkout/i)).toBeInTheDocument();
+
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T5\b/i }));
+    const checkout = await screen.findByRole('dialog', { name: /Checkout/i });
+    expect(within(checkout).getByText(/T5/i)).toBeInTheDocument();
+    fireEvent.click(within(checkout).getByRole('button', { name: /Cancel/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // 3. T5 is now selected with an item in cart; switching to Takeaway asks to confirm before dropping T5
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T5/);
+    fireEvent.click(screen.getByRole('button', { name: /^Takeaway$/i }));
+    const confirmClear = await screen.findByRole('dialog', { name: /Clear selected table\?/i });
+    fireEvent.click(within(confirmClear).getByRole('button', { name: /Keep Table/i }));
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T5/);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Takeaway$/i }));
+    const confirmClear2 = await screen.findByRole('dialog', { name: /Clear selected table\?/i });
+    fireEvent.click(within(confirmClear2).getByRole('button', { name: /Clear Table & Switch/i }));
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Takeaway/i);
+  });
+
+  it('skips Discard prompt when re-clicking active table, closes TableGridModal before Discard confirm, handles Proforma Owner PIN, merges qty deltas in place, and keeps unsaved items on last KOT cancel', async () => {
+    const t1Order = createSettledOrderMock({
+      id: 950,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T1',
+      status: 'OPEN',
+      invoice_number: null,
+      items: [
+        {
+          id: 1101,
+          order_id: 950,
+          menu_item_id: 20,
+          variant_id: null,
+          item_name_snapshot: 'Classic Salted Fries',
+          qty: 1,
+          base_unit_price_paise: 10000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 10000,
+          discount_paise: 0,
+          line_total_paise: 10000,
+          kot_printed_qty: 1,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+    const t2Order = createSettledOrderMock({
+      id: 951,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T2',
+      status: 'OPEN',
+      invoice_number: null,
+      items: [
+        {
+          id: 1102,
+          order_id: 951,
+          menu_item_id: 20,
+          variant_id: null,
+          item_name_snapshot: 'Classic Salted Fries',
+          qty: 1,
+          base_unit_price_paise: 10000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 10000,
+          discount_paise: 0,
+          line_total_paise: 10000,
+          kot_printed_qty: 1,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+    const mergedT2Order = {
+      ...t2Order,
+      items: [
+        {
+          ...t2Order.items[0],
+          qty: 2,
+          kot_printed_qty: 2,
+          line_total_paise: 20000,
+        },
+      ],
+    };
+
+    const api = installMockPosApi({
+      getOpenOrders: vi.fn(async () => [t1Order, t2Order]),
+      moveOrMergeTable: vi.fn(async () => mergedT2Order),
+      saveOpenOrder: vi.fn(async () => ({
+        order: {
+          ...mergedT2Order,
+          items: [
+            {
+              ...mergedT2Order.items[0],
+              qty: 4,
+              kot_printed_qty: 4,
+              discount_paise: 1000,
+              line_total_paise: 40000,
+            },
+          ],
+        },
+        printResults: [{ label: 'KOT', ok: true }],
+      })),
+      cancelKotItem: vi.fn(async () => ({
+        order: { ...t2Order, status: 'CANCELLED', items: [] },
+        cancelKot: { id: 9 },
+        printResults: [{ label: 'Cancel KOT', ok: true }],
+      })),
+    });
+
+    render(<App />);
+    await loginWithPin('0000');
+
+    // Load T1, increment Classic Salted Fries (+2 unsaved)
+    fireEvent.click(screen.getByTestId('active-channel'));
+    let tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T1\b/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const cartPanel = screen.getByTestId('cart-panel');
+    const incFries = within(cartPanel).getByRole('button', {
+      name: /Increase quantity of Classic Salted Fries/i,
+    });
+    fireEvent.click(incFries);
+    fireEvent.click(incFries);
+
+    // 1. Clicking T1 (already-loaded table) closes TableGridModal without prompting Discard
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T1\b/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(within(cartPanel).getByText('3')).toBeInTheDocument();
+
+    // 2. Clicking T2 while T1 has unsaved edits closes TableGridModal BEFORE opening ConfirmModal (only 1 dialog open)
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T2\b/i }));
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    const discardDlg = screen.getByRole('dialog', { name: /Discard unsaved changes\?/i });
+    fireEvent.click(within(discardDlg).getByRole('button', { name: /Keep Working/i }));
+
+    // 3. Merging T1 (qty 3, +2 unsaved) into T2 (qty 1) reconciles into 1 single Fries line of qty 4
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getAllByRole('button', { name: /^Move$/i })[0]);
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T2\b/i }));
+    fireEvent.click(await within(tableDialog).findByRole('button', { name: /Confirm Merge/i }));
+    await waitFor(() => expect(api.moveOrMergeTable).toHaveBeenCalledWith(950, 'T2', 2));
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /Close table grid/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(within(cartPanel).getAllByText(/Classic Salted Fries/i)).toHaveLength(1);
+    expect(within(cartPanel).getByText('4')).toBeInTheDocument();
+
+    // 4. Add a line discount on T2, click Proforma -> Save Tab & Print Proforma -> opens Owner PIN modal
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /Customize Classic Salted Fries/i }));
+    const customDlg = await screen.findByRole('dialog', { name: /Customize Classic Salted Fries/i });
+    fireEvent.change(within(customDlg).getByLabelText(/Line discount rupees/i), { target: { value: '10' } });
+    fireEvent.click(within(customDlg).getByRole('button', { name: /Update Line/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /Print Proforma Draft Bill/i }));
+    fireEvent.click(await within(tableDialog).findByRole('button', { name: /Save Tab & Print Proforma/i }));
+    const pinDlg = await screen.findByRole('dialog', { name: /Approve Discount & Print Proforma/i });
+    fireEvent.change(within(pinDlg).getByLabelText(/^Owner PIN$/i), { target: { value: '1234' } });
+    fireEvent.click(within(pinDlg).getByRole('button', { name: /Approve & Print Proforma/i }));
+    await waitFor(() => expect(api.printProforma).toHaveBeenCalledWith(951));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // 5. Add a separate unsaved item, then cancel the last printed KOT item -> keeps unsaved item on T2
+    fireEvent.click(screen.getByRole('button', { name: /Classic Cold Coffee/i }));
+    const addCoffeeDlg = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
+    fireEvent.click(within(addCoffeeDlg).getByRole('button', { name: /Add to Order/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const decFries = within(cartPanel).getByRole('button', {
+      name: /Decrease quantity of Classic Salted Fries/i,
+    });
+    // Saving in Proforma printed all 4 KOTs, so clicking - once opens Cancel KOT modal
+    fireEvent.click(decFries);
+    const cancelKotDlg = await screen.findByRole('dialog', { name: /Cancel KOT Item/i });
+    fireEvent.change(within(cancelKotDlg).getByLabelText(/Cancellation Reason/i), {
+      target: { value: 'Guest changed mind' },
+    });
+    fireEvent.change(within(cancelKotDlg).getByLabelText(/^Owner PIN$/i), {
+      target: { value: '1234' },
+    });
+    fireEvent.click(within(cancelKotDlg).getByRole('button', { name: /Approve & Print Cancel KOT/i }));
+    await waitFor(() => expect(api.cancelKotItem).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T2/);
+    expect(within(cartPanel).getByText(/Classic Cold Coffee \(Regular\)/i)).toBeInTheDocument();
   });
 });

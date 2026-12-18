@@ -4,7 +4,7 @@ import { AlertTriangle, X } from 'lucide-react';
 const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
   ['PIN_RATE_LIMITED', 'Too many incorrect PIN attempts. Please wait 30 seconds before trying again.'],
   ['PIN_ALREADY_IN_USE', 'That PIN is already assigned to another active staff account. Choose a different PIN.'],
-  ['INVALID_PIN_FORMAT', 'PIN must be 4 to 8 digits.'],
+  ['INVALID_PIN_FORMAT', 'PIN must be 4 digits.'],
   ['INVALID_OWNER_PIN', 'Incorrect Owner PIN. Please check the PIN and try again.'],
   ['INVALID_PIN', 'Incorrect staff PIN. Please check the digits and try again.'],
   [

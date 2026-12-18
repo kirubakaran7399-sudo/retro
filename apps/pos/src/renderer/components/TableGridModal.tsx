@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRightLeft, Clock, Printer, X } from 'lucide-react';
 import { formatCurrency, type OrderWithItems } from '@retro/shared';
 import { TABLE_NUMBERS } from '../types';
-import { useDialogFocusTrap } from '../utils/posUi';
+import { humanizePosError, useDialogFocusTrap } from '../utils/posUi';
 
 const UI_CURRENCY = '₹';
 
@@ -11,6 +11,7 @@ interface TableGridModalProps {
   selectedTable: string | null;
   activeOpenOrder: OrderWithItems | null;
   activeOrderHasUnsavedEdits?: boolean;
+  intent?: 'SELECT' | 'HOLD' | 'CHECKOUT';
   currencySymbol?: string;
   onSelectTable: (tableNumber: string, existingOrder: OrderWithItems | null) => boolean | void;
   onMoveOrMerge: (fromOrderId: number, targetTable: string) => Promise<void>;
@@ -34,6 +35,8 @@ export function TableGridModal({
   selectedTable,
   activeOpenOrder,
   activeOrderHasUnsavedEdits = false,
+  intent = 'SELECT',
+  currencySymbol = UI_CURRENCY,
   onSelectTable,
   onMoveOrMerge,
   onPrintProforma,
@@ -71,10 +74,13 @@ export function TableGridModal({
       // Only block Esc during destructive DB mutations (move/merge or saving active tab), not background proforma prints
       if (mutatingRef.current) return;
       if (pendingMergeTarget) {
+        setError(null);
         setPendingMergeTarget(null);
       } else if (pendingProformaOrder) {
+        setError(null);
         setPendingProformaOrder(null);
       } else if (moveSourceOrder) {
+        setError(null);
         setMoveSourceOrder(null);
       } else {
         onCloseRef.current();
@@ -105,7 +111,7 @@ export function TableGridModal({
       setMoveSourceOrder(null);
       setPendingMergeTarget(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to move or merge table');
+      setError(humanizePosError(err, 'Failed to move or merge table'));
     } finally {
       mutatingRef.current = false;
       setBusyState(false);
@@ -147,18 +153,9 @@ export function TableGridModal({
     try {
       await onPrintProforma(order.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to print proforma bill');
+      setError(humanizePosError(err, 'Failed to print proforma bill'));
     } finally {
       setBusyState(false);
-    }
-  }
-
-  function handlePayFirstClick() {
-    if (mutatingRef.current) return;
-    setError(null);
-    // shortcut: TableGridModalProps types tableNumber as string while PosBilling.handleSelectTableOrHeld accepts null at runtime
-    if (onSelectTable(null as unknown as string, null) !== false) {
-      onClose();
     }
   }
 
@@ -174,6 +171,7 @@ export function TableGridModal({
       if (saveFirst && onSaveActiveOrder) {
         const saved = await onSaveActiveOrder();
         if (!saved) {
+          setPendingProformaOrder(null);
           return;
         }
       }
@@ -181,7 +179,7 @@ export function TableGridModal({
       await onPrintProforma(targetOrderId);
       setPendingProformaOrder(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to print proforma bill');
+      setError(humanizePosError(err, 'Failed to print proforma bill'));
     } finally {
       mutatingRef.current = false;
       setBusyState(false);
@@ -196,9 +194,9 @@ export function TableGridModal({
         role="dialog"
         aria-modal="true"
         aria-label="Dine-In Tables T1 to T12"
-        className="w-full max-w-3xl rounded-[12px] border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_12px_36px_rgba(43,30,22,0.16)] max-h-[90vh] overflow-y-auto focus:outline-none text-[#2B1E16]"
+        className="w-full max-w-3xl rounded-[12px] border border-[#E3D7C5] bg-[#FFFFFF] shadow-[0_12px_36px_rgba(43,30,22,0.16)] max-h-[90vh] flex flex-col focus:outline-none text-[#2B1E16]"
       >
-        <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E3D7C5] mb-4">
+        <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-3 border-b border-[#E3D7C5] shrink-0">
           <div>
             <h2 className="text-lg font-bold text-[#2B1E16]">
               {moveSourceOrder
@@ -208,7 +206,11 @@ export function TableGridModal({
             <p className="text-xs text-[#6E5A4B] mt-0.5">
               {moveSourceOrder
                 ? 'Select a free table to move, or an occupied table to merge tabs.'
-                : 'Tap a free table to start or a running table to load its open KOT tab.'}
+                : intent === 'HOLD'
+                  ? 'Select a free table (T1–T12) to hold order & send KOT, or tap a running table to load it.'
+                  : intent === 'CHECKOUT'
+                    ? 'Select a free table (T1–T12) to proceed to checkout, or tap a running table to load it.'
+                    : 'Tap a free table to start or a running table to load its open KOT tab.'}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -217,6 +219,7 @@ export function TableGridModal({
                 type="button"
                 disabled={busy}
                 onClick={() => {
+                  setError(null);
                   setMoveSourceOrder(null);
                   setPendingMergeTarget(null);
                 }}
@@ -239,133 +242,119 @@ export function TableGridModal({
           </div>
         </div>
 
-        {error && (
-          <div
-            role="alert"
-            className="mb-3 rounded-[8px] bg-[#C62828]/10 border border-[#C62828]/35 px-3 py-2 text-xs font-medium text-[#C62828]"
-          >
-            {error}
-          </div>
-        )}
-
-        {pendingMergeTarget && (
-          <div
-            role="region"
-            aria-label="Confirm table merge"
-            className="mb-4 rounded-[8px] border border-[#D98A1F] bg-[#D98A1F]/12 p-3 flex flex-wrap items-center justify-between gap-3"
-          >
-            <div className="text-xs text-[#2B1E16]">
-              <span className="font-bold">
-                Merge {pendingMergeTarget.source.table_number} (
-                <span className="tabular-nums">
-                  {formatCurrency(pendingMergeTarget.source.total_paise, UI_CURRENCY)}
-                </span>
-                ) into {pendingMergeTarget.target.table_number} (
-                <span className="tabular-nums">
-                  {formatCurrency(pendingMergeTarget.target.total_paise, UI_CURRENCY)}
-                </span>
-                )?
-              </span>{' '}
-              <span className="text-[#6E5A4B]">
-                All items and printed KOTs will be combined under {pendingMergeTarget.target.table_number}.
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setPendingMergeTarget(null)}
-                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+        {(error || pendingMergeTarget || pendingProformaOrder) && (
+          <div className="px-5 pt-3 space-y-3 shrink-0">
+            {error && (
+              <div
+                role="alert"
+                className="rounded-[8px] bg-[#C62828]/10 border border-[#C62828]/35 px-3 py-2 text-xs font-medium text-[#C62828]"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void executeMoveOrMerge(
-                    pendingMergeTarget.source.id,
-                    pendingMergeTarget.target.table_number!,
-                  )
-                }
-                className="px-3.5 py-1.5 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF]"
-              >
-                {busy ? 'Merging...' : 'Confirm Merge'}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {pendingProformaOrder && (
-          <div
-            role="region"
-            aria-label="Unsaved cart changes for proforma"
-            className="mb-4 rounded-[8px] border border-[#D98A1F] bg-[#F3EADA] p-3 flex flex-wrap items-center justify-between gap-3"
-          >
-            <div className="text-xs text-[#2B1E16]">
-              <span className="font-bold">
-                Table {pendingProformaOrder.table_number} has unsaved cart edits.
-              </span>{' '}
-              <span className="text-[#6E5A4B]">
-                Save tab & send KOT first so the Proforma Draft Bill reflects all items, or print the last saved tab.
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setPendingProformaOrder(null)}
-                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#FBF6EE] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleProformaWithSave(false)}
-                className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#FBF6EE] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
-              >
-                Print Saved Only
-              </button>
-              {onSaveActiveOrder && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleProformaWithSave(true)}
-                  className="px-3.5 py-1.5 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF]"
-                >
-                  {busy ? 'Saving...' : 'Save Tab & Print Proforma'}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {!moveSourceOrder && (
-          <div className="mb-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handlePayFirstClick}
-              className={`w-full rounded-[8px] border px-3 py-2 text-left transition-all duration-150 flex items-center justify-between gap-2 disabled:opacity-45 ${
-                selectedTable === null && !activeOpenOrder
-                  ? 'border-[#2E7D4F] bg-[#2E7D4F]/14 ring-2 ring-[#2E7D4F]/25'
-                  : 'border-[#E3D7C5] bg-[#FBF6EE] hover:border-[#2E7D4F] hover:bg-[#2E7D4F]/8'
-              }`}
-            >
-              <div>
-                <span className="text-sm font-bold text-[#2B1E16]">Pay-First (No Table)</span>
-                <span className="ml-2 text-xs text-[#6E5A4B]">
-                  Counter Dine-In without table assignment
-                </span>
+                {error}
               </div>
-              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#2E7D4F]/15 text-[#2E7D4F] shrink-0">
-                Pay-First
-              </span>
-            </button>
+            )}
+
+            {pendingMergeTarget && (
+              <div
+                role="region"
+                aria-label="Confirm table merge"
+                className="rounded-[8px] border border-[#D98A1F] bg-[#D98A1F]/12 p-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="text-xs text-[#2B1E16]">
+                  <span className="font-bold">
+                    Merge {pendingMergeTarget.source.table_number} (
+                    <span className="tabular-nums">
+                      {formatCurrency(pendingMergeTarget.source.total_paise, currencySymbol)}
+                    </span>
+                    ) into {pendingMergeTarget.target.table_number} (
+                    <span className="tabular-nums">
+                      {formatCurrency(pendingMergeTarget.target.total_paise, currencySymbol)}
+                    </span>
+                    )?
+                  </span>{' '}
+                  <span className="text-[#6E5A4B]">
+                    All items and printed KOTs will be combined under {pendingMergeTarget.target.table_number}.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setError(null);
+                      setPendingMergeTarget(null);
+                    }}
+                    className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void executeMoveOrMerge(
+                        pendingMergeTarget.source.id,
+                        pendingMergeTarget.target.table_number!,
+                      )
+                    }
+                    className="px-3.5 py-1.5 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF]"
+                  >
+                    {busy ? 'Merging...' : 'Confirm Merge'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pendingProformaOrder && (
+              <div
+                role="region"
+                aria-label="Unsaved cart changes for proforma"
+                className="rounded-[8px] border border-[#D98A1F] bg-[#F3EADA] p-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="text-xs text-[#2B1E16]">
+                  <span className="font-bold">
+                    Table {pendingProformaOrder.table_number} has unsaved cart edits.
+                  </span>{' '}
+                  <span className="text-[#6E5A4B]">
+                    Save tab &amp; send KOT first so the Proforma Draft Bill reflects all items, or print the last saved tab.
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setError(null);
+                      setPendingProformaOrder(null);
+                    }}
+                    className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#FBF6EE] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleProformaWithSave(false)}
+                    className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#FBF6EE] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+                  >
+                    Print Saved Only
+                  </button>
+                  {onSaveActiveOrder && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleProformaWithSave(true)}
+                      className="px-3.5 py-1.5 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF]"
+                    >
+                      {busy ? 'Saving...' : 'Save Tab & Print Proforma'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
         <div className="grid grid-cols-4 gap-2.5 sm:gap-3">
           {TABLE_NUMBERS.map((tableNum) => {
             const occupied = openByTable.get(tableNum) ?? null;
@@ -415,7 +404,7 @@ export function TableGridModal({
                   {occupied ? (
                     <div className="mt-2 space-y-0.5">
                       <div className="text-sm font-bold text-[#2B1E16] tabular-nums">
-                        {formatCurrency(occupied.total_paise, UI_CURRENCY)}
+                        {formatCurrency(occupied.total_paise, currencySymbol)}
                       </div>
                       <div className="flex items-center justify-between gap-1 text-[11px] text-[#6E5A4B] tabular-nums">
                         <span>
@@ -451,6 +440,7 @@ export function TableGridModal({
                       type="button"
                       disabled={busy}
                       onClick={() => {
+                        setError(null);
                         setPendingProformaOrder(null);
                         setMoveSourceOrder(occupied);
                       }}
@@ -465,9 +455,10 @@ export function TableGridModal({
             );
           })}
         </div>
+        </div>
 
         {activeOpenOrder && activeOpenOrder.channel === 'DINE_IN' && !moveSourceOrder && (
-          <div className="mt-4 pt-3 border-t border-[#E3D7C5] flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E5A4B]">
+          <div className="px-5 pb-4 pt-3 border-t border-[#E3D7C5] shrink-0 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E5A4B]">
             <span>
               Loaded tab:{' '}
               <strong className="text-[#2B1E16]">{activeOpenOrder.table_number}</strong>
@@ -486,6 +477,7 @@ export function TableGridModal({
                 type="button"
                 disabled={busy}
                 onClick={() => {
+                  setError(null);
                   setPendingProformaOrder(null);
                   setMoveSourceOrder(activeOpenOrder);
                 }}

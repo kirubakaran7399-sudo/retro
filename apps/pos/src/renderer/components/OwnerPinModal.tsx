@@ -71,8 +71,8 @@ export function OwnerPinModal({
       setError('Owner PIN is required.');
       return;
     }
-    if (candidatePin.length < 4) {
-      setError('Enter at least 4 digits.');
+    if (candidatePin.length !== 4) {
+      setError('Enter 4 digits.');
       return;
     }
 
@@ -94,7 +94,7 @@ export function OwnerPinModal({
     (digit: string) => {
       if (submittingRef.current) return;
       setError(null);
-      setPinSync(pinRef.current.length < 8 ? pinRef.current + digit : pinRef.current);
+      setPinSync(pinRef.current.length < 4 ? pinRef.current + digit : pinRef.current);
     },
     [setPinSync],
   );
@@ -166,7 +166,7 @@ export function OwnerPinModal({
 
   if (!isOpen) return null;
 
-  const slotCount = Math.min(8, Math.max(4, pin.length));
+  const slotCount = 4;
 
   return (
     <div
@@ -253,11 +253,12 @@ export function OwnerPinModal({
               id="owner-modal-pin"
               type="password"
               inputMode="numeric"
+              maxLength={4}
               value={pin}
               disabled={submitting}
               onChange={(e) => {
                 if (submittingRef.current) return;
-                const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
+                const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
                 setPinSync(digits);
                 setError(null);
               }}

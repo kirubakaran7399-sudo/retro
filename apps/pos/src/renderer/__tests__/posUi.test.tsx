@@ -25,6 +25,9 @@ describe('humanizePosError (m1)', () => {
     expect(humanizePosError(new Error('PIN_ALREADY_IN_USE'), 'Fallback')).toContain(
       'already assigned to another active staff account',
     );
+    expect(humanizePosError(new Error('INVALID_PIN_FORMAT'), 'Fallback')).toBe(
+      'PIN must be 4 digits.',
+    );
     expect(humanizePosError(new Error('POSITIVE_PRICE_REQUIRED'), 'Fallback')).toContain(
       'at least one positive price',
     );
