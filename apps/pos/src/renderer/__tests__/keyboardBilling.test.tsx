@@ -2267,4 +2267,142 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     const reopened = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
     expect(within(reopened).getByRole('button', { name: /^T2\b/i })).toHaveTextContent(/Running/i);
   });
+
+  it('loads all Photo-mode images via batched Promise.all without cancellation, blocks same-tick double-Enter, preserves search until Variant confirmation, and returns Esc focus from grid', async () => {
+    const itemsWithPhotos = [
+      ...SAMPLE_ITEMS.map((item, idx) =>
+        idx === 0
+          ? { ...item, photo_path: 'retro-media://menu-photos/coffee.png' }
+          : { ...item, photo_path: 'retro-media://menu-photos/fries.png' },
+      ),
+      {
+        ...SAMPLE_ITEMS[1],
+        id: 30,
+        name: 'Fresh Lime Soda',
+        short_code: 'FLS',
+        photo_path: null,
+        sort_order: 3,
+      },
+    ];
+
+    const getMenuPhotoDataUrl = vi.fn(async (photoPath: string) =>
+      photoPath.includes('coffee') ? 'data:image/png;base64,COFFEE1' : 'data:image/png;base64,FRIES1',
+    );
+
+    installMockPosApi({
+      getCatalog: vi.fn(async () => ({
+        categories: [...SAMPLE_CATEGORIES, { id: 99, name: 'Empty Cat', sort_order: 99, is_active: true }],
+        items: itemsWithPhotos,
+        addons: SAMPLE_ADDONS,
+      })),
+      getMenuPhotoDataUrl,
+    });
+
+    render(<App />);
+    await loginWithPin('0000');
+
+    // 1. From price has accessible whitespace ("From ₹140")
+    expect(screen.getByRole('button', { name: /Classic Cold Coffee.*From ₹140/i })).toBeInTheDocument();
+
+    // 2. Switching to Photo mode loads BOTH coffee and fries photos without cancelling the 2nd fetch,
+    // and keeps equal-height min-h-[168px] placeholder styling for photo-less items.
+    fireEvent.click(screen.getByRole('button', { name: /^Photo$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('img', { name: 'Classic Cold Coffee' })).toHaveAttribute(
+        'src',
+        'data:image/png;base64,COFFEE1',
+      );
+      expect(screen.getByRole('img', { name: 'Classic Salted Fries' })).toHaveAttribute(
+        'src',
+        'data:image/png;base64,FRIES1',
+      );
+    });
+    expect(screen.getByRole('button', { name: /Fresh Lime Soda/i }).className).toContain('min-h-[168px]');
+    fireEvent.click(screen.getByRole('button', { name: /^Text$/i }));
+
+    // 3. Same-tick double-Enter burst adds qty 1 (not 2)
+    const searchInput = screen.getByLabelText(/search menu items/i) as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'CSF' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    const cartPanel = screen.getByTestId('cart-panel');
+    expect(within(cartPanel).getByText(/Classic Salted Fries/i)).toBeInTheDocument();
+    expect(within(cartPanel).getByText('1')).toBeInTheDocument();
+    expect(searchInput.value).toBe('');
+
+    // 4. Enter on unique variant item keeps search text when Cancelled, clears when Added to Order
+    fireEvent.change(searchInput, { target: { value: 'CCF' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    const customizeDlg = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
+    fireEvent.click(within(customizeDlg).getByRole('button', { name: /^Cancel$/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(searchInput.value).toBe('CCF');
+
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    const customizeDlg2 = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
+    fireEvent.click(within(customizeDlg2).getByRole('button', { name: /Add to Order/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(searchInput.value).toBe('');
+    expect(document.activeElement).toBe(searchInput);
+
+    // 5. Esc from grid tile returns focus cleanly to searchInput (never stranded on tile/gridRef)
+    fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+    expect(document.activeElement).not.toBe(searchInput);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.activeElement).toBe(searchInput);
+
+    // 6. Whitespace search inside an empty category displays "No menu items in this category."
+    fireEvent.click(screen.getByRole('tab', { name: 'Empty Cat' }));
+    fireEvent.change(searchInput, { target: { value: '   ' } });
+    expect(screen.getByText('No menu items in this category.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'All' }));
+  });
+
+  it('blocks F2/?/Alt+1..4 behind Held Takeaway Orders popover and deep-links empty catalog Open Settings & Menu to Menu Import & Photos tab', async () => {
+    const heldTakeaway = createSettledOrderMock({
+      id: 980,
+      channel: 'TAKEAWAY',
+      order_mode: 'COUNTER_PAY',
+      table_number: null,
+      status: 'OPEN',
+      daily_token: 77,
+      invoice_number: null,
+    });
+
+    installMockPosApi({
+      getCatalog: vi.fn(async () => ({
+        categories: [],
+        items: [],
+        addons: [],
+      })),
+      getOpenOrders: vi.fn(async () => [heldTakeaway]),
+    });
+
+    render(<App />);
+    const pinInput = await screen.findByLabelText(/staff pin/i);
+    fireEvent.change(pinInput, { target: { value: '1234' } });
+    fireEvent.keyDown(window, { key: 'Enter' });
+
+    // Empty catalog -> Open Settings & Menu goes directly to Menu Import & Photos tab
+    fireEvent.click(await screen.findByRole('button', { name: /Open Settings & Menu/i }));
+    const menuTab = await screen.findByRole('tab', { name: /Menu Import & Photos/i });
+    expect(menuTab).toHaveAttribute('aria-selected', 'true');
+
+    // Return to Billing via nav drawer -> Held Takeaway popover blocks ? and F2 shortcuts
+    fireEvent.click(screen.getByRole('button', { name: /Open navigation menu/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Billing$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Takeaway$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Held \(1\)/i }));
+    expect(screen.getByRole('dialog', { name: /Held Takeaway Orders/i })).toBeInTheDocument();
+
+    const searchInput = screen.getByLabelText(/search menu items/i);
+    fireEvent.keyDown(window, { key: '?' });
+    expect(screen.queryByRole('dialog', { name: /Keyboard Shortcuts/i })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'F2' });
+    expect(document.activeElement).not.toBe(searchInput);
+
+    // Esc closes Held popover
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: /Held Takeaway Orders/i })).not.toBeInTheDocument();
+  });
 });

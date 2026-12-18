@@ -56,7 +56,7 @@ export interface SettingsAndMenuViewProps {
   onStatusMessage: (msg: string) => void;
 }
 
-type SettingsTab = 'cafe' | 'menu' | 'printer' | 'backups' | 'staff';
+export type SettingsTab = 'cafe' | 'menu' | 'printer' | 'backups' | 'staff';
 
 const MENU_PAGE_SIZE = 50;
 const PIN_RE = /^\d{4}$/;

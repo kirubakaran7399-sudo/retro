@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Image as ImageIcon, Search, X } from 'lucide-react';
 import { formatCurrency, type Category, type Channel } from '@retro/shared';
 import type { MenuItemWithDetails } from '../../shared/posApi';
 import { getChannelPricePaise } from '../types';
@@ -12,7 +12,8 @@ export interface MenuCatalogPaneProps {
   isActiveTab: boolean;
   externalModalOpen: boolean;
   searchInputRef: React.RefObject<HTMLInputElement>;
-  onAddItem: (item: MenuItemWithDetails) => void;
+  searchClearNonce?: number;
+  onAddItem: (item: MenuItemWithDetails) => boolean | void;
   onOpenSettings?: () => void;
 }
 
@@ -109,6 +110,7 @@ export function MenuCatalogPane({
   isActiveTab,
   externalModalOpen,
   searchInputRef,
+  searchClearNonce = 0,
   onAddItem,
   onOpenSettings,
 }: MenuCatalogPaneProps) {
@@ -122,7 +124,13 @@ export function MenuCatalogPane({
 
   const [photoUrls, setPhotoUrls] = useState<Record<string, string | null>>({});
   const [brokenPhotos, setBrokenPhotos] = useState<Record<string, true>>({});
-  const loadingPhotoPathsRef = useRef<Set<string>>(new Set());
+  const photoUrlsRef = useRef<Record<string, string | null>>({});
+  const photoLoadSeqRef = useRef(0);
+  const keyboardSubmitLockRef = useRef(false);
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const lastClearNonceRef = useRef(searchClearNonce);
+  const scrollUpdateTimerRef = useRef<number | null>(null);
 
   const categoryStripRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -192,52 +200,105 @@ export function MenuCatalogPane({
   }, [activeCategories, updateCategoryScrollButtons]);
 
   useEffect(() => {
-    if (viewMode !== 'photo') return;
+    if (viewMode !== 'photo' || !isActiveTab) return;
     const getPhotoDataUrl = window.posApi?.getMenuPhotoDataUrl;
     if (!getPhotoDataUrl) return;
 
-    const missingPaths = Array.from(
+    const activePaths = Array.from(
       new Set(
         items
           .map((item) => item.photo_path)
-          .filter(
-            (path): path is string =>
-              typeof path === 'string' &&
-              path.length > 0 &&
-              !(path in photoUrls) &&
-              !loadingPhotoPathsRef.current.has(path),
-          ),
+          .filter((p): p is string => typeof p === 'string' && p.length > 0),
       ),
     );
+    const activeSet = new Set(activePaths);
 
-    if (missingPaths.length === 0) return;
+    if (activePaths.length === 0) {
+      if (Object.keys(photoUrlsRef.current).length > 0) {
+        photoUrlsRef.current = {};
+        setPhotoUrls({});
+      }
+      setBrokenPhotos((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+      return;
+    }
 
     let cancelled = false;
-    missingPaths.forEach((path) => {
-      loadingPhotoPathsRef.current.add(path);
-      void getPhotoDataUrl(path)
-        .then((url) => {
-          if (cancelled) return;
-          setPhotoUrls((prev) => (path in prev ? prev : { ...prev, [path]: url }));
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setPhotoUrls((prev) => (path in prev ? prev : { ...prev, [path]: null }));
-        })
-        .finally(() => {
-          loadingPhotoPathsRef.current.delete(path);
-        });
+    const seq = ++photoLoadSeqRef.current;
+
+    void Promise.all(
+      activePaths.map(async (photoPath) => {
+        try {
+          const url = await getPhotoDataUrl(photoPath);
+          return [photoPath, url ?? null] as const;
+        } catch {
+          return [photoPath, null] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled || seq !== photoLoadSeqRef.current) return;
+
+      const prevUrls = photoUrlsRef.current;
+      const nextUrls: Record<string, string | null> = {};
+      for (const [photoPath, url] of entries) {
+        nextUrls[photoPath] = url;
+      }
+
+      const prevKeys = Object.keys(prevUrls);
+      const urlsChanged =
+        prevKeys.length !== activePaths.length ||
+        activePaths.some((p) => !(p in prevUrls) || prevUrls[p] !== nextUrls[p]);
+
+      setBrokenPhotos((prev) => {
+        let changed = false;
+        const next: Record<string, true> = {};
+        for (const key of Object.keys(prev)) {
+          if (activeSet.has(key) && prevUrls[key] === nextUrls[key]) {
+            next[key] = true;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      if (urlsChanged) {
+        photoUrlsRef.current = nextUrls;
+        setPhotoUrls(nextUrls);
+      }
     });
 
     return () => {
       cancelled = true;
     };
-  }, [items, viewMode, photoUrls]);
+  }, [items, viewMode, isActiveTab]);
 
   // Reset grid keyboard cursor when the visible list changes
   useEffect(() => {
     setFocusedIndex(null);
   }, [searchQuery, selectedCategoryId]);
+
+  useEffect(() => {
+    keyboardSubmitLockRef.current = false;
+  }, [searchQuery, filteredItems]);
+
+  useEffect(() => {
+    if (searchClearNonce === lastClearNonceRef.current) return;
+    lastClearNonceRef.current = searchClearNonce;
+    if (searchClearNonce <= 0) return;
+    if (searchQueryRef.current) {
+      setSearchQuery('');
+      setFocusedIndex(null);
+      searchInputRef.current?.focus();
+    }
+  }, [searchClearNonce, searchInputRef]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollUpdateTimerRef.current !== null) {
+        window.clearTimeout(scrollUpdateTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (selectedCategoryId !== 'ALL' && !activeCategories.some((c) => c.id === selectedCategoryId)) {
@@ -251,24 +312,44 @@ export function MenuCatalogPane({
 
     const handleWindowKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      const inGrid = Boolean(gridRef.current?.contains(document.activeElement));
       if (searchQuery) {
         e.preventDefault();
         setSearchQuery('');
         setFocusedIndex(null);
-      } else if (focusedIndex !== null) {
+        if (inGrid) {
+          searchInputRef.current?.focus();
+        }
+      } else if (focusedIndex !== null || inGrid) {
         e.preventDefault();
         setFocusedIndex(null);
+        searchInputRef.current?.focus();
       }
     };
 
     window.addEventListener('keydown', handleWindowKeyDown);
     return () => window.removeEventListener('keydown', handleWindowKeyDown);
-  }, [isActiveTab, externalModalOpen, searchQuery, focusedIndex]);
+  }, [isActiveTab, externalModalOpen, searchQuery, focusedIndex, searchInputRef]);
 
-  function handleSelectCategory(categoryId: number | 'ALL') {
+  function scheduleScrollButtonsUpdate(delayMs = 180) {
+    if (scrollUpdateTimerRef.current !== null) {
+      window.clearTimeout(scrollUpdateTimerRef.current);
+    }
+    scrollUpdateTimerRef.current = window.setTimeout(() => {
+      scrollUpdateTimerRef.current = null;
+      updateCategoryScrollButtons();
+    }, delayMs);
+  }
+
+  function handleSelectCategory(
+    categoryId: number | 'ALL',
+    buttonEl?: HTMLButtonElement | null,
+  ) {
     setSelectedCategoryId(categoryId);
     setSearchQuery('');
     setFocusedIndex(null);
+    buttonEl?.scrollIntoView?.({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+    scheduleScrollButtonsUpdate(180);
   }
 
   function handleViewModeChange(nextMode: MenuViewMode) {
@@ -286,7 +367,7 @@ export function MenuCatalogPane({
       el.scrollLeft += step;
     }
     // Update immediately for JSDOM or zero-duration scrolls
-    setTimeout(updateCategoryScrollButtons, 120);
+    scheduleScrollButtonsUpdate(120);
   }
 
   function focusTileAt(index: number) {
@@ -307,11 +388,21 @@ export function MenuCatalogPane({
   }
 
   function addItemFromKeyboard(item: MenuItemWithDetails) {
-    if (!isItemSellable(item)) return;
-    onAddItem(item);
+    if (!isItemSellable(item) || keyboardSubmitLockRef.current) return;
+    keyboardSubmitLockRef.current = true;
+    const added = onAddItem(item);
+    if (added === false) {
+      keyboardSubmitLockRef.current = false;
+      return;
+    }
     if (searchQuery) {
       setSearchQuery('');
       setFocusedIndex(null);
+      searchInputRef.current?.focus();
+    } else {
+      queueMicrotask(() => {
+        keyboardSubmitLockRef.current = false;
+      });
     }
   }
 
@@ -326,6 +417,7 @@ export function MenuCatalogPane({
 
     if (e.key === 'Enter') {
       e.preventDefault();
+      if (e.repeat || keyboardSubmitLockRef.current) return;
       if (filteredItems.length === 1) {
         addItemFromKeyboard(filteredItems[0]);
       } else if (focusedIndex !== null && filteredItems[focusedIndex]) {
@@ -369,6 +461,7 @@ export function MenuCatalogPane({
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
+      if (e.repeat || keyboardSubmitLockRef.current) return;
       addItemFromKeyboard(filteredItems[currentIdx]);
     }
   }
@@ -473,13 +566,13 @@ export function MenuCatalogPane({
           }}
           role="tablist"
           aria-label="Menu categories"
-          className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-0.5 pr-10"
+          className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-0.5 pr-1"
         >
           <button
             type="button"
             role="tab"
             aria-selected={selectedCategoryId === 'ALL'}
-            onClick={() => handleSelectCategory('ALL')}
+            onClick={(e) => handleSelectCategory('ALL', e.currentTarget)}
             className={`h-[34px] px-3.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 border transition-colors ${
               selectedCategoryId === 'ALL'
                 ? 'bg-[#D98A1F] border-[#D98A1F] text-[#2B1E16] font-bold'
@@ -497,7 +590,7 @@ export function MenuCatalogPane({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => handleSelectCategory(cat.id)}
+                onClick={(e) => handleSelectCategory(cat.id, e.currentTarget)}
                 className={`h-[34px] px-3.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 border transition-colors ${
                   active
                     ? 'bg-[#D98A1F] border-[#D98A1F] text-[#2B1E16] font-bold'
@@ -527,6 +620,7 @@ export function MenuCatalogPane({
         tabIndex={-1}
         onKeyDown={handleGridKeyDown}
         onBlur={(e) => {
+          if (externalModalOpen) return;
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setFocusedIndex(null);
           }
@@ -564,12 +658,10 @@ export function MenuCatalogPane({
                 onAddItem(item);
               }}
               className={`group relative overflow-hidden rounded-[8px] border text-left transition-all flex flex-col justify-between ${
-                showPhoto ? 'min-h-[168px]' : 'min-h-[96px]'
+                viewMode === 'photo' ? 'min-h-[168px]' : 'min-h-[96px]'
               } ${
                 sellable
-                  ? `border-[#E3D7C5] ${
-                      viewMode === 'photo' && !showPhoto ? 'bg-[#F3EADA]/65' : 'bg-[#FFFFFF]'
-                    } hover:border-[#D98A1F] hover:-translate-y-[1px] hover:shadow-[0_2px_8px_rgba(43,30,22,0.08)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D98A1F]`
+                  ? 'border-[#E3D7C5] bg-[#FFFFFF] hover:border-[#D98A1F] hover:-translate-y-[1px] hover:shadow-[0_2px_8px_rgba(43,30,22,0.08)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D98A1F]'
                   : 'border-[#E3D7C5] bg-[#F3EADA]/50 opacity-45 cursor-not-allowed'
               } ${isKeyboardFocused ? 'ring-2 ring-[#D98A1F] border-[#D98A1F]' : ''}`}
             >
@@ -580,23 +672,27 @@ export function MenuCatalogPane({
                 style={{ backgroundColor: categoryColor }}
               />
 
-              {showPhoto && resolvedPhotoUrl && item.photo_path && (
-                <div className="w-full aspect-[16/10] overflow-hidden bg-[#F3EADA] border-b border-[#E3D7C5]">
-                  <img
-                    src={resolvedPhotoUrl}
-                    alt={item.name}
-                    className={`w-full h-full object-cover transition-transform duration-200 ${
-                      sellable ? 'group-hover:scale-[1.03]' : ''
-                    }`}
-                    onError={() => {
-                      const failedPath = item.photo_path;
-                      if (failedPath) {
-                        setBrokenPhotos((prev) =>
-                          prev[failedPath] ? prev : { ...prev, [failedPath]: true },
-                        );
-                      }
-                    }}
-                  />
+              {viewMode === 'photo' && (
+                <div className="w-full aspect-[16/10] shrink-0 overflow-hidden bg-[#F3EADA] border-b border-[#E3D7C5] flex items-center justify-center">
+                  {showPhoto && resolvedPhotoUrl && item.photo_path ? (
+                    <img
+                      src={resolvedPhotoUrl}
+                      alt={item.name}
+                      className={`w-full h-full object-cover transition-transform duration-200 ${
+                        sellable ? 'group-hover:scale-[1.03]' : ''
+                      }`}
+                      onError={() => {
+                        const failedPath = item.photo_path;
+                        if (failedPath) {
+                          setBrokenPhotos((prev) =>
+                            prev[failedPath] ? prev : { ...prev, [failedPath]: true },
+                          );
+                        }
+                      }}
+                    />
+                  ) : (
+                    <ImageIcon aria-hidden="true" className="w-6 h-6 text-[#6E5A4B]/45" />
+                  )}
                 </div>
               )}
 
@@ -633,7 +729,7 @@ export function MenuCatalogPane({
                 <div className="flex items-baseline justify-between gap-1.5">
                   <span className="text-[14px] font-bold tabular-nums text-[#2B1E16]">
                     {hasActiveVariants && (
-                      <span className="text-[11px] font-medium text-[#6E5A4B] mr-1">From</span>
+                      <span className="text-[11px] font-medium text-[#6E5A4B] mr-1">From </span>
                     )}
                     {formatTilePrice(pricePaise)}
                   </span>
@@ -691,8 +787,8 @@ export function MenuCatalogPane({
         {!isLoading && items.length > 0 && filteredItems.length === 0 && (
           <div className="col-span-full py-12 flex flex-col items-center justify-center gap-2 text-center">
             <p className="text-[14px] text-[#6E5A4B]">
-              {searchQuery
-                ? `No menu items match "${searchQuery}".`
+              {searchQuery.trim()
+                ? `No menu items match "${searchQuery.trim()}".`
                 : 'No menu items in this category.'}
             </p>
             <button

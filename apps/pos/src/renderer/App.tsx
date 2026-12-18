@@ -22,7 +22,7 @@ import { OwnerPinModal } from './components/OwnerPinModal';
 import { PinLock } from './components/PinLock';
 import { PosBilling } from './components/PosBilling';
 import { ReportsView } from './components/ReportsView';
-import { SettingsAndMenuView } from './components/SettingsAndMenuView';
+import { SettingsAndMenuView, type SettingsTab } from './components/SettingsAndMenuView';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { ConfirmModal, humanizePosError } from './utils/posUi';
 
@@ -91,7 +91,7 @@ export default function App() {
   const [isBootstrapping, setIsBootstrapping] = useState(false);
   const [showLockConfirm, setShowLockConfirm] = useState(false);
   const [headerUpdateStatus, setHeaderUpdateStatus] = useState<AppUpdateStatusDto | null>(null);
-  const [settingsRequestedTab, setSettingsRequestedTab] = useState<{ tab: 'backups'; nonce: number } | null>(null);
+  const [settingsRequestedTab, setSettingsRequestedTab] = useState<{ tab: SettingsTab; nonce: number } | null>(null);
   const statusIdRef = useRef(0);
   const bootstrapSeqRef = useRef(0);
   const openOrdersSeqRef = useRef(0);
@@ -266,8 +266,11 @@ export default function App() {
     }
   }
 
-  function handleSelectTab(tab: AppTab) {
+  function handleSelectTab(tab: AppTab, options?: { keepRequestedSettingsTab?: boolean }) {
     setDrawerOpen(false);
+    if (tab === 'settings' && !options?.keepRequestedSettingsTab) {
+      setSettingsRequestedTab(null);
+    }
     if (tab === activeTab) return;
 
     const ownerOnly = tab === 'reports' || tab === 'settings';
@@ -364,7 +367,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setSettingsRequestedTab({ tab: 'backups', nonce: Date.now() });
+                setSettingsRequestedTab((prev) => ({ tab: 'backups', nonce: (prev?.nonce ?? 0) + 1 }));
                 setActiveTab('settings');
               }}
               className="h-8 px-2.5 rounded-lg bg-[#2E7D4F] hover:bg-[#256640] active:scale-[0.98] text-[11px] font-bold text-[#FFFFFF] inline-flex items-center gap-1.5 transition-all duration-150"
@@ -504,7 +507,10 @@ export default function App() {
             onPrintResults={handlePrintResults}
             onStatusMessage={showStatusMessage}
             onOpenShortcuts={() => setShowShortcuts(true)}
-            onOpenSettings={() => handleSelectTab('settings')}
+            onOpenSettings={() => {
+              setSettingsRequestedTab((prev) => ({ tab: 'menu', nonce: (prev?.nonce ?? 0) + 1 }));
+              handleSelectTab('settings', { keepRequestedSettingsTab: true });
+            }}
             hasUnsavedDraftRef={hasUnsavedDraftRef}
           />
         </div>
@@ -644,7 +650,12 @@ export default function App() {
           title="Owner Authorization Required"
           description="Enter Owner PIN to access Reports and Settings."
           confirmLabel="Unlock Owner Views"
-          onCancel={() => setPendingOwnerTab(null)}
+          onCancel={() => {
+            if (pendingOwnerTab === 'settings') {
+              setSettingsRequestedTab(null);
+            }
+            setPendingOwnerTab(null);
+          }}
           onConfirm={async (pin) => {
             let owner;
             try {

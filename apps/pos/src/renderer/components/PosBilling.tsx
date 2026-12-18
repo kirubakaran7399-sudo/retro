@@ -248,6 +248,7 @@ export function PosBilling({
   const [tableModalIntent, setTableModalIntent] = useState<'SELECT' | 'HOLD' | 'CHECKOUT' | null>(null);
   const showTableModal = tableModalIntent !== null;
   const [showHeldPopover, setShowHeldPopover] = useState(false);
+  const [searchClearNonce, setSearchClearNonce] = useState(0);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [pendingOwnerApproval, setPendingOwnerApproval] = useState<
@@ -300,6 +301,15 @@ export function PosBilling({
     () => openOrders.filter((o) => o.channel === 'TAKEAWAY'),
     [openOrders],
   );
+
+  const heldPopoverOpen =
+    channel === 'TAKEAWAY' && showHeldPopover && takeawayHeldOrders.length > 0;
+
+  useEffect(() => {
+    if (showHeldPopover && (channel !== 'TAKEAWAY' || takeawayHeldOrders.length === 0)) {
+      setShowHeldPopover(false);
+    }
+  }, [showHeldPopover, channel, takeawayHeldOrders.length]);
 
   const itemById = useMemo(
     () => new Map(catalog.items.map((item) => [item.id, item])),
@@ -565,17 +575,18 @@ export function PosBilling({
     });
   }
 
-  function handleMenuItemClick(item: MenuItemWithDetails) {
-    if (!isItemSellable(item) || holdingRef.current || holdingOrder) return;
+  function handleMenuItemClick(item: MenuItemWithDetails): boolean {
+    if (!isItemSellable(item) || holdingRef.current || holdingOrder || movingRef.current) {
+      return false;
+    }
     setErrorBanner(null);
     setShowHeldPopover(false);
 
     // Locked decision: open VariantAddonModal on click only when item.has_variants is true;
     // single-price items 1-click add qty: 1 (even if add-ons exist; Row Customize pencil handles add-ons/notes/discounts).
     if (item.has_variants) {
-      searchInputRef.current?.blur();
       setVariantModalState({ item });
-      return;
+      return false;
     }
 
     addLineToCart({
@@ -588,6 +599,7 @@ export function PosBilling({
       notes: null,
       discountPaise: 0,
     });
+    return true;
   }
 
   function openSplitDialogForLine(line: BillingCartLine) {
@@ -1078,9 +1090,10 @@ export function PosBilling({
   const shortcutStateRef = useRef({
     externalModalOpen,
     anyModalOpen,
-    showHeldPopover,
+    heldPopoverOpen,
     splitTargetLine,
     holdingOrder,
+    movingOrder,
     channel,
     openCheckoutModal,
     openTableModal,
@@ -1091,9 +1104,10 @@ export function PosBilling({
   shortcutStateRef.current = {
     externalModalOpen,
     anyModalOpen,
-    showHeldPopover,
+    heldPopoverOpen,
     splitTargetLine,
     holdingOrder,
+    movingOrder,
     channel,
     openCheckoutModal,
     openTableModal,
@@ -1117,7 +1131,7 @@ export function PosBilling({
           setSplitTargetLine(null);
           return;
         }
-        if (!s.anyModalOpen && s.showHeldPopover) {
+        if (!s.anyModalOpen && s.heldPopoverOpen) {
           e.preventDefault();
           e.stopPropagation();
           setShowHeldPopover(false);
@@ -1125,7 +1139,14 @@ export function PosBilling({
         return;
       }
 
-      if (s.anyModalOpen || s.holdingOrder || holdingRef.current) {
+      if (
+        s.anyModalOpen ||
+        s.heldPopoverOpen ||
+        s.holdingOrder ||
+        s.movingOrder ||
+        holdingRef.current ||
+        movingRef.current
+      ) {
         return;
       }
 
@@ -1191,8 +1212,9 @@ export function PosBilling({
           channel={channel}
           isLoading={isLoading}
           isActiveTab={isActiveTab}
-          externalModalOpen={anyModalOpen || showHeldPopover}
+          externalModalOpen={anyModalOpen || heldPopoverOpen}
           searchInputRef={searchInputRef}
+          searchClearNonce={searchClearNonce}
           onAddItem={handleMenuItemClick}
           onOpenSettings={onOpenSettings}
         />
@@ -1770,6 +1792,7 @@ export function PosBilling({
                 notes,
                 discountPaise,
               });
+              setSearchClearNonce((n) => n + 1);
             }
             setVariantModalState(null);
           }}
