@@ -29,6 +29,7 @@ const posApi: PosApi = {
   getOpenOrders: () => ipcRenderer.invoke('orders:getOpen'),
   getOrderById: (orderId) => ipcRenderer.invoke('orders:getById', orderId),
   listRecentOrders: (options) => ipcRenderer.invoke('orders:listRecent', options),
+  countRecentOrders: (options) => ipcRenderer.invoke('orders:countRecent', options),
 
   saveOpenOrder: (input) => ipcRenderer.invoke('orders:saveOpen', input),
   moveOrMergeTable: (fromOrderId, targetTableNumber, staffId) =>

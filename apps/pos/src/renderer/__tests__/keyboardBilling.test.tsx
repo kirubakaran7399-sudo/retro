@@ -213,6 +213,7 @@ function installMockPosApi(overrides: Record<string, unknown> = {}) {
     getOpenOrders: vi.fn(async () => []),
     getOrderById: vi.fn(async () => null),
     listRecentOrders: vi.fn(async () => []),
+    countRecentOrders: vi.fn(async () => 0),
     saveOpenOrder: vi.fn(async (_input: unknown) => ({
       order: createSettledOrderMock({ status: 'OPEN', invoice_number: null }),
       printResults: [{ label: 'KOT #1', ok: true }],

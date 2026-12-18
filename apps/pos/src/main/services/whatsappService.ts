@@ -28,6 +28,19 @@ export function retryOutboxItem(db: Database.Database, outboxId: number): Whatsa
   if (existing.status === 'PROCESSING') {
     throw new Error('OUTBOX_PROCESSING');
   }
+  if (existing.status === 'SKIPPED') {
+    throw new Error('OUTBOX_NOT_APPLICABLE');
+  }
+
+  const order = db
+    .prepare(`SELECT status, gst_liability FROM orders WHERE id = ?`)
+    .get(existing.order_id) as { status: string; gst_liability: string } | undefined;
+  if (!order || order.status === 'VOIDED') {
+    throw new Error('OUTBOX_ORDER_VOIDED');
+  }
+  if (order.status !== 'SETTLED' || order.gst_liability === 'AGGREGATOR_SEC_9_5') {
+    throw new Error('OUTBOX_NOT_APPLICABLE');
+  }
 
   return db
     .prepare(

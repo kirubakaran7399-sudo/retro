@@ -174,4 +174,31 @@ describe('whatsappService outbox worker', () => {
     expect(skipped.status).toBe('SKIPPED');
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('rejects retryOutboxItem for SKIPPED, VOIDED, CANCELLED, and AGGREGATOR_SEC_9_5 orders', () => {
+    const { db, settled, outboxId } = setupEnv();
+
+    // SKIPPED outbox row -> OUTBOX_NOT_APPLICABLE
+    db.prepare(`UPDATE whatsapp_outbox SET status = 'SKIPPED' WHERE id = ?`).run(outboxId);
+    expect(() => retryOutboxItem(db, outboxId)).toThrow('OUTBOX_NOT_APPLICABLE');
+
+    // FAILED outbox row on VOIDED order -> OUTBOX_ORDER_VOIDED
+    db.prepare(`UPDATE whatsapp_outbox SET status = 'FAILED' WHERE id = ?`).run(outboxId);
+    voidOrderWithCreditNote(db, settled.order.id, 'Customer cancelled', false, '1234');
+    expect(() => retryOutboxItem(db, outboxId)).toThrow('OUTBOX_ORDER_VOIDED');
+
+    // FAILED outbox row on CANCELLED order -> OUTBOX_NOT_APPLICABLE
+    const cancelEnv = setupEnv();
+    cancelEnv.db.prepare(`UPDATE orders SET status = 'CANCELLED' WHERE id = ?`).run(cancelEnv.settled.order.id);
+    cancelEnv.db.prepare(`UPDATE whatsapp_outbox SET status = 'FAILED' WHERE id = ?`).run(cancelEnv.outboxId);
+    expect(() => retryOutboxItem(cancelEnv.db, cancelEnv.outboxId)).toThrow('OUTBOX_NOT_APPLICABLE');
+
+    // FAILED outbox row on AGGREGATOR_SEC_9_5 order -> OUTBOX_NOT_APPLICABLE
+    const aggEnv = setupEnv();
+    aggEnv.db
+      .prepare(`UPDATE orders SET gst_liability = 'AGGREGATOR_SEC_9_5' WHERE id = ?`)
+      .run(aggEnv.settled.order.id);
+    aggEnv.db.prepare(`UPDATE whatsapp_outbox SET status = 'FAILED' WHERE id = ?`).run(aggEnv.outboxId);
+    expect(() => retryOutboxItem(aggEnv.db, aggEnv.outboxId)).toThrow('OUTBOX_NOT_APPLICABLE');
+  });
 });

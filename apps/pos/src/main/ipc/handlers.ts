@@ -42,6 +42,7 @@ import {
   voidOrderWithCreditNote,
 } from '../services/orderService';
 import {
+  countRecentOrders,
   getCatalog,
   PHOTO_MIME_BY_EXT,
   getMenuPhotoDataUrl,
@@ -96,6 +97,7 @@ const REGISTERED_CHANNELS = [
   'orders:getOpen',
   'orders:getById',
   'orders:listRecent',
+  'orders:countRecent',
   'orders:saveOpen',
   'orders:moveOrMergeTable',
   'orders:cancelKotItem',
@@ -304,6 +306,11 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     'orders:listRecent',
     (_event, opts?: { businessDate?: string; query?: string; status?: OrderStatus; limit?: number }) =>
       listRecentOrders(db, opts),
+  );
+  ipcMain.handle(
+    'orders:countRecent',
+    (_event, opts?: { businessDate?: string; query?: string; status?: OrderStatus }) =>
+      countRecentOrders(db, opts),
   );
 
   ipcMain.handle('orders:saveOpen', async (_event, input: SaveOpenOrderInputDto) => {
@@ -577,6 +584,7 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
       { ...cnRow, restore_stock: cnRow.restore_stock === 1 },
       order,
       settings,
+      { isDuplicate: true },
     );
     return [await enqueueEscPos(settings, `Credit Note ${cnRow.credit_note_number}`, buf)];
   });

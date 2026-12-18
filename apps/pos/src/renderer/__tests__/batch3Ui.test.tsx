@@ -217,6 +217,7 @@ function installApi(overrides: Partial<PosApi> = {}): PosApi {
     getOpenOrders: vi.fn(async () => []),
     getOrderById: vi.fn(async () => null),
     listRecentOrders: vi.fn(async () => []),
+    countRecentOrders: vi.fn(async () => 0),
     saveOpenOrder: vi.fn(async () => ({
       order: {} as never,
       kot: null,
@@ -307,15 +308,30 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
     expect((screen.getByLabelText(/Item Name/i) as HTMLInputElement).value).toBe('Matcha Latte');
   });
 
-  it('m2: OrdersHistory shows Cash Tendered/Change and 500-order cap notice', async () => {
+  it('m2: OrdersHistory shows Cash Tendered/Change and 500-order cap notice only when total > 500', async () => {
     const orders: OrderHistoryEntry[] = Array.from({ length: 500 }, (_, i) => makeOrderHistoryEntry(i + 1));
-    installApi({ listRecentOrders: vi.fn(async () => orders) });
+    installApi({
+      listRecentOrders: vi.fn(async () => orders),
+      countRecentOrders: vi.fn(async () => 550),
+    });
 
-    render(<OrdersHistory currencySymbol="₹" onPrintResults={vi.fn()} onStatusMessage={vi.fn()} />);
-    expect(await screen.findByText(/latest 500 shown/i)).toBeInTheDocument();
+    const firstRender = render(
+      <OrdersHistory currencySymbol="₹" onPrintResults={vi.fn()} onStatusMessage={vi.fn()} />,
+    );
+    expect(await screen.findByText(/Showing 50 of 550 orders/i)).toBeInTheDocument();
+    expect(screen.getByText(/latest 500 shown/i)).toBeInTheDocument();
     fireEvent.click(screen.getByText('RC/26-27/0001'));
     expect(await screen.findByText(/Tendered ₹200\.00/i)).toBeInTheDocument();
     expect(screen.getByText(/Change ₹60\.00/i)).toBeInTheDocument();
+    firstRender.unmount();
+
+    installApi({
+      listRecentOrders: vi.fn(async () => orders),
+      countRecentOrders: vi.fn(async () => 500),
+    });
+    render(<OrdersHistory currencySymbol="₹" onPrintResults={vi.fn()} onStatusMessage={vi.fn()} />);
+    expect(await screen.findByText('Showing 50 of 500 orders')).toBeInTheDocument();
+    expect(screen.queryByText(/latest 500 shown/i)).not.toBeInTheDocument();
   });
 
   it('m3/m4: InventoryView rounds total worth consistently, supports Enter/Escape inline adjust, and hides raw DB IDs from Cashiers', async () => {

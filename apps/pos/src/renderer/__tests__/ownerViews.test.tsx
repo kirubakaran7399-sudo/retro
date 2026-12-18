@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   Addon,
@@ -228,6 +228,7 @@ function installPosApi(overrides: Record<string, unknown> = {}) {
     testPrint: vi.fn(async () => [{ label: 'Test Bill', ok: true }]),
     onPrintOutcome: vi.fn(() => () => undefined),
     listRecentOrders: vi.fn(async () => [] as OrderHistoryEntry[]),
+    countRecentOrders: vi.fn(async () => 0),
     voidOrderWithCreditNote: vi.fn(async () => ({})),
     reprintCreditNote: vi.fn(async () => [{ label: 'Credit Note', ok: true }]),
     retryWhatsappReceipt: vi.fn(async () => ({ id: 1, status: 'PENDING' })),
@@ -1035,6 +1036,7 @@ describe('OrdersHistory UX fixes', () => {
     const orders = Array.from({ length: 65 }, (_, idx) => makeOrderHistoryEntry(idx + 1));
     const api = installPosApi({
       listRecentOrders: vi.fn(async () => orders),
+      countRecentOrders: vi.fn(async () => orders.length),
       voidOrderWithCreditNote: vi.fn(async () => {
         throw new Error("Error invoking remote method 'orders:void': Error: INVALID_OWNER_PIN");
       }),
@@ -1102,6 +1104,530 @@ describe('OrdersHistory UX fixes', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Clear filters/i }));
     expect(await screen.findByText('RC/26-27/0001')).toBeInTheDocument();
+  });
+
+  it('supports CANCELLED filter tab, empty state, and Cancelled / Closed detail timestamp label', async () => {
+    const cancelledOrder = makeOrderHistoryEntry(12, {
+      status: 'CANCELLED',
+      invoice_number: null,
+      settled_at: '2026-12-13T11:20:00.000Z',
+      payments: [],
+    });
+    const api = installPosApi({
+      listRecentOrders: vi.fn(async (params?: { status?: string }) => {
+        if (params?.status === 'CANCELLED') return [cancelledOrder];
+        return [];
+      }),
+      countRecentOrders: vi.fn(async (params?: { status?: string }) =>
+        params?.status === 'CANCELLED' ? 1 : 0,
+      ),
+    });
+
+    render(
+      <OrdersHistory
+        currencySymbol="₹"
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    const cancelledTab = screen.getByRole('tab', { name: /^Cancelled$/i });
+    fireEvent.click(cancelledTab);
+    expect(cancelledTab).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('CANCELLED #12')).toBeInTheDocument();
+    expect(api.listRecentOrders).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'CANCELLED', limit: 500 }),
+    );
+    expect(api.countRecentOrders).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'CANCELLED' }),
+    );
+
+    fireEvent.click(screen.getByText('CANCELLED #12'));
+    const panel = await screen.findByRole('complementary', { name: /Order Details/i });
+    expect(within(panel).getByText('Cancelled / Closed')).toBeInTheDocument();
+    expect(within(panel).queryByText('Voided / Closed')).not.toBeInTheDocument();
+
+    api.listRecentOrders.mockResolvedValueOnce([]);
+    api.countRecentOrders.mockResolvedValueOnce(0);
+    fireEvent.click(screen.getByRole('button', { name: /^Refresh$/i }));
+    expect(await screen.findByText('No cancelled orders found.')).toBeInTheDocument();
+  });
+
+  it('renders KOT History for ORDER (qty) and CANCEL (cancelledQty + cancel_reason) KOTs, and No KOTs printed when empty', async () => {
+    const orderWithKots = makeOrderHistoryEntry(21, {
+      kots: [
+        {
+          id: 301,
+          order_id: 21,
+          kot_number_daily: 4,
+          business_date: '2026-12-13',
+          kot_type: 'ORDER',
+          items_json: JSON.stringify([
+            {
+              itemNameSnapshot: 'Cold Coffee',
+              qty: 2,
+              notes: 'Less ice',
+              addons: [{ addonId: 1, name: 'Extra Cheese', qtyPerItem: 2 }],
+            },
+          ]),
+          cancel_reason: null,
+          approved_by_staff_id: null,
+          printed_at: '2026-12-13T10:02:00.000Z',
+        },
+        {
+          id: 302,
+          order_id: 21,
+          kot_number_daily: 5,
+          business_date: '2026-12-13',
+          kot_type: 'CANCEL',
+          items_json: JSON.stringify([
+            {
+              itemNameSnapshot: 'Cold Coffee',
+              cancelledQty: 1,
+              newQty: 1,
+              addons: [],
+            },
+          ]),
+          cancel_reason: 'Guest changed mind',
+          approved_by_staff_id: 1,
+          printed_at: '2026-12-13T10:04:00.000Z',
+        },
+      ],
+    });
+    const orderWithoutKots = makeOrderHistoryEntry(22, { kots: [] });
+
+    installPosApi({
+      listRecentOrders: vi.fn(async () => [orderWithKots, orderWithoutKots]),
+      countRecentOrders: vi.fn(async () => 2),
+    });
+
+    render(
+      <OrdersHistory
+        currencySymbol="₹"
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText('RC/26-27/0021'));
+    const panel = await screen.findByRole('complementary', { name: /Order Details/i });
+    expect(within(panel).getByText('KOT History (2)')).toBeInTheDocument();
+    expect(within(panel).getAllByText('KOT #4').length).toBeGreaterThanOrEqual(1);
+    expect(
+      within(panel).getByText(
+        (_c, el) => el?.tagName === 'DIV' && el.textContent?.replace(/\s+/g, ' ').trim() === '2× Cold Coffee',
+      ),
+    ).toBeInTheDocument();
+    expect(within(panel).getByText('+ 2× Extra Cheese')).toBeInTheDocument();
+    expect(within(panel).getByText('Note: Less ice')).toBeInTheDocument();
+    expect(within(panel).getAllByText('CANCEL #5').length).toBeGreaterThanOrEqual(1);
+    expect(
+      within(panel).getByText(
+        (_c, el) =>
+          el?.tagName === 'DIV' &&
+          !el.querySelector('div') &&
+          el.textContent?.replace(/\s+/g, ' ').trim() === 'CANCEL 1× Cold Coffee',
+      ),
+    ).toBeInTheDocument();
+    expect(within(panel).getByText('Reason: Guest changed mind')).toBeInTheDocument();
+    expect(panel.textContent).not.toContain('undefined×');
+
+    fireEvent.click(screen.getByText('RC/26-27/0022'));
+    expect(await within(panel).findByText('KOT History (0)')).toBeInTheDocument();
+    expect(within(panel).getByText('No KOTs printed')).toBeInTheDocument();
+  });
+
+  it('hides Taxable Value on Sec 9(5) aggregator orders and renders + prefix on positive round-off', async () => {
+    const swiggyOrder = makeOrderHistoryEntry(31, {
+      channel: 'SWIGGY',
+      order_mode: 'COUNTER_PAY',
+      table_number: null,
+      external_aggregator_id: '4821',
+      invoice_number: 'AGG/26-27/0031',
+      gst_liability: 'AGGREGATOR_SEC_9_5',
+      taxable_paise: 10000,
+      cgst_paise: 0,
+      sgst_paise: 0,
+      round_off_paise: 40,
+      total_paise: 10040,
+      payments: [
+        {
+          id: 3100,
+          order_id: 31,
+          method: 'AGGREGATOR_PAYOUT',
+          amount_paise: 10040,
+          cash_tendered_paise: null,
+          reference: null,
+          created_at: '2026-12-13T10:15:00.000Z',
+        },
+      ],
+    });
+
+    installPosApi({
+      listRecentOrders: vi.fn(async () => [swiggyOrder]),
+      countRecentOrders: vi.fn(async () => 1),
+    });
+
+    render(
+      <OrdersHistory
+        currencySymbol="₹"
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText('AGG/26-27/0031'));
+    const panel = await screen.findByRole('complementary', { name: /Order Details/i });
+    expect(within(panel).queryByText('Taxable Value')).not.toBeInTheDocument();
+    expect(within(panel).getByText('Sec 9(5) 0% GST')).toBeInTheDocument();
+    expect(within(panel).getByText('+₹0.40')).toBeInTheDocument();
+  });
+
+  it('omits empty Panel Actions footer on held OPEN Takeaway order with 0 KOTs and no invoice', async () => {
+    const heldTakeaway = makeOrderHistoryEntry(41, {
+      channel: 'TAKEAWAY',
+      order_mode: 'COUNTER_PAY',
+      table_number: null,
+      status: 'OPEN',
+      invoice_number: null,
+      settled_at: null,
+      kots: [],
+      payments: [],
+      creditNote: null,
+      whatsappOutbox: null,
+    });
+
+    installPosApi({
+      listRecentOrders: vi.fn(async () => [heldTakeaway]),
+      countRecentOrders: vi.fn(async () => 1),
+    });
+
+    render(
+      <OrdersHistory
+        currencySymbol="₹"
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText('OPEN #41'));
+    const panel = await screen.findByRole('complementary', { name: /Order Details/i });
+    expect(within(panel).getByText('No KOTs printed')).toBeInTheDocument();
+    // Only the header close button should exist inside the detail panel (no empty action footer).
+    const panelButtons = within(panel).getAllByRole('button');
+    expect(panelButtons).toHaveLength(1);
+    expect(panelButtons[0]).toHaveAttribute('aria-label', 'Close order details');
+  });
+
+  it('validates Void PIN, clears PIN on error, disables inputs while voiding, traps Tab focus, and falls back focus post-void', async () => {
+    let resolveVoid!: (value: unknown) => void;
+    let currentOrder = makeOrderHistoryEntry(51);
+    const api = installPosApi({
+      listRecentOrders: vi.fn(async () => [currentOrder]),
+      countRecentOrders: vi.fn(async () => 1),
+      voidOrderWithCreditNote: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('INVALID_OWNER_PIN'))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveVoid = resolve;
+            }),
+        ),
+    });
+
+    render(
+      <OrdersHistory
+        currencySymbol="₹"
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText('RC/26-27/0051'));
+    const panel = await screen.findByRole('complementary', { name: /Order Details/i });
+    const voidTrigger = within(panel).getByRole('button', { name: /Void \(Credit Note\)/i });
+    voidTrigger.focus();
+    fireEvent.click(voidTrigger);
+
+    const voidDialog = await screen.findByRole('dialog', { name: /Void Order and Issue Credit Note/i });
+    const reasonInput = within(voidDialog).getByLabelText(/Void Reason/i) as HTMLInputElement;
+    const restoreCheckbox = within(voidDialog).getByRole('checkbox', {
+      name: /Restore stock to inventory/i,
+    }) as HTMLInputElement;
+    const pinInput = within(voidDialog).getByLabelText(/Owner PIN/i) as HTMLInputElement;
+    const closeModalBtn = within(voidDialog).getByRole('button', { name: /Close void modal/i });
+    const submitBtn = within(voidDialog).getByRole('button', { name: /Issue Credit Note/i });
+
+    // Tab focus trap wraps last -> first and Shift+Tab wraps first -> last
+    submitBtn.focus();
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(closeModalBtn);
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(submitBtn);
+
+    // < 4 digits shows validation without calling voidOrderWithCreditNote
+    fireEvent.change(reasonInput, { target: { value: 'Customer mistake' } });
+    fireEvent.change(pinInput, { target: { value: '12' } });
+    fireEvent.click(submitBtn);
+    expect(await within(voidDialog).findByRole('alert')).toHaveTextContent(
+      'Owner PIN must be 4 to 8 digits.',
+    );
+    expect(api.voidOrderWithCreditNote).not.toHaveBeenCalled();
+
+    // Wrong PIN clears #void-owner-pin
+    fireEvent.change(pinInput, { target: { value: '9999' } });
+    fireEvent.click(submitBtn);
+    expect(await within(voidDialog).findByRole('alert')).toHaveTextContent(/Incorrect Owner PIN/i);
+    expect(pinInput.value).toBe('');
+
+    // Valid PIN enters voiding state: inputs disabled and Tab trap keeps focus on dialog
+    fireEvent.change(pinInput, { target: { value: '1234' } });
+    fireEvent.click(submitBtn);
+    expect(reasonInput).toBeDisabled();
+    expect(restoreCheckbox).toBeDisabled();
+    expect(pinInput).toBeDisabled();
+    expect(closeModalBtn).toBeDisabled();
+    expect(submitBtn).toBeDisabled();
+
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(voidDialog);
+
+    // Post-void reload flips order to VOIDED (unmounting Void button), so focus falls back to detail close button
+    currentOrder = makeOrderHistoryEntry(51, {
+      status: 'VOIDED',
+      creditNote: {
+        id: 1,
+        credit_note_number: 'CN/26-27/0001',
+        fy_code: '26-27',
+        business_date: '2026-12-13',
+        original_order_id: 51,
+        original_invoice_number: 'RC/26-27/0051',
+        amount_paise: 10500,
+        taxable_paise: 10000,
+        cgst_paise: 250,
+        sgst_paise: 250,
+        reason: 'Customer mistake',
+        restore_stock: true,
+        approved_by_staff_id: 1,
+        created_at: '2026-12-13T10:25:00.000Z',
+      },
+    });
+    resolveVoid({
+      order: currentOrder,
+      creditNote: currentOrder.creditNote,
+      printResults: [],
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: /Void Order and Issue Credit Note/i }),
+      ).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        within(panel).getByRole('button', { name: /Close order details/i }),
+      );
+    });
+  });
+
+  it('hides Retry WA on VOIDED/CANCELLED orders, renders WA metadata, and runs bounded silent polling PENDING -> SENT', async () => {
+    const voidedWithFailedWa = makeOrderHistoryEntry(61, {
+      status: 'VOIDED',
+      whatsappOutbox: {
+        id: 701,
+        order_id: 61,
+        phone_e164: '+919876543210',
+        pdf_path: null,
+        status: 'FAILED',
+        retry_count: 2,
+        next_retry_at: null,
+        last_error: 'Timeout',
+        provider_message_id: null,
+        created_at: '2026-12-13T10:00:00.000Z',
+        sent_at: null,
+      },
+    });
+    const cancelledWithFailedWa = makeOrderHistoryEntry(62, {
+      status: 'CANCELLED',
+      invoice_number: null,
+      whatsappOutbox: {
+        id: 702,
+        order_id: 62,
+        phone_e164: '+919876543210',
+        pdf_path: null,
+        status: 'FAILED',
+        retry_count: 1,
+        next_retry_at: null,
+        last_error: 'Cancelled',
+        provider_message_id: null,
+        created_at: '2026-12-13T10:00:00.000Z',
+        sent_at: null,
+      },
+    });
+    const settledFailedWa = makeOrderHistoryEntry(63, {
+      status: 'SETTLED',
+      whatsappOutbox: {
+        id: 703,
+        order_id: 63,
+        phone_e164: '+919876543210',
+        pdf_path: null,
+        status: 'FAILED',
+        retry_count: 3,
+        next_retry_at: null,
+        last_error: 'Relay 503',
+        provider_message_id: null,
+        created_at: '2026-12-13T10:00:00.000Z',
+        sent_at: null,
+      },
+    });
+    const settledPendingWa = makeOrderHistoryEntry(63, {
+      status: 'SETTLED',
+      whatsappOutbox: {
+        ...settledFailedWa.whatsappOutbox!,
+        status: 'PENDING',
+        retry_count: 4,
+        next_retry_at: '2026-12-13T10:20:00.000Z',
+        last_error: null,
+      },
+    });
+    const settledSentWa = makeOrderHistoryEntry(63, {
+      status: 'SETTLED',
+      whatsappOutbox: {
+        ...settledFailedWa.whatsappOutbox!,
+        status: 'SENT',
+        retry_count: 4,
+        next_retry_at: null,
+        last_error: null,
+        sent_at: '2026-12-13T10:21:00.000Z',
+      },
+    });
+
+    const listRecentOrders = vi
+      .fn()
+      .mockResolvedValueOnce([voidedWithFailedWa, cancelledWithFailedWa, settledFailedWa])
+      .mockResolvedValueOnce([voidedWithFailedWa, cancelledWithFailedWa, settledPendingWa])
+      .mockResolvedValue([voidedWithFailedWa, cancelledWithFailedWa, settledSentWa]);
+
+    const api = installPosApi({
+      listRecentOrders,
+      countRecentOrders: vi.fn(async () => 3),
+    });
+
+    render(
+      <OrdersHistory
+        currencySymbol="₹"
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText('RC/26-27/0061'));
+    const panel = await screen.findByRole('complementary', { name: /Order Details/i });
+    expect(within(panel).queryByRole('button', { name: /Retry WA/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('CANCELLED #62'));
+    expect(within(panel).queryByRole('button', { name: /Retry WA/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('RC/26-27/0063'));
+    expect(within(panel).getByText(/Attempts:\s*3\/10/i)).toBeInTheDocument();
+    expect(within(panel).getByText('Error: Relay 503')).toBeInTheDocument();
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(within(panel).getByRole('button', { name: /Retry WA/i }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(api.retryWhatsappReceipt).toHaveBeenCalledWith(703);
+      expect(within(panel).getByText('WA: PENDING')).toBeInTheDocument();
+      expect(within(panel).getByText(/Attempts:\s*4\/10/i)).toBeInTheDocument();
+      expect(within(panel).getByText(/Next retry:/i)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(screen.queryByText(/Loading orders\.\.\./i)).not.toBeInTheDocument();
+      expect(within(panel).getByText('WA: SENT')).toBeInTheDocument();
+      expect(within(panel).getByText(/Sent:/i)).toBeInTheDocument();
+
+      const callsAfterSent = listRecentOrders.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(listRecentOrders.mock.calls.length).toBe(callsAfterSent);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries failed reprintBill from error banner without reloading orders and hides empty-state/stale rows on load failure', async () => {
+    const sample = makeOrderHistoryEntry(71);
+    const listRecentOrders = vi
+      .fn()
+      .mockResolvedValueOnce([sample])
+      .mockRejectedValueOnce(new Error('DB_READ_FAILED'));
+    const reprintBill = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('PRINTER_SPOOL_TIMEOUT'))
+      .mockResolvedValueOnce([{ label: 'Bill Reprint', ok: true }]);
+
+    installPosApi({
+      listRecentOrders,
+      countRecentOrders: vi.fn(async () => 1),
+      reprintBill,
+    });
+
+    render(
+      <OrdersHistory
+        currencySymbol="₹"
+        onPrintResults={vi.fn()}
+        onStatusMessage={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText('RC/26-27/0071'));
+    const panel = await screen.findByRole('complementary', { name: /Order Details/i });
+    fireEvent.click(within(panel).getByRole('button', { name: /Reprint \(DUPLICATE\)/i }));
+
+    const alert = await screen.findByRole('alert');
+    const loadsBeforeRetry = listRecentOrders.mock.calls.length;
+    fireEvent.click(within(alert).getByRole('button', { name: /^Retry$/i }));
+
+    await waitFor(() => expect(reprintBill).toHaveBeenCalledTimes(2));
+    expect(listRecentOrders.mock.calls.length).toBe(loadsBeforeRetry);
+
+    // Load failure clears stale rows and hides empty-state copy
+    fireEvent.click(screen.getByRole('button', { name: /^Refresh$/i }));
+    await screen.findByRole('alert');
+    expect(screen.queryByText('RC/26-27/0071')).not.toBeInTheDocument();
+    expect(screen.queryByText(/No orders recorded yet\./i)).not.toBeInTheDocument();
+  });
+
+  it('ignores Escape in OrdersHistory when an external role="dialog" is mounted outside it', async () => {
+    installPosApi({
+      listRecentOrders: vi.fn(async () => [makeOrderHistoryEntry(81)]),
+      countRecentOrders: vi.fn(async () => 1),
+    });
+
+    render(
+      <div>
+        <OrdersHistory
+          currencySymbol="₹"
+          onPrintResults={vi.fn()}
+          onStatusMessage={vi.fn()}
+        />
+        <div role="dialog" aria-label="Help Overlay">
+          Help content
+        </div>
+      </div>,
+    );
+
+    fireEvent.click(await screen.findByText('RC/26-27/0081'));
+    expect(await screen.findByRole('complementary', { name: /Order Details/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByRole('complementary', { name: /Order Details/i })).toBeInTheDocument();
   });
 
   it('supports free-form photo crop math, 1200px cap, and re-cropping an existing menu photo', async () => {

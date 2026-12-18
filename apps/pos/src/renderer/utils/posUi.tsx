@@ -41,6 +41,20 @@ const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
   ['INSUFFICIENT_STOCK', 'Not enough stock is available for this deduction.'],
   ['INVALID_LOGO_BMP', 'Logo must be an existing uncompressed 1-bit monochrome (.bmp) file (max 576px wide).'],
   ['POSITIVE_PRICE_REQUIRED', 'Enter at least one positive price for non-variant items.'],
+  ['ORDER_NOT_FOUND', 'Order record could not be found. Refresh orders and try again.'],
+  ['OUTBOX_NOT_FOUND', 'WhatsApp receipt record could not be found.'],
+  ['KOT_NOT_FOUND', 'Kitchen ticket (KOT) could not be found for this order.'],
+  ['CREDIT_NOTE_NOT_FOUND', 'Credit Note could not be found for this order.'],
+  ['ORDER_NOT_SETTLED', 'Only settled orders can be voided with a Credit Note.'],
+  ['ORDER_NOT_INVOICED', 'This order does not have a finalized invoice to reprint.'],
+  ['OUTBOX_ALREADY_SENT', 'This WhatsApp receipt has already been sent.'],
+  ['OUTBOX_PROCESSING', 'This WhatsApp receipt is currently being sent. Please wait a moment.'],
+  ['OUTBOX_ORDER_VOIDED', 'Cannot retry WhatsApp receipt for a voided order.'],
+  ['OUTBOX_NOT_APPLICABLE', 'WhatsApp receipt is not applicable for this order.'],
+  ['VOID_REASON_REQUIRED', 'Please enter a reason before voiding this invoice.'],
+  ['CANCEL_REASON_REQUIRED', 'Please enter a reason before cancelling a KOT item.'],
+  ['MENU_ITEM_UNAVAILABLE', 'One or more items in this order are currently sold out or unavailable.'],
+  ['TABLE_ALREADY_OCCUPIED', 'That table already has an active running order.'],
 ];
 
 /** Converts Electron IPC wrapper strings and internal error codes into plain POS copy. */
@@ -54,7 +68,7 @@ export function humanizePosError(err: unknown, fallback: string): string {
   for (const [code, friendly] of KNOWN_ERROR_MESSAGES) {
     if (cleaned.includes(code)) return friendly;
   }
-  if (/^[A-Z][A-Z0-9_]{2,}$/.test(cleaned)) {
+  if (/^[A-Z][A-Z0-9_]{2,}$|^[A-Z0-9]+_[A-Z0-9_]+(?::\s*.+)?$/.test(cleaned)) {
     return fallback;
   }
   return cleaned;

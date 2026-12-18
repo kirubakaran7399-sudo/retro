@@ -13,6 +13,7 @@ import {
   seedDefaultsIfEmpty,
 } from '../db/seed';
 import {
+  countRecentOrders,
   getCatalog,
   getMenuPhotoDataUrl,
   listRecentOrders,
@@ -766,6 +767,27 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
 
       // listRecentOrders LIKE wildcard escaping & status filter
       expect(listRecentOrders(db, { query: '%_\\', status: 'CANCELLED' })).toEqual([]);
+
+      // countRecentOrders with businessDate, status, and query filters
+      const ownerRow = db.prepare(`SELECT id FROM staff_users WHERE role = 'OWNER'`).get() as { id: number };
+      db.prepare(`INSERT INTO customers (name, phone_e164) VALUES ('Priya', '+919800011122')`).run();
+      const custRow = db.prepare(`SELECT id FROM customers WHERE phone_e164 = '+919800011122'`).get() as {
+        id: number;
+      };
+      const insertOrder = db.prepare(
+        `INSERT INTO orders (channel, order_mode, table_number, status, gst_liability, business_date, daily_token, invoice_number, fy_code, customer_id, created_by_staff_id)
+         VALUES (?, ?, ?, ?, 'RESTAURANT_5PCT', ?, ?, ?, '26-27', ?, ?)`,
+      );
+      insertOrder.run('DINE_IN', 'TABLE_TAB', 'T1', 'SETTLED', '2026-12-17', 1, 'RC/26-27/0001', custRow.id, ownerRow.id);
+      insertOrder.run('TAKEAWAY', 'COUNTER_PAY', null, 'SETTLED', '2026-12-18', 2, 'RC/26-27/0002', null, ownerRow.id);
+      insertOrder.run('DINE_IN', 'TABLE_TAB', 'T2', 'CANCELLED', '2026-12-18', 3, null, null, ownerRow.id);
+
+      expect(countRecentOrders(db)).toBe(3);
+      expect(countRecentOrders(db, { businessDate: '2026-12-18' })).toBe(2);
+      expect(countRecentOrders(db, { status: 'CANCELLED' })).toBe(1);
+      expect(countRecentOrders(db, { businessDate: '2026-12-18', status: 'SETTLED' })).toBe(1);
+      expect(countRecentOrders(db, { query: 'Priya' })).toBe(1);
+      expect(countRecentOrders(db, { query: 'RC/26-27/0002' })).toBe(1);
     } finally {
       db.close();
     }

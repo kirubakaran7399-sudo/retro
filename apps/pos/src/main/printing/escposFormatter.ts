@@ -734,6 +734,7 @@ export function formatCreditNoteEscPos(
   creditNote: CreditNote,
   order: OrderWithItems,
   settings: RestaurantSettings,
+  options: { isDuplicate?: boolean } = {},
 ): Buffer {
   const sym = safeThermalCurrencySymbol(settings.currency_symbol);
   const b = new EscPosBuilder();
@@ -743,6 +744,9 @@ export function formatCreditNoteEscPos(
 
   appendRestaurantHeader(b, settings);
   b.divider('=');
+  if (options.isDuplicate) {
+    b.bold(true).centerWrapped('*** DUPLICATE ***').bold(false);
+  }
   b.bold(true).centerWrapped('*** CREDIT NOTE ***').bold(false);
   b.alignLeft().divider('-');
 

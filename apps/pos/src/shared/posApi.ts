@@ -236,6 +236,11 @@ export interface PosApi {
     status?: OrderStatus;
     limit?: number;
   }): Promise<OrderHistoryEntry[]>;
+  countRecentOrders(options?: {
+    businessDate?: string;
+    query?: string;
+    status?: OrderStatus;
+  }): Promise<number>;
 
   saveOpenOrder(input: SaveOpenOrderInputDto): Promise<{ order: OrderWithItems; printResults: PrintJobOutcome[] }>;
   moveOrMergeTable(fromOrderId: number, targetTableNumber: string, staffId: number): Promise<OrderWithItems>;

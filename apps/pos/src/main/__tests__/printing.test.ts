@@ -672,6 +672,7 @@ describe('escposFormatter', () => {
     }
     const text = lines.join('\n');
     expect(text).toContain('*** CREDIT NOTE ***');
+    expect(text).not.toContain('*** DUPLICATE ***');
     expect(text).toContain('CN/26-27/00003');
     expect(text).toContain('RC/26-27/00042');
     expect(text).toContain('Customer allergic reaction to hazelnut');
@@ -680,6 +681,17 @@ describe('escposFormatter', () => {
     expect(text).toContain('Rs.10.00');
     expect(text).toContain('Rs.420.00');
     expect(buf.subarray(-4)).toEqual(Buffer.from([0x1d, 0x56, 0x42, 0x00]));
+
+    const dupLines = extractPrintableLines(
+      formatCreditNoteEscPos(creditNote, makeOrder(), makeSettings(), { isDuplicate: true }),
+    );
+    for (const line of dupLines) {
+      expect(line.length).toBeLessThanOrEqual(48);
+    }
+    const dupIdx = dupLines.findIndex((l) => l.includes('*** DUPLICATE ***'));
+    const cnIdx = dupLines.findIndex((l) => l.includes('*** CREDIT NOTE ***'));
+    expect(dupIdx).toBeGreaterThanOrEqual(0);
+    expect(cnIdx).toBeGreaterThan(dupIdx);
   });
 });
 
