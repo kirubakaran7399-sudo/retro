@@ -2054,4 +2054,217 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T2/);
     expect(within(cartPanel).getByText(/Classic Cold Coffee \(Regular\)/i)).toBeInTheDocument();
   });
+
+  it('asks Move vs Start Fresh when tapping a free table with an open Dine-In tab loaded, preserves unsaved edits on Move, keeps modal open on move failure, and starts fresh in one click', async () => {
+    const t1Order = createSettledOrderMock({
+      id: 960,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T1',
+      status: 'OPEN',
+      invoice_number: null,
+      daily_token: 31,
+      subtotal_paise: 10000,
+      cgst_paise: 250,
+      sgst_paise: 250,
+      total_paise: 10500,
+      items: [
+        {
+          id: 9601,
+          order_id: 960,
+          menu_item_id: 20,
+          variant_id: null,
+          item_name_snapshot: 'Classic Salted Fries',
+          base_unit_price_paise: 10000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 10000,
+          qty: 1,
+          kot_printed_qty: 1,
+          discount_paise: 0,
+          line_total_paise: 10000,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+    const movedT2Order = { ...t1Order, table_number: 'T2' };
+
+    let openList = [t1Order];
+    const moveMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SQLITE_BUSY'))
+      .mockResolvedValueOnce(movedT2Order);
+
+    const api = installMockPosApi({
+      getOpenOrders: vi.fn(async () => openList),
+      moveOrMergeTable: moveMock,
+    });
+
+    render(<App />);
+    await loginWithPin('0000');
+
+    // Load T1 and add an unsaved item
+    fireEvent.click(screen.getByTestId('active-channel'));
+    let tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T1\b/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Classic Cold Coffee/i }));
+    const addCoffeeDlg = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
+    fireEvent.click(within(addCoffeeDlg).getByRole('button', { name: /Add to Order/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Open Tables and tap free table T2 -> prompts Move vs Start Fresh
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T2\b/i }));
+    const choiceRegion = await within(tableDialog).findByRole('region', {
+      name: /Move or start fresh on table/i,
+    });
+    expect(choiceRegion).toHaveTextContent(/Move T1 to T2, or start fresh\?/i);
+
+    // Esc dismisses choice banner first without closing TableGridModal
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(
+      within(tableDialog).queryByRole('region', { name: /Move or start fresh on table/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /Dine-In Tables T1 to T12/i })).toBeInTheDocument();
+
+    // Tap T2 again and click Move T1 -> T2 (fails once -> modal stays open with alert)
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T2\b/i }));
+    fireEvent.click(await within(tableDialog).findByRole('button', { name: /Move T1 → T2/i }));
+    await waitFor(() => expect(within(tableDialog).getByRole('alert')).toBeInTheDocument());
+    expect(screen.getByRole('dialog', { name: /Dine-In Tables T1 to T12/i })).toBeInTheDocument();
+
+    // Retry Move T1 -> T2 (succeeds -> closes modal and keeps unsaved Cold Coffee)
+    openList = [movedT2Order];
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /Move T1 → T2/i }));
+    await waitFor(() => expect(api.moveOrMergeTable).toHaveBeenNthCalledWith(2, 960, 'T2', 2));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T2/);
+    const cartPanel = screen.getByTestId('cart-panel');
+    expect(within(cartPanel).getByText(/Classic Salted Fries/i)).toBeInTheDocument();
+    expect(within(cartPanel).getByText(/Classic Cold Coffee \(Regular\)/i)).toBeInTheDocument();
+
+    // Start Fresh on T4 in one click (no second ConfirmModal)
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T4\b/i }));
+    fireEvent.click(await within(tableDialog).findByRole('button', { name: /Start Fresh on T4/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T4/);
+    expect(within(cartPanel).getByText(/No items in cart yet/i)).toBeInTheDocument();
+  });
+
+  it('guards out-of-order getOpenOrders responses and protects activeOpenOrder during pending refresh', async () => {
+    const t1Order = createSettledOrderMock({
+      id: 970,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T1',
+      status: 'OPEN',
+      invoice_number: null,
+      daily_token: 41,
+      subtotal_paise: 10000,
+      cgst_paise: 250,
+      sgst_paise: 250,
+      total_paise: 10500,
+      items: [
+        {
+          id: 9701,
+          order_id: 970,
+          menu_item_id: 20,
+          variant_id: null,
+          item_name_snapshot: 'Classic Salted Fries',
+          base_unit_price_paise: 10000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 10000,
+          qty: 1,
+          kot_printed_qty: 1,
+          discount_paise: 0,
+          line_total_paise: 10000,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+    const t2NewIdOrder = { ...t1Order, id: 971, table_number: 'T2' };
+
+    let resolveSecondRefresh!: (orders: typeof t1Order[]) => void;
+    let resolveThirdRefresh!: (orders: typeof t2NewIdOrder[]) => void;
+    let resolveFourthRefresh!: (orders: typeof t2NewIdOrder[]) => void;
+    let callCount = 0;
+
+    installMockPosApi({
+      getOpenOrders: vi.fn(() => {
+        callCount += 1;
+        if (callCount === 1) return Promise.resolve([t1Order]);
+        if (callCount === 2) {
+          return new Promise((res) => {
+            resolveSecondRefresh = res;
+          });
+        }
+        if (callCount === 3) {
+          return new Promise((res) => {
+            resolveThirdRefresh = res;
+          });
+        }
+        return new Promise((res) => {
+          resolveFourthRefresh = res;
+        });
+      }),
+      moveOrMergeTable: vi.fn(async () => t2NewIdOrder),
+      saveOpenOrder: vi.fn(async () => ({
+        order: t2NewIdOrder,
+        printResults: [{ label: 'KOT', ok: true }],
+      })),
+    });
+
+    render(<App />);
+    await loginWithPin('0000');
+
+    fireEvent.click(screen.getByTestId('active-channel'));
+    const tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T1\b/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Move T1 -> T2 returning a brand-new order id (971) while refresh #2 is still pending
+    fireEvent.click(screen.getByTestId('active-channel'));
+    const dlg = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(dlg).getByRole('button', { name: /^T2\b/i }));
+    fireEvent.click(await within(dlg).findByRole('button', { name: /Move T1 → T2/i }));
+
+    await waitFor(() => expect(callCount).toBe(2));
+    // Active tab updates to T2 and stays intact even before openOrders contains id 971
+    await waitFor(() =>
+      expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T2/),
+    );
+    resolveSecondRefresh([t2NewIdOrder]);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Start Hold (#3 pending), Lock POS, Unlock POS (#4 pending) -> #4 resolves first with [t2NewIdOrder], #3 resolves late with []
+    fireEvent.click(screen.getByRole('button', { name: /Classic Cold Coffee/i }));
+    const addCoffeeDlg = await screen.findByRole('dialog', { name: /Customize Classic Cold Coffee/i });
+    fireEvent.click(within(addCoffeeDlg).getByRole('button', { name: /Add to Order/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /^Hold$/i }));
+    await waitFor(() => expect(callCount).toBe(3));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Lock$/i }));
+    await loginWithPin('0000');
+    await waitFor(() => expect(callCount).toBe(4));
+
+    resolveFourthRefresh([t2NewIdOrder]);
+    await Promise.resolve();
+    resolveThirdRefresh([]);
+    await Promise.resolve();
+
+    // Stale #3 empty array must be ignored by openOrdersSeqRef; T2 remains Running in Tables
+    fireEvent.click(screen.getByTestId('active-channel'));
+    const reopened = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    expect(within(reopened).getByRole('button', { name: /^T2\b/i })).toHaveTextContent(/Running/i);
+  });
 });

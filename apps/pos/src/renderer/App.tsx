@@ -94,6 +94,7 @@ export default function App() {
   const [settingsRequestedTab, setSettingsRequestedTab] = useState<{ tab: 'backups'; nonce: number } | null>(null);
   const statusIdRef = useRef(0);
   const bootstrapSeqRef = useRef(0);
+  const openOrdersSeqRef = useRef(0);
   const hasUnsavedDraftRef = useRef(false);
   const drawerCloseBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -108,8 +109,11 @@ export default function App() {
   }, []);
 
   const refreshOpenOrders = useCallback(async () => {
+    const seq = ++openOrdersSeqRef.current;
     const data = await window.posApi.getOpenOrders();
-    setOpenOrders(data);
+    if (seq === openOrdersSeqRef.current) {
+      setOpenOrders(data);
+    }
   }, []);
 
   useEffect(() => {

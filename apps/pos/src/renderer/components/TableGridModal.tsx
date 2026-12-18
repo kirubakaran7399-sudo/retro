@@ -13,7 +13,11 @@ interface TableGridModalProps {
   activeOrderHasUnsavedEdits?: boolean;
   intent?: 'SELECT' | 'HOLD' | 'CHECKOUT';
   currencySymbol?: string;
-  onSelectTable: (tableNumber: string, existingOrder: OrderWithItems | null) => boolean | void;
+  onSelectTable: (
+    tableNumber: string,
+    existingOrder: OrderWithItems | null,
+    options?: { skipUnsavedConfirm?: boolean },
+  ) => boolean | void;
   onMoveOrMerge: (fromOrderId: number, targetTable: string) => Promise<void>;
   onPrintProforma: (orderId: number) => Promise<void>;
   onSaveActiveOrder?: () => Promise<OrderWithItems | null>;
@@ -43,12 +47,13 @@ export function TableGridModal({
   onSaveActiveOrder,
   onClose,
 }: TableGridModalProps) {
-  const [moveSourceOrder, setMoveSourceOrder] = useState<OrderWithItems | null>(null);
-  const [pendingMergeTarget, setPendingMergeTarget] = useState<{
-    source: OrderWithItems;
-    target: OrderWithItems;
+  const [moveSourceOrderId, setMoveSourceOrderId] = useState<number | null>(null);
+  const [pendingMergeIds, setPendingMergeIds] = useState<{
+    sourceId: number;
+    targetId: number;
   } | null>(null);
-  const [pendingProformaOrder, setPendingProformaOrder] = useState<OrderWithItems | null>(null);
+  const [pendingProformaOrderId, setPendingProformaOrderId] = useState<number | null>(null);
+  const [pendingFreeTableSwitch, setPendingFreeTableSwitch] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -61,10 +66,64 @@ export function TableGridModal({
 
   useDialogFocusTrap(dialogRef);
 
+  const openByTable = new Map<string, OrderWithItems>();
+  const openById = new Map<number, OrderWithItems>();
+  for (const order of openOrders) {
+    openById.set(order.id, order);
+    if (order.channel === 'DINE_IN' && order.table_number) {
+      openByTable.set(order.table_number, order);
+    }
+  }
+
+  const moveSourceOrder =
+    moveSourceOrderId !== null ? (openById.get(moveSourceOrderId) ?? null) : null;
+  const pendingMergeTarget = (() => {
+    if (!pendingMergeIds) return null;
+    const source = openById.get(pendingMergeIds.sourceId);
+    const target = openById.get(pendingMergeIds.targetId);
+    return source && target ? { source, target } : null;
+  })();
+  const pendingProformaOrder =
+    pendingProformaOrderId !== null
+      ? (openById.get(pendingProformaOrderId) ??
+        (activeOpenOrder?.id === pendingProformaOrderId ? activeOpenOrder : null))
+      : null;
+
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  // Auto-clear modal sub-states if underlying open orders or active tab change externally
+  useEffect(() => {
+    if (moveSourceOrderId !== null && !openById.has(moveSourceOrderId)) {
+      setMoveSourceOrderId(null);
+    }
+    if (
+      pendingMergeIds &&
+      (!openById.has(pendingMergeIds.sourceId) || !openById.has(pendingMergeIds.targetId))
+    ) {
+      setPendingMergeIds(null);
+    }
+    if (
+      pendingProformaOrderId !== null &&
+      !openById.has(pendingProformaOrderId) &&
+      activeOpenOrder?.id !== pendingProformaOrderId
+    ) {
+      setPendingProformaOrderId(null);
+    }
+    if (
+      pendingFreeTableSwitch &&
+      (intent !== 'SELECT' ||
+        !activeOpenOrder ||
+        activeOpenOrder.channel !== 'DINE_IN' ||
+        !activeOpenOrder.table_number ||
+        pendingFreeTableSwitch === activeOpenOrder.table_number ||
+        openByTable.has(pendingFreeTableSwitch))
+    ) {
+      setPendingFreeTableSwitch(null);
+    }
+  }, [openOrders, activeOpenOrder, intent, moveSourceOrderId, pendingMergeIds, pendingProformaOrderId, pendingFreeTableSwitch]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -75,43 +134,49 @@ export function TableGridModal({
       if (mutatingRef.current) return;
       if (pendingMergeTarget) {
         setError(null);
-        setPendingMergeTarget(null);
+        setPendingMergeIds(null);
       } else if (pendingProformaOrder) {
         setError(null);
-        setPendingProformaOrder(null);
+        setPendingProformaOrderId(null);
+      } else if (pendingFreeTableSwitch) {
+        setError(null);
+        setPendingFreeTableSwitch(null);
       } else if (moveSourceOrder) {
         setError(null);
-        setMoveSourceOrder(null);
+        setMoveSourceOrderId(null);
       } else {
         onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [moveSourceOrder, pendingMergeTarget, pendingProformaOrder]);
-
-  const openByTable = new Map<string, OrderWithItems>();
-  for (const order of openOrders) {
-    if (order.channel === 'DINE_IN' && order.table_number) {
-      openByTable.set(order.table_number, order);
-    }
-  }
+  }, [moveSourceOrder, pendingMergeTarget, pendingProformaOrder, pendingFreeTableSwitch]);
 
   function setBusyState(next: boolean) {
     busyRef.current = next;
     setBusy(next);
   }
 
-  async function executeMoveOrMerge(fromOrderId: number, targetTable: string) {
+  async function executeMoveOrMerge(
+    fromOrderId: number,
+    targetTable: string,
+    closeOnSuccess = false,
+  ): Promise<boolean> {
     setError(null);
     mutatingRef.current = true;
     setBusyState(true);
     try {
       await onMoveOrMerge(fromOrderId, targetTable);
-      setMoveSourceOrder(null);
-      setPendingMergeTarget(null);
+      setMoveSourceOrderId(null);
+      setPendingMergeIds(null);
+      setPendingFreeTableSwitch(null);
+      if (closeOnSuccess) {
+        onCloseRef.current();
+      }
+      return true;
     } catch (err) {
       setError(humanizePosError(err, 'Failed to move or merge table'));
+      return false;
     } finally {
       mutatingRef.current = false;
       setBusyState(false);
@@ -121,19 +186,33 @@ export function TableGridModal({
   async function handleTableClick(tableNum: string) {
     if (busyRef.current) return;
     setError(null);
+    setPendingProformaOrderId(null);
+    setPendingFreeTableSwitch(null);
     const existing = openByTable.get(tableNum) ?? null;
 
     if (moveSourceOrder) {
       if (moveSourceOrder.table_number === tableNum) {
-        setMoveSourceOrder(null);
-        setPendingMergeTarget(null);
+        setMoveSourceOrderId(null);
+        setPendingMergeIds(null);
         return;
       }
       if (existing) {
-        setPendingMergeTarget({ source: moveSourceOrder, target: existing });
+        setPendingMergeIds({ sourceId: moveSourceOrder.id, targetId: existing.id });
         return;
       }
       await executeMoveOrMerge(moveSourceOrder.id, tableNum);
+      return;
+    }
+
+    if (
+      intent === 'SELECT' &&
+      activeOpenOrder &&
+      activeOpenOrder.channel === 'DINE_IN' &&
+      activeOpenOrder.table_number &&
+      !existing &&
+      tableNum !== activeOpenOrder.table_number
+    ) {
+      setPendingFreeTableSwitch(tableNum);
       return;
     }
 
@@ -145,8 +224,9 @@ export function TableGridModal({
   async function handleProformaClick(order: OrderWithItems) {
     if (busyRef.current) return;
     setError(null);
+    setPendingFreeTableSwitch(null);
     if (activeOpenOrder?.id === order.id && activeOrderHasUnsavedEdits) {
-      setPendingProformaOrder(order);
+      setPendingProformaOrderId(order.id);
       return;
     }
     setBusyState(true);
@@ -171,13 +251,13 @@ export function TableGridModal({
       if (saveFirst && onSaveActiveOrder) {
         const saved = await onSaveActiveOrder();
         if (!saved) {
-          setPendingProformaOrder(null);
+          setPendingProformaOrderId(null);
           return;
         }
       }
       mutatingRef.current = false;
       await onPrintProforma(targetOrderId);
-      setPendingProformaOrder(null);
+      setPendingProformaOrderId(null);
     } catch (err) {
       setError(humanizePosError(err, 'Failed to print proforma bill'));
     } finally {
@@ -220,8 +300,9 @@ export function TableGridModal({
                 disabled={busy}
                 onClick={() => {
                   setError(null);
-                  setMoveSourceOrder(null);
-                  setPendingMergeTarget(null);
+                  setMoveSourceOrderId(null);
+                  setPendingMergeIds(null);
+                  setPendingFreeTableSwitch(null);
                 }}
                 className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/60 disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
               >
@@ -242,7 +323,7 @@ export function TableGridModal({
           </div>
         </div>
 
-        {(error || pendingMergeTarget || pendingProformaOrder) && (
+        {(error || pendingMergeTarget || pendingProformaOrder || (pendingFreeTableSwitch && activeOpenOrder?.table_number)) && (
           <div className="px-5 pt-3 space-y-3 shrink-0">
             {error && (
               <div
@@ -250,6 +331,73 @@ export function TableGridModal({
                 className="rounded-[8px] bg-[#C62828]/10 border border-[#C62828]/35 px-3 py-2 text-xs font-medium text-[#C62828]"
               >
                 {error}
+              </div>
+            )}
+
+            {pendingFreeTableSwitch && activeOpenOrder && activeOpenOrder.table_number && (
+              <div
+                role="region"
+                aria-label="Move or start fresh on table"
+                className="rounded-[8px] border border-[#D98A1F] bg-[#D98A1F]/12 p-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="text-xs text-[#2B1E16]">
+                  <span className="font-bold">
+                    Move {activeOpenOrder.table_number} to {pendingFreeTableSwitch}, or start fresh?
+                  </span>{' '}
+                  <span className="text-[#6E5A4B]">
+                    {activeOrderHasUnsavedEdits
+                      ? `Move keeps your unsaved cart edits under ${pendingFreeTableSwitch}. Start Fresh leaves ${activeOpenOrder.table_number} held and discards unsaved edits.`
+                      : `Move shifts this tab and KOTs to ${pendingFreeTableSwitch}. Start Fresh leaves ${activeOpenOrder.table_number} running and opens an empty cart on ${pendingFreeTableSwitch}.`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setError(null);
+                      setPendingFreeTableSwitch(null);
+                    }}
+                    className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const target = pendingFreeTableSwitch;
+                      if (openByTable.has(target)) {
+                        setPendingFreeTableSwitch(null);
+                        setError(`Table ${target} is no longer free.`);
+                        return;
+                      }
+                      setPendingFreeTableSwitch(null);
+                      if (onSelectTable(target, null, { skipUnsavedConfirm: true }) !== false) {
+                        onCloseRef.current();
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
+                  >
+                    Start Fresh on {pendingFreeTableSwitch}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const target = pendingFreeTableSwitch;
+                      if (openByTable.has(target)) {
+                        setPendingFreeTableSwitch(null);
+                        setError(`Table ${target} is no longer free.`);
+                        return;
+                      }
+                      void executeMoveOrMerge(activeOpenOrder.id, target, true);
+                    }}
+                    className="px-3.5 py-1.5 rounded-[8px] bg-[#B83B2A] hover:bg-[#9A2F20] disabled:opacity-45 text-xs font-bold text-[#FFFFFF]"
+                  >
+                    {busy ? 'Moving...' : `Move ${activeOpenOrder.table_number} → ${pendingFreeTableSwitch}`}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -281,7 +429,7 @@ export function TableGridModal({
                     disabled={busy}
                     onClick={() => {
                       setError(null);
-                      setPendingMergeTarget(null);
+                      setPendingMergeIds(null);
                     }}
                     className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
                   >
@@ -324,7 +472,7 @@ export function TableGridModal({
                     disabled={busy}
                     onClick={() => {
                       setError(null);
-                      setPendingProformaOrder(null);
+                      setPendingProformaOrderId(null);
                     }}
                     className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#FBF6EE] disabled:opacity-45 text-xs font-semibold text-[#2B1E16]"
                   >
@@ -441,8 +589,9 @@ export function TableGridModal({
                       disabled={busy}
                       onClick={() => {
                         setError(null);
-                        setPendingProformaOrder(null);
-                        setMoveSourceOrder(occupied);
+                        setPendingProformaOrderId(null);
+                        setPendingFreeTableSwitch(null);
+                        setMoveSourceOrderId(occupied.id);
                       }}
                       className="flex-1 flex items-center justify-center gap-1 rounded-[6px] border border-[#E3D7C5] bg-[#FFFFFF] hover:bg-[#F3EADA] disabled:opacity-45 py-1 text-[11px] font-semibold text-[#2B1E16]"
                       title="Move or Merge Table"
@@ -478,8 +627,9 @@ export function TableGridModal({
                 disabled={busy}
                 onClick={() => {
                   setError(null);
-                  setPendingProformaOrder(null);
-                  setMoveSourceOrder(activeOpenOrder);
+                  setPendingProformaOrderId(null);
+                  setPendingFreeTableSwitch(null);
+                  setMoveSourceOrderId(activeOpenOrder.id);
                 }}
                 className="px-3 py-1.5 rounded-[8px] border border-[#E3D7C5] bg-[#F3EADA] hover:bg-[#E3D7C5]/60 disabled:opacity-45 font-semibold text-[#2B1E16]"
               >

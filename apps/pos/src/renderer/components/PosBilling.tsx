@@ -268,6 +268,9 @@ export function PosBilling({
 
   const [holdingOrder, setHoldingOrder] = useState(false);
   const holdingRef = useRef(false);
+  const [movingOrder, setMovingOrder] = useState(false);
+  const movingRef = useRef(false);
+  const observedActiveOrderIdRef = useRef<number | null>(null);
   const cartVersionRef = useRef(0);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -375,11 +378,23 @@ export function PosBilling({
     setErrorBanner(null);
   }
 
-  // Sync activeOpenOrder if it disappears externally (e.g., Launch Day Reset)
+  // Sync activeOpenOrder only when an already-observed order disappears externally (e.g., Launch Day Reset)
   useEffect(() => {
-    if (!activeOpenOrder) return;
+    if (!activeOpenOrder) {
+      observedActiveOrderIdRef.current = null;
+      return;
+    }
     const stillExists = openOrders.some((o) => o.id === activeOpenOrder.id);
-    if (!stillExists) {
+    if (stillExists) {
+      observedActiveOrderIdRef.current = activeOpenOrder.id;
+      return;
+    }
+    if (
+      observedActiveOrderIdRef.current === activeOpenOrder.id &&
+      !holdingRef.current &&
+      !movingRef.current
+    ) {
+      observedActiveOrderIdRef.current = null;
       clearOrderState();
       setShowCheckoutModal(false);
       setCheckoutSubmitting(false);
@@ -389,7 +404,7 @@ export function PosBilling({
       setPendingOwnerApproval(null);
       setTableModalIntent(null);
     }
-  }, [openOrders, activeOpenOrder]);
+  }, [openOrders, activeOpenOrder, holdingOrder, movingOrder]);
 
   useEffect(() => {
     if (!hasUnsavedDraftRef) return;
@@ -411,7 +426,7 @@ export function PosBilling({
   }, [anyModalOpen]);
 
   function openCheckoutModal() {
-    if (cart.length === 0 || holdingRef.current || holdingOrder) return;
+    if (cart.length === 0 || holdingRef.current || holdingOrder || movingRef.current) return;
     if (channel === 'DINE_IN' && !selectedTable) {
       openTableModal('CHECKOUT');
       return;
@@ -428,14 +443,14 @@ export function PosBilling({
   }
 
   function openTableModal(intent: 'SELECT' | 'HOLD' | 'CHECKOUT' = 'SELECT') {
-    if (holdingRef.current || holdingOrder) return;
+    if (holdingRef.current || holdingOrder || movingRef.current) return;
     setShowHeldPopover(false);
     searchInputRef.current?.blur();
     setTableModalIntent(intent);
   }
 
   function switchChannel(nextChannel: Channel, openTableAfter = false): boolean {
-    if (holdingRef.current || holdingOrder) return false;
+    if (holdingRef.current || holdingOrder || movingRef.current) return false;
     setShowHeldPopover(false);
     if (nextChannel === channel) {
       if (openTableAfter && nextChannel === 'DINE_IN') {
@@ -631,7 +646,7 @@ export function PosBilling({
     throwOnError = false,
     overrideTableNumber?: string | null,
   ): Promise<OrderWithItems | null> {
-    if (holdingRef.current || cart.length === 0) return null;
+    if (holdingRef.current || movingRef.current || cart.length === 0) return null;
     if (channel !== 'DINE_IN' && channel !== 'TAKEAWAY') {
       setErrorBanner('Only Dine-In and Takeaway orders can be held.');
       return null;
@@ -702,7 +717,7 @@ export function PosBilling({
   }
 
   async function handleHoldOpenOrder() {
-    if (holdingRef.current || holdingOrder || cart.length === 0) return;
+    if (holdingRef.current || holdingOrder || movingRef.current || cart.length === 0) return;
     setErrorBanner(null);
     setShowHeldPopover(false);
 
@@ -777,8 +792,9 @@ export function PosBilling({
   function handleSelectTableOrHeld(
     tableOrTakeaway: string,
     existingOrder: OrderWithItems | null,
+    options?: { skipUnsavedConfirm?: boolean },
   ): boolean {
-    if (holdingRef.current || holdingOrder) return false;
+    if (holdingRef.current || holdingOrder || movingRef.current) return false;
     setErrorBanner(null);
     setShowHeldPopover(false);
     const currentIntent = tableModalIntent;
@@ -831,7 +847,7 @@ export function PosBilling({
         setTableModalIntent(null);
       };
 
-      if (hasUnsavedOrderEdits(cart, activeOpenOrder)) {
+      if (!options?.skipUnsavedConfirm && hasUnsavedOrderEdits(cart, activeOpenOrder)) {
         searchInputRef.current?.blur();
         setTableModalIntent(null);
         setPendingConfirm({
@@ -872,7 +888,17 @@ export function PosBilling({
   }
 
   async function handleMoveOrMerge(fromOrderId: number, targetTable: string) {
+    if (holdingRef.current || movingRef.current) {
+      throw new Error('Another table operation is already in progress.');
+    }
     setErrorBanner(null);
+    movingRef.current = true;
+    setMovingOrder(true);
+    const prevActive = activeOpenOrder;
+    const prevSelectedTable = selectedTable;
+    const prevCart = cart;
+    const versionAtStart = cartVersionRef.current;
+
     try {
       const updated = await window.posApi.moveOrMergeTable(
         fromOrderId,
@@ -880,135 +906,143 @@ export function PosBilling({
         session.staffId,
       );
 
-      if (!activeOpenOrder && selectedTable === targetTable) {
-        setSelectedTable(null);
-      } else if (
-        activeOpenOrder &&
-        (activeOpenOrder.id === fromOrderId || activeOpenOrder.table_number === targetTable)
-      ) {
-        const previousServerById = new Map(activeOpenOrder.items.map((item) => [item.id, item]));
-        const localByOrderItemId = new Map(
-          cart
-            .filter((l) => l.orderItemId !== undefined)
-            .map((l) => [l.orderItemId!, l]),
-        );
-        const unsavedNewLines = cart.filter((l) => !l.orderItemId);
-        const hydratedServerLines = hydrateCartFromOrder(updated);
+      if (cartVersionRef.current === versionAtStart) {
+        if (!prevActive && prevSelectedTable === targetTable) {
+          setSelectedTable(null);
+        } else if (
+          prevActive &&
+          (prevActive.id === fromOrderId || prevActive.table_number === targetTable)
+        ) {
+          const previousServerById = new Map(prevActive.items.map((item) => [item.id, item]));
+          const localByOrderItemId = new Map(
+            prevCart
+              .filter((l) => l.orderItemId !== undefined)
+              .map((l) => [l.orderItemId!, l]),
+          );
+          const unsavedNewLines = prevCart.filter((l) => !l.orderItemId);
+          const hydratedServerLines = hydrateCartFromOrder(updated);
 
-        // Preserve unsaved qty/note/discount edits on existing orderItemId lines
-        const mergedLines: BillingCartLine[] = [];
-        for (const hLine of hydratedServerLines) {
-          const prevLocal = hLine.orderItemId
-            ? localByOrderItemId.get(hLine.orderItemId)
-            : undefined;
-          const prevServer = hLine.orderItemId
-            ? previousServerById.get(hLine.orderItemId)
-            : undefined;
+          // Preserve unsaved qty/note/discount edits on existing orderItemId lines
+          const mergedLines: BillingCartLine[] = [];
+          for (const hLine of hydratedServerLines) {
+            const prevLocal = hLine.orderItemId
+              ? localByOrderItemId.get(hLine.orderItemId)
+              : undefined;
+            const prevServer = hLine.orderItemId
+              ? previousServerById.get(hLine.orderItemId)
+              : undefined;
 
-          // If line existed locally on same order and was deleted locally (unprinted), keep deletion
-          if (
-            activeOpenOrder.id === updated.id &&
-            hLine.orderItemId &&
-            previousServerById.has(hLine.orderItemId) &&
-            !prevLocal &&
-            hLine.kotPrintedQty === 0
-          ) {
-            continue;
+            // If line existed locally on same/merged source order and was deleted locally (unprinted), keep deletion
+            if (
+              (prevActive.id === updated.id || prevActive.id === fromOrderId) &&
+              hLine.orderItemId &&
+              previousServerById.has(hLine.orderItemId) &&
+              !prevLocal &&
+              hLine.kotPrintedQty === 0
+            ) {
+              continue;
+            }
+
+            if (prevLocal && prevServer) {
+              const qtyDelta = prevLocal.qty - prevServer.qty;
+              const nextQty = Math.max(hLine.kotPrintedQty, hLine.qty + qtyDelta);
+              const notesChanged =
+                (prevLocal.notes ?? '').trim() !== (prevServer.notes ?? '').trim();
+              const discountChanged =
+                prevLocal.discountPaise !== (prevServer.discount_paise ?? 0);
+              const nextDiscount = discountChanged ? prevLocal.discountPaise : hLine.discountPaise;
+              const unitPaise = computeLineUnitTotalPaise(hLine);
+
+              mergedLines.push({
+                ...hLine,
+                localId: prevLocal.localId,
+                qty: nextQty,
+                notes: notesChanged && hLine.kotPrintedQty === 0 ? prevLocal.notes : hLine.notes,
+                discountPaise: Math.min(nextDiscount, unitPaise * nextQty),
+              });
+            } else {
+              mergedLines.push(hLine);
+            }
           }
 
-          if (prevLocal && prevServer) {
-            const qtyDelta = prevLocal.qty - prevServer.qty;
-            const nextQty = Math.max(hLine.kotPrintedQty, hLine.qty + qtyDelta);
-            const notesChanged =
-              (prevLocal.notes ?? '').trim() !== (prevServer.notes ?? '').trim();
-            const discountChanged =
-              prevLocal.discountPaise !== (prevServer.discount_paise ?? 0);
-            const nextDiscount = discountChanged ? prevLocal.discountPaise : hLine.discountPaise;
-            const unitPaise = computeLineUnitTotalPaise(hLine);
+          // Reconcile unsaved qty/discount/delete deltas from source lines absorbed into target order lines
+          if (prevActive.id === fromOrderId && updated.id !== fromOrderId) {
+            const updatedIds = new Set(hydratedServerLines.map((l) => l.orderItemId));
+            for (const prevServer of previousServerById.values()) {
+              if (updatedIds.has(prevServer.id)) continue;
+              const prevLocal = localByOrderItemId.get(prevServer.id);
+              if (!prevLocal && prevServer.kot_printed_qty > 0) continue;
+              const delta = prevLocal ? prevLocal.qty - prevServer.qty : -prevServer.qty;
+              const discountDelta = prevLocal
+                ? prevLocal.discountPaise - (prevServer.discount_paise ?? 0)
+                : -(prevServer.discount_paise ?? 0);
+              if (delta === 0 && discountDelta === 0) continue;
 
-            mergedLines.push({
-              ...hLine,
-              localId: prevLocal.localId,
-              qty: nextQty,
-              notes: notesChanged && hLine.kotPrintedQty === 0 ? prevLocal.notes : hLine.notes,
-              discountPaise: Math.min(nextDiscount, unitPaise * nextQty),
-            });
-          } else {
-            mergedLines.push(hLine);
-          }
-        }
-
-        // Reconcile unsaved qty/discount deltas from source lines whose orderItemId merged into target order
-        if (activeOpenOrder.id === fromOrderId && updated.id !== fromOrderId) {
-          const updatedIds = new Set(hydratedServerLines.map((l) => l.orderItemId));
-          for (const prevLocal of localByOrderItemId.values()) {
-            if (!prevLocal.orderItemId || updatedIds.has(prevLocal.orderItemId)) continue;
-            const prevServer = previousServerById.get(prevLocal.orderItemId);
-            if (!prevServer) continue;
-            const delta = prevLocal.qty - prevServer.qty;
-            const discountDelta = prevLocal.discountPaise - (prevServer.discount_paise ?? 0);
-            if (delta === 0 && discountDelta === 0) continue;
-
-            const targetBaseSig = buildBillingLineSignature(
-              prevServer.menu_item_id,
-              prevServer.variant_id,
-              prevServer.notes,
-              (prevServer.addons ?? []).map((a) => ({
-                addonId: a.addon_id,
-                name: a.addon_name_snapshot,
-                pricePaise: a.price_paise,
-                qtyPerItem: a.qty_per_item,
-              })),
-              0,
-            );
-            let matchIdx = mergedLines.findIndex(
-              (l) =>
-                buildBillingLineSignature(l.menuItemId, l.variantId, l.notes, l.addons, 0) ===
-                  targetBaseSig &&
-                l.qty >= prevServer.qty &&
-                l.discountPaise >= (prevServer.discount_paise ?? 0),
-            );
-            if (matchIdx < 0) {
-              matchIdx = mergedLines.findIndex(
+              const targetBaseSig = buildBillingLineSignature(
+                prevServer.menu_item_id,
+                prevServer.variant_id,
+                prevServer.notes,
+                (prevServer.addons ?? []).map((a) => ({
+                  addonId: a.addon_id,
+                  name: a.addon_name_snapshot,
+                  pricePaise: a.price_paise,
+                  qtyPerItem: a.qty_per_item,
+                })),
+                0,
+              );
+              let matchIdx = mergedLines.findIndex(
                 (l) =>
                   buildBillingLineSignature(l.menuItemId, l.variantId, l.notes, l.addons, 0) ===
-                  targetBaseSig,
+                    targetBaseSig &&
+                  l.qty >= prevServer.qty &&
+                  l.discountPaise >= (prevServer.discount_paise ?? 0),
               );
-            }
+              if (matchIdx < 0) {
+                matchIdx = mergedLines.findIndex(
+                  (l) =>
+                    buildBillingLineSignature(l.menuItemId, l.variantId, l.notes, l.addons, 0) ===
+                    targetBaseSig,
+                );
+              }
 
-            if (matchIdx >= 0) {
-              const targetLine = mergedLines[matchIdx];
-              const nextQty = Math.max(targetLine.kotPrintedQty, targetLine.qty + delta);
-              const unitPaise = computeLineUnitTotalPaise(targetLine);
-              const nextDiscount = Math.max(
-                0,
-                Math.min(targetLine.discountPaise + discountDelta, unitPaise * nextQty),
-              );
-              mergedLines[matchIdx] = {
-                ...targetLine,
-                qty: nextQty,
-                discountPaise: nextDiscount,
-              };
-            } else if (delta > 0) {
-              mergedLines.push({
-                ...prevLocal,
-                localId: createLocalId(),
-                orderItemId: undefined,
-                kotPrintedQty: 0,
-                qty: delta,
-                discountPaise: Math.min(
-                  Math.max(0, discountDelta),
-                  computeLineUnitTotalPaise(prevLocal) * delta,
-                ),
-              });
+              if (matchIdx >= 0) {
+                const targetLine = mergedLines[matchIdx];
+                const nextQty = Math.max(targetLine.kotPrintedQty, targetLine.qty + delta);
+                if (nextQty <= 0) {
+                  mergedLines.splice(matchIdx, 1);
+                } else {
+                  const unitPaise = computeLineUnitTotalPaise(targetLine);
+                  const nextDiscount = Math.max(
+                    0,
+                    Math.min(targetLine.discountPaise + discountDelta, unitPaise * nextQty),
+                  );
+                  mergedLines[matchIdx] = {
+                    ...targetLine,
+                    qty: nextQty,
+                    discountPaise: nextDiscount,
+                  };
+                }
+              } else if (prevLocal && delta > 0) {
+                mergedLines.push({
+                  ...prevLocal,
+                  localId: createLocalId(),
+                  orderItemId: undefined,
+                  kotPrintedQty: 0,
+                  qty: delta,
+                  discountPaise: Math.min(
+                    Math.max(0, discountDelta),
+                    computeLineUnitTotalPaise(prevLocal) * delta,
+                  ),
+                });
+              }
             }
           }
-        }
 
-        bumpCartVersion();
-        setActiveOpenOrder(updated);
-        setSelectedTable(updated.table_number);
-        setCart([...mergedLines, ...unsavedNewLines]);
+          bumpCartVersion();
+          setActiveOpenOrder(updated);
+          setSelectedTable(updated.table_number);
+          setCart([...mergedLines, ...unsavedNewLines]);
+        }
       }
 
       onStatusMessage(`Moved/Merged tab to ${targetTable}`);
@@ -1021,6 +1055,9 @@ export function PosBilling({
       const friendly = humanizePosError(err, 'Failed to move or merge table');
       setErrorBanner(friendly);
       throw new Error(friendly);
+    } finally {
+      movingRef.current = false;
+      setMovingOrder(false);
     }
   }
 
