@@ -396,7 +396,7 @@ export default function App() {
 
       {/* 260px Left Slide-Out Navigation Drawer */}
       {drawerOpen && (
-        <div className="fixed inset-0 z-40 flex">
+        <div className="fixed inset-0 z-[45] flex">
           <div
             aria-hidden="true"
             className="fixed inset-0 bg-[#2B1E16]/35 backdrop-blur-xs"
@@ -571,11 +571,11 @@ export default function App() {
       </main>
 
       {/* Status & Non-blocking Print Failure Toasts */}
-      <div className="fixed top-16 right-4 z-40 flex flex-col gap-2 w-80 max-w-sm max-w-[calc(100vw-2rem)] pointer-events-none">
+      <div className="fixed bottom-4 left-4 z-40 flex flex-col gap-2 w-80 max-w-sm max-w-[calc(100vw-2rem)] pointer-events-none">
         {statusMessage && (
           <div
             role="status"
-            className="pointer-events-auto rounded-xl border border-[#2E7D4F]/35 bg-[#FFFFFF] px-4 py-2.5 text-xs font-semibold text-[#2E7D4F] shadow-warm-lg"
+            className="pointer-events-none rounded-xl border border-[#2E7D4F]/35 bg-[#FFFFFF] px-4 py-2.5 text-xs font-semibold text-[#2E7D4F] shadow-warm-lg"
           >
             {statusMessage.text}
           </div>

@@ -8,7 +8,11 @@ import {
   type GstLiability,
 } from '@retro/shared';
 import type { PaymentInputDto } from '../../shared/posApi';
-import { humanizePosError } from '../utils/posUi';
+import {
+  humanizePosError,
+  normalizeDecimalRupeesOnBlur,
+  sanitizeDecimalRupeesInput,
+} from '../utils/posUi';
 
 type TenderTab = 'CASH' | 'UPI' | 'CARD' | 'SPLIT';
 type SplitMethod = 'CASH' | 'UPI' | 'CARD';
@@ -44,15 +48,7 @@ const SPLIT_METHODS: readonly SplitMethod[] = ['CASH', 'UPI', 'CARD'];
 const UI_CURRENCY = '₹';
 
 function sanitizeNonNegativeRupees(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === '-') return '';
-  if (trimmed.startsWith('-')) return '0';
-  const cleaned = trimmed.replace(/[^0-9.]/g, '');
-  const dotIdx = cleaned.indexOf('.');
-  if (dotIdx === -1) return cleaned;
-  const intPart = cleaned.slice(0, dotIdx);
-  const decPart = cleaned.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2);
-  return `${intPart}.${decPart}`;
+  return sanitizeDecimalRupeesInput(raw);
 }
 
 function parseRupeesToPaise(raw: string): number {
@@ -630,6 +626,7 @@ export function CheckoutModal({
                   inputMode="decimal"
                   value={packagingRupees}
                   onChange={(e) => handlePackagingChange(e.target.value)}
+                  onBlur={() => handlePackagingChange(normalizeDecimalRupeesOnBlur(packagingRupees))}
                   className="w-24 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-2.5 py-1 text-right text-sm font-medium text-[#2B1E16] tabular-nums focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>
@@ -804,7 +801,6 @@ export function CheckoutModal({
                     ref={riderInputRef}
                     id="checkout-rider-code"
                     type="text"
-                    maxLength={4}
                     inputMode="numeric"
                     value={riderCode}
                     onChange={(e) => {

@@ -263,3 +263,34 @@ export function ConfirmModal({
     </div>
   );
 }
+
+/** Sanitizes a non-negative rupee decimal input to <=2 decimal places and strips leading whole-number zeroes. */
+export function sanitizeDecimalRupeesInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '-') return '';
+  if (trimmed.startsWith('-')) return '0';
+  const cleaned = trimmed.replace(/[^0-9.]/g, '');
+  const dotIdx = cleaned.indexOf('.');
+  if (dotIdx === -1) {
+    return cleaned.replace(/^0+(?=\d)/, '');
+  }
+  const rawInt = cleaned.slice(0, dotIdx);
+  const intPart = rawInt ? rawInt.replace(/^0+(?=\d)/, '') : '';
+  const decPart = cleaned.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2);
+  return `${intPart}.${decPart}`;
+}
+
+/** Normalizes partial decimal rupee strings (e.g., "", ".", "0.", ".5", "15.") on blur. */
+export function normalizeDecimalRupeesOnBlur(raw: string): string {
+  const clean = sanitizeDecimalRupeesInput(raw);
+  if (!clean || clean === '.') return '0';
+  if (clean.startsWith('.')) {
+    const dec = clean.slice(1);
+    return dec ? `0.${dec}` : '0';
+  }
+  if (clean.endsWith('.')) {
+    const intPart = clean.slice(0, -1);
+    return intPart || '0';
+  }
+  return clean;
+}

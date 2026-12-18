@@ -27,7 +27,12 @@ import { MenuCatalogPane } from './MenuCatalogPane';
 import { OwnerPinModal } from './OwnerPinModal';
 import { TableGridModal } from './TableGridModal';
 import { VariantAddonModal } from './VariantAddonModal';
-import { ConfirmModal, humanizePosError } from '../utils/posUi';
+import {
+  ConfirmModal,
+  humanizePosError,
+  normalizeDecimalRupeesOnBlur,
+  sanitizeDecimalRupeesInput,
+} from '../utils/posUi';
 
 const UI_CURRENCY = '₹';
 
@@ -192,15 +197,7 @@ function formatElapsedCompact(createdAt: string): string {
 }
 
 function sanitizeDecimalRupees(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === '-') return '';
-  if (trimmed.startsWith('-')) return '0';
-  const cleaned = trimmed.replace(/[^0-9.]/g, '');
-  const dotIdx = cleaned.indexOf('.');
-  if (dotIdx === -1) return cleaned;
-  const intPart = cleaned.slice(0, dotIdx);
-  const decPart = cleaned.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2);
-  return `${intPart}.${decPart}`;
+  return sanitizeDecimalRupeesInput(raw);
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -264,6 +261,7 @@ export function PosBilling({
     message: string;
     confirmLabel: string;
     cancelLabel?: string;
+    danger?: boolean;
     onConfirm: () => void;
   } | null>(null);
 
@@ -470,8 +468,12 @@ export function PosBilling({
     }
     setErrorBanner(null);
 
+    const nextIsAggregator = nextChannel === 'SWIGGY' || nextChannel === 'ZOMATO';
+    const stayBothAggregators = isAggregator && nextIsAggregator;
+    const clearedActiveOrder = Boolean(activeOpenOrder && activeOpenOrder.channel !== nextChannel);
+
     const applyChannelSwitch = () => {
-      if (activeOpenOrder && activeOpenOrder.channel !== nextChannel) {
+      if (clearedActiveOrder) {
         bumpCartVersion();
         setActiveOpenOrder(null);
         setSelectedTable(null);
@@ -484,8 +486,10 @@ export function PosBilling({
         setCart((prev) => repriceCartLines(prev, nextChannel, itemById));
       }
 
-      setRiderCode('');
-      setAggregatorPackagingRupees('0');
+      if (!stayBothAggregators || clearedActiveOrder) {
+        setRiderCode('');
+        setAggregatorPackagingRupees('0');
+      }
       setChannel(nextChannel);
       if (openTableAfter && nextChannel === 'DINE_IN') {
         openTableModal('SELECT');
@@ -1235,6 +1239,7 @@ export function PosBilling({
             {CHANNEL_PILLS.map((pill) => {
               const active = channel === pill.channel;
               const isDineIn = pill.channel === 'DINE_IN';
+              const compactBadge = isDineIn && dineInOpenCount >= 10;
               return (
                 <button
                   key={pill.channel}
@@ -1249,7 +1254,9 @@ export function PosBilling({
                       switchChannel(pill.channel);
                     }
                   }}
-                  className={`h-8 px-2 rounded-full text-xs font-bold transition-all duration-150 inline-flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                  className={`h-8 rounded-full text-xs font-bold transition-all duration-150 inline-flex items-center justify-center disabled:opacity-50 ${
+                    compactBadge ? 'px-1.5 gap-1' : 'px-2 gap-1.5'
+                  } ${
                     active
                       ? 'bg-[#D98A1F] text-[#2B1E16] shadow-[0_2px_6px_rgba(217,138,31,0.28)]'
                       : 'bg-[#F3EADA] text-[#6E5A4B] border border-[#E3D7C5] hover:text-[#2B1E16] hover:bg-[#E3D7C5]/50'
@@ -1258,8 +1265,8 @@ export function PosBilling({
                   <span className="truncate">{pill.label}</span>
                   {isDineIn && dineInOpenCount > 0 && (
                     <span
-                      aria-label={`${dineInOpenCount} running tables`}
-                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums leading-tight ${
+                      aria-label={`${dineInOpenCount} running ${dineInOpenCount === 1 ? 'table' : 'tables'}`}
+                      className={`shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums leading-tight ${
                         active
                           ? 'bg-[#FFFFFF] text-[#2B1E16]'
                           : 'bg-[#D98A1F] text-[#2B1E16]'
@@ -1305,8 +1312,8 @@ export function PosBilling({
                 type="button"
                 disabled={holdingOrder}
                 onClick={() => setShowHeldPopover((v) => !v)}
-                aria-expanded={showHeldPopover}
-                className="px-2.5 py-1 rounded-full border border-[#D98A1F] bg-[#D98A1F]/15 hover:bg-[#D98A1F]/25 disabled:opacity-50 text-xs font-bold text-[#2B1E16] tabular-nums"
+                aria-expanded={heldPopoverOpen}
+                className={`${heldPopoverOpen ? 'relative z-40 ' : ''}px-2.5 py-1 rounded-full border border-[#D98A1F] bg-[#D98A1F]/15 hover:bg-[#D98A1F]/25 disabled:opacity-50 text-xs font-bold text-[#2B1E16] tabular-nums`}
               >
                 Held ({takeawayHeldOrders.length})
               </button>
@@ -1327,11 +1334,30 @@ export function PosBilling({
             )}
           </div>
 
-          {(cart.length > 0 || activeOpenOrder !== null) && (
+          {(cart.length > 0 || activeOpenOrder !== null || (channel === 'DINE_IN' && selectedTable !== null)) && (
             <button
               type="button"
               disabled={holdingOrder}
               onClick={() => {
+                if (activeOpenOrder !== null) {
+                  searchInputRef.current?.blur();
+                  const activeLabel =
+                    activeOpenOrder.table_number ??
+                    (activeOpenOrder.daily_token
+                      ? `Token #${activeOpenOrder.daily_token}`
+                      : `Order #${activeOpenOrder.id}`);
+                  setPendingConfirm({
+                    title: `Unload ${activeLabel} from screen?`,
+                    message: activeOrderUnsavedEdits
+                      ? `Clear the billing screen and discard unsaved edits? Your saved items remain open on ${activeLabel}.`
+                      : `Clear the billing screen? Your held items remain safely open on ${activeLabel}.`,
+                    confirmLabel: 'Unload Screen',
+                    cancelLabel: 'Keep Working',
+                    danger: false,
+                    onConfirm: clearOrderState,
+                  });
+                  return;
+                }
                 if (cart.length > 0) {
                   searchInputRef.current?.blur();
                   setPendingConfirm({
@@ -1339,6 +1365,7 @@ export function PosBilling({
                     message: 'Clear all items from the current bill?',
                     confirmLabel: 'Clear Bill',
                     cancelLabel: 'Keep Items',
+                    danger: true,
                     onConfirm: clearOrderState,
                   });
                   return;
@@ -1425,22 +1452,32 @@ export function PosBilling({
             <div>
               <label
                 htmlFor="agg-rider-code"
-                className="block text-[11px] font-bold text-[#2B1E16] mb-1"
+                className="flex items-center justify-between gap-1 text-[11px] font-bold text-[#2B1E16] mb-1"
               >
-                4-Digit Pickup Code
+                <span>4-Digit Pickup Code</span>
+                {cart.length > 0 && !isValidRiderCode && (
+                  <span
+                    className={`text-[10px] font-semibold ${
+                      riderCode ? 'text-[#C62828]' : 'text-[#9A5B0A]'
+                    }`}
+                  >
+                    (4 digits)
+                  </span>
+                )}
               </label>
               <input
                 id="agg-rider-code"
                 type="text"
                 inputMode="numeric"
-                maxLength={4}
                 value={riderCode}
                 onChange={(e) => setRiderCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
                 placeholder="e.g. 4829"
                 className={`w-full rounded-[8px] border bg-[#FFFFFF] px-2.5 py-1.5 text-sm font-bold tracking-widest tabular-nums text-[#2B1E16] placeholder:font-normal placeholder:tracking-normal placeholder:text-[#6E5A4B]/60 focus:outline-none ${
                   riderCode && !isValidRiderCode
                     ? 'border-[#C62828]'
-                    : 'border-[#E3D7C5] focus:border-[#D98A1F]'
+                    : cart.length > 0 && !isValidRiderCode
+                      ? 'border-[#D98A1F] focus:border-[#D98A1F]'
+                      : 'border-[#E3D7C5] focus:border-[#D98A1F]'
                 }`}
               />
             </div>
@@ -1457,6 +1494,9 @@ export function PosBilling({
                 inputMode="decimal"
                 value={aggregatorPackagingRupees}
                 onChange={(e) => setAggregatorPackagingRupees(sanitizeDecimalRupees(e.target.value))}
+                onBlur={() =>
+                  setAggregatorPackagingRupees((prev) => normalizeDecimalRupeesOnBlur(prev))
+                }
                 className="w-full rounded-[8px] border border-[#E3D7C5] bg-[#FFFFFF] px-2.5 py-1.5 text-sm font-semibold tabular-nums text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
               />
             </div>
@@ -2083,6 +2123,7 @@ export function PosBilling({
         message={pendingConfirm?.message ?? ''}
         confirmLabel={pendingConfirm?.confirmLabel ?? 'Confirm'}
         cancelLabel={pendingConfirm?.cancelLabel}
+        danger={pendingConfirm?.danger ?? true}
         onConfirm={() => {
           const run = pendingConfirm?.onConfirm;
           setPendingConfirm(null);

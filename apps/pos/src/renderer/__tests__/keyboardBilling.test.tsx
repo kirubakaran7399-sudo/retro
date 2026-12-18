@@ -2405,4 +2405,189 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: /Held Takeaway Orders/i })).not.toBeInTheDocument();
   });
+
+  it('hardens Aggregator paste/switch/packaging, renders non-blocking bottom-left status toasts, toggles Held (N), clears empty selected table, and uses Unload confirmation for open tabs', async () => {
+    const t1Order = createSettledOrderMock({
+      id: 990,
+      channel: 'DINE_IN',
+      order_mode: 'TABLE_TAB',
+      table_number: 'T1',
+      status: 'OPEN',
+      invoice_number: null,
+      daily_token: 5,
+      subtotal_paise: 10000,
+      cgst_paise: 250,
+      sgst_paise: 250,
+      total_paise: 10500,
+      items: [
+        {
+          id: 9901,
+          order_id: 990,
+          menu_item_id: 20,
+          variant_id: null,
+          item_name_snapshot: 'Classic Salted Fries',
+          base_unit_price_paise: 10000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 10000,
+          qty: 1,
+          kot_printed_qty: 0,
+          discount_paise: 0,
+          line_total_paise: 10000,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+    const heldTakeaway = createSettledOrderMock({
+      id: 991,
+      channel: 'TAKEAWAY',
+      order_mode: 'COUNTER_PAY',
+      table_number: null,
+      status: 'OPEN',
+      invoice_number: null,
+      daily_token: 12,
+      subtotal_paise: 11000,
+      cgst_paise: 275,
+      sgst_paise: 275,
+      total_paise: 11550,
+      items: [
+        {
+          id: 9911,
+          order_id: 991,
+          menu_item_id: 20,
+          variant_id: null,
+          item_name_snapshot: 'Classic Salted Fries',
+          base_unit_price_paise: 11000,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 11000,
+          qty: 1,
+          kot_printed_qty: 0,
+          discount_paise: 0,
+          line_total_paise: 11000,
+          notes: null,
+          addons: [],
+        },
+      ],
+    });
+
+    installMockPosApi({
+      getOpenOrders: vi.fn(async () => [t1Order, heldTakeaway]),
+      settleOrder: vi.fn(async () => ({
+        result: {
+          order: createSettledOrderMock({ id: 992, invoice_number: 'AGG/26-27/0001' }),
+          items: [],
+          payments: [],
+        },
+        printResults: [{ label: 'Thermal Bill', ok: false, error: 'Spooler offline', rawBase64: 'QQ==' }],
+      })),
+    });
+
+    render(<App />);
+    await loginWithPin('0000');
+
+    // 1. Singular "1 running table" label on Dine-In pill badge
+    const cartPanel = screen.getByTestId('cart-panel');
+    expect(within(cartPanel).getByLabelText('1 running table')).toBeInTheDocument();
+
+    // 2. Selecting free table T3 with empty cart shows Clear -> 1-click resets to Select Table
+    fireEvent.click(screen.getByTestId('active-channel'));
+    let tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T3\b/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • T3/);
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Clear$/i }));
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • Select Table/);
+
+    // 3. Loading running T1 -> Clear uses non-danger "Unload T1 from screen?" copy (clean, dirty, and cart.length === 0)
+    fireEvent.click(screen.getByTestId('active-channel'));
+    tableDialog = await screen.findByRole('dialog', { name: /Dine-In Tables T1 to T12/i });
+    fireEvent.click(within(tableDialog).getByRole('button', { name: /^T1\b/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Clear$/i }));
+    let unloadDlg = await screen.findByRole('dialog', { name: /Unload T1 from screen\?/i });
+    expect(unloadDlg).toHaveTextContent(/held items remain safely open on T1/i);
+    let unloadBtn = within(unloadDlg).getByRole('button', { name: /Unload Screen/i });
+    expect(unloadBtn.className).toContain('bg-[#C85A28]');
+    fireEvent.click(within(unloadDlg).getByRole('button', { name: /Keep Working/i }));
+
+    // Delete unprinted item -> cart.length === 0 on loaded T1 -> Clear STILL shows Unload modal (unsaved edits)
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /Decrease quantity of Classic Salted Fries/i }));
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Clear$/i }));
+    unloadDlg = await screen.findByRole('dialog', { name: /Unload T1 from screen\?/i });
+    expect(unloadDlg).toHaveTextContent(/discard unsaved edits\? Your saved items remain open on T1/i);
+    fireEvent.click(within(unloadDlg).getByRole('button', { name: /Unload Screen/i }));
+    expect(screen.getByTestId('active-channel')).toHaveTextContent(/Dine-In • Select Table/);
+
+    // 4. Held Takeaway toggle (click twice to open & close) + Clear shows "Unload Token #12 from screen?"
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Takeaway$/i }));
+    const heldBtn = within(cartPanel).getByRole('button', { name: /Held \(1\)/i });
+    fireEvent.click(heldBtn);
+    expect(screen.getByRole('dialog', { name: /Held Takeaway Orders/i })).toBeInTheDocument();
+    fireEvent.click(heldBtn);
+    expect(screen.queryByRole('dialog', { name: /Held Takeaway Orders/i })).not.toBeInTheDocument();
+
+    fireEvent.click(heldBtn);
+    fireEvent.click(screen.getByRole('button', { name: /Token #12/i }));
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Clear$/i }));
+    unloadDlg = await screen.findByRole('dialog', { name: /Unload Token #12 from screen\?/i });
+    fireEvent.click(within(unloadDlg).getByRole('button', { name: /Unload Screen/i }));
+
+    // 5. Swiggy <-> Zomato: no maxLength, extract digits from prefixed input, packaging normalization + onBlur, inline (4 digits) cue, preserved across Swiggy->Zomato
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Swiggy$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Classic Salted Fries/i }));
+    expect(within(cartPanel).getByText('(4 digits)')).toBeInTheDocument();
+
+    const aggCode = screen.getByLabelText(/4-Digit Pickup Code/i) as HTMLInputElement;
+    expect(aggCode).not.toHaveAttribute('maxLength');
+    fireEvent.change(aggCode, { target: { value: ' #0a4b2c9 ' } });
+    expect(aggCode.value).toBe('0429');
+
+    const aggPkg = screen.getByLabelText(/Packaging/i) as HTMLInputElement;
+    fireEvent.change(aggPkg, { target: { value: '015' } });
+    expect(aggPkg.value).toBe('15');
+    fireEvent.change(aggPkg, { target: { value: '.' } });
+    fireEvent.blur(aggPkg);
+    expect(aggPkg.value).toBe('0');
+    fireEvent.change(aggPkg, { target: { value: '.5' } });
+    fireEvent.blur(aggPkg);
+    expect(aggPkg.value).toBe('0.5');
+    fireEvent.change(aggPkg, { target: { value: '25.' } });
+    fireEvent.blur(aggPkg);
+    expect(aggPkg.value).toBe('25');
+
+    // Switch Swiggy -> Zomato keeps code & packaging
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Zomato$/i }));
+    expect((screen.getByLabelText(/4-Digit Pickup Code/i) as HTMLInputElement).value).toBe('0429');
+    expect((screen.getByLabelText(/Packaging/i) as HTMLInputElement).value).toBe('25');
+
+    // CheckoutModal also omits maxLength & normalizes #checkout-packaging onBlur
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /Confirm Order/i }));
+    const checkoutDlg = await screen.findByRole('dialog', { name: /Checkout/i });
+    const chkCode = within(checkoutDlg).getByLabelText(/4-Digit Pickup Code/i) as HTMLInputElement;
+    expect(chkCode).not.toHaveAttribute('maxLength');
+    fireEvent.change(chkCode, { target: { value: ' 48!2@9 ' } });
+    expect(chkCode.value).toBe('4829');
+    const chkPkg = within(checkoutDlg).getByLabelText(/Packaging/i) as HTMLInputElement;
+    fireEvent.change(chkPkg, { target: { value: '0.' } });
+    fireEvent.blur(chkPkg);
+    expect(chkPkg.value).toBe('0');
+
+    // Settle -> bottom-left toast wrapper, pointer-events-none on [role="status"], pointer-events-auto on [role="alert"]
+    fireEvent.click(within(checkoutDlg).getByRole('button', { name: /Confirm & Print/i }));
+    const statusToast = await screen.findByRole('status');
+    expect(statusToast.className).toContain('pointer-events-none');
+    expect(statusToast.parentElement?.className).toContain('bottom-4');
+    expect(statusToast.parentElement?.className).toContain('left-4');
+    const printAlert = screen.getByRole('alert');
+    expect(printAlert.className).toContain('pointer-events-auto');
+
+    // Switching away from Zomato to Takeaway clears pickup code & packaging
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Swiggy$/i }));
+    fireEvent.change(screen.getByLabelText(/4-Digit Pickup Code/i), { target: { value: '1234' } });
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Takeaway$/i }));
+    fireEvent.click(within(cartPanel).getByRole('button', { name: /^Swiggy$/i }));
+    expect((screen.getByLabelText(/4-Digit Pickup Code/i) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText(/Packaging/i) as HTMLInputElement).value).toBe('0');
+  });
 });
