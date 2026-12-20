@@ -5,6 +5,7 @@ import type { PosApi, PrintJobOutcome } from '../shared/posApi';
 const posApi: PosApi = {
   verifyPin: (pin) => ipcRenderer.invoke('auth:verifyPin', pin),
   verifyOwnerPin: (pin) => ipcRenderer.invoke('auth:verifyOwnerPin', pin),
+  lock: () => ipcRenderer.invoke('auth:lock'),
   updateStaffPin: (targetStaffId, newPin, ownerPin) =>
     ipcRenderer.invoke('auth:updateStaffPin', targetStaffId, newPin, ownerPin),
   listStaff: (ownerPin) => ipcRenderer.invoke('staff:list', ownerPin),

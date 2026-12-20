@@ -297,6 +297,7 @@ export default function App() {
   }
 
   function performLock() {
+    void window.posApi.lock?.();
     hasUnsavedDraftRef.current = false;
     hasUnsavedSettingsRef.current = false;
     setShowLockConfirm(false);

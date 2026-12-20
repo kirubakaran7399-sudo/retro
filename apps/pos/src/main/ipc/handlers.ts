@@ -2,7 +2,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
-import type { Kot, MenuImportPayload, OrderStatus, OrderWithItems, RestaurantSettings } from '@retro/shared';
+import type { z } from 'zod';
+import type { Kot, MenuImportPayload, OrderStatus, OrderWithItems, RestaurantSettings, StaffSession } from '@retro/shared';
+import {
+  businessDateSchema,
+  countRecentOrdersOptionsSchema,
+  fileDialogFiltersSchema,
+  listRecentOrdersOptionsSchema,
+  MAX_PRINT_RETRY_BYTES,
+  menuImportCsvSchema,
+  menuImportJsonSchema,
+  nonNegIntSchema,
+  pinArgSchema,
+  positiveIntSchema,
+  recordStockMovementSchema,
+  reportPeriodTypeSchema,
+  reportPeriodValueSchema,
+  retryPrintBase64Schema,
+  saveOpenOrderSchema,
+  settingsPatchSchema,
+  settleOrderSchema,
+  testPrintInputSchema,
+  toggleAvailabilityAuthSchema,
+  toggleAvailabilityObjectSchema,
+  upsertAddonSchema,
+  upsertCategorySchema,
+  upsertInventoryItemSchema,
+  upsertMenuItemSchema,
+  upsertVariantSchema,
+  yearMonthSchema,
+} from '@retro/shared/ipcSchemas';
 import type {
   PrintJobOutcome,
   SaveOpenOrderInputDto,
@@ -82,6 +111,7 @@ export interface RegisterIpcOptions {
 const REGISTERED_CHANNELS = [
   'auth:verifyPin',
   'auth:verifyOwnerPin',
+  'auth:lock',
   'auth:updateStaffPin',
   'staff:list',
   'menu:getCatalog',
@@ -143,8 +173,17 @@ export function unregisterIpcHandlers(): void {
   }
 }
 
+function parseIpc<T>(schema: z.ZodType<T>, value: unknown): T {
+  const res = schema.safeParse(value);
+  if (!res.success) {
+    throw new Error(`INVALID_IPC_PAYLOAD: ${res.error.issues[0]?.message ?? 'Invalid input'}`);
+  }
+  return res.data;
+}
+
 export function registerIpcHandlers(db: Database.Database, options: RegisterIpcOptions = {}): void {
   unregisterIpcHandlers();
+  let activeSession: StaffSession | null = null;
 
   const logoCache = options.logoCache ?? new LogoRasterCache();
   const spoolerCacheDir =
@@ -225,104 +264,144 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   }
 
   // Auth & Staff
-  ipcMain.handle('auth:verifyPin', (_event, pin: string) => verifyPin(db, pin));
-  ipcMain.handle('auth:verifyOwnerPin', (_event, pin: string) => verifyOwnerPin(db, pin));
+  ipcMain.handle('auth:verifyPin', (_event, rawPin: unknown) => {
+    const pin = parseIpc(pinArgSchema, rawPin);
+    const session = verifyPin(db, pin);
+    if (session) {
+      activeSession = session;
+    }
+    return session;
+  });
+  ipcMain.handle('auth:verifyOwnerPin', (_event, rawPin: unknown) => {
+    const pin = parseIpc(pinArgSchema, rawPin);
+    return verifyOwnerPin(db, pin);
+  });
+  ipcMain.handle('auth:lock', () => {
+    activeSession = null;
+  });
   ipcMain.handle(
     'auth:updateStaffPin',
-    (_event, targetStaffId: number, newPin: string, ownerPin: string) => {
+    (_event, rawTargetStaffId: unknown, rawNewPin: unknown, rawOwnerPin: unknown) => {
+      const targetStaffId = parseIpc(positiveIntSchema, rawTargetStaffId);
+      const newPin = parseIpc(pinArgSchema, rawNewPin);
+      const ownerPin = parseIpc(pinArgSchema, rawOwnerPin);
       updateStaffPin(db, targetStaffId, newPin, ownerPin);
     },
   );
-  ipcMain.handle('staff:list', (_event, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
+  ipcMain.handle('staff:list', (_event, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
     return listActiveStaff(db);
   });
 
   // Catalog & Menu CRUD
   ipcMain.handle('menu:getCatalog', () => getCatalog(db));
-  ipcMain.handle(
-    'menu:upsertCategory',
-    (_event, input: { id?: number; name: string; sortOrder?: number; ownerPin: string }) =>
-      upsertCategory(db, input),
+  ipcMain.handle('menu:upsertCategory', (_event, rawInput: unknown) =>
+    upsertCategory(db, parseIpc(upsertCategorySchema, rawInput)),
   );
-  ipcMain.handle('menu:upsertMenuItem', (_event, input: UpsertMenuItemInputDto) =>
-    upsertMenuItem(db, input),
+  ipcMain.handle('menu:upsertMenuItem', (_event, rawInput: unknown) =>
+    upsertMenuItem(db, parseIpc(upsertMenuItemSchema, rawInput) as UpsertMenuItemInputDto),
   );
-  ipcMain.handle('menu:upsertVariant', (_event, input: UpsertVariantInputDto) =>
-    upsertMenuItemVariant(db, input),
+  ipcMain.handle('menu:upsertVariant', (_event, rawInput: unknown) =>
+    upsertMenuItemVariant(db, parseIpc(upsertVariantSchema, rawInput) as UpsertVariantInputDto),
   );
-  ipcMain.handle('menu:upsertAddon', (_event, input: UpsertAddonInputDto) =>
-    upsertAddon(db, input),
+  ipcMain.handle('menu:upsertAddon', (_event, rawInput: unknown) =>
+    upsertAddon(db, parseIpc(upsertAddonSchema, rawInput) as UpsertAddonInputDto),
   );
   ipcMain.handle(
     'menu:toggleAvailability',
-    (
-      _event,
-      arg1: number | { menuItemId: number; isAvailable: boolean; staffId?: number; ownerPin?: string },
-      isAvailableArg?: boolean,
-      authArg?: string | { staffId?: number; ownerPin?: string },
-    ) => {
-      if (typeof arg1 === 'object' && arg1 !== null) {
-        toggleMenuItemAvailability(db, arg1.menuItemId, arg1.isAvailable, {
-          staffId: arg1.staffId,
-          ownerPin: arg1.ownerPin,
-        });
-        return;
+    (_event, rawArg1: unknown, rawIsAvailable?: unknown, rawAuth?: unknown) => {
+      let menuItemId: number;
+      let isAvailable: boolean;
+      let auth: { staffId?: number; ownerPin?: string };
+
+      if (typeof rawArg1 === 'object' && rawArg1 !== null) {
+        const parsed = parseIpc(toggleAvailabilityObjectSchema, rawArg1);
+        menuItemId = parsed.menuItemId;
+        isAvailable = parsed.isAvailable;
+        auth = { staffId: parsed.staffId, ownerPin: parsed.ownerPin };
+      } else {
+        menuItemId = parseIpc(positiveIntSchema, rawArg1);
+        if (typeof rawIsAvailable !== 'boolean') {
+          throw new Error('INVALID_IPC_PAYLOAD: isAvailable must be a boolean');
+        }
+        isAvailable = rawIsAvailable;
+        const parsedAuth = rawAuth === undefined ? {} : parseIpc(toggleAvailabilityAuthSchema, rawAuth);
+        auth = typeof parsedAuth === 'string' ? { ownerPin: parsedAuth } : parsedAuth;
       }
-      const auth =
-        typeof authArg === 'string'
-          ? { ownerPin: authArg }
-          : (authArg ?? {});
-      toggleMenuItemAvailability(db, arg1, Boolean(isAvailableArg), auth);
+
+      const hasOwnerPin = typeof auth.ownerPin === 'string' && auth.ownerPin !== '';
+      if (!hasOwnerPin) {
+        if (auth.ownerPin !== undefined) {
+          throw new Error('INVALID_OWNER_PIN');
+        }
+        if (!activeSession || auth.staffId === undefined || activeSession.staffId !== auth.staffId) {
+          throw new Error('UNAUTHORIZED_STAFF');
+        }
+      }
+      toggleMenuItemAvailability(db, menuItemId, isAvailable, auth);
     },
   );
   ipcMain.handle(
     'menu:uploadPhoto',
-    (_event, menuItemId: number, sourcePath: string, ownerPin: string) =>
-      uploadMenuItemPhoto(db, menuItemId, sourcePath, menuPhotosDir, ownerPin),
-  );
-  ipcMain.handle('menu:removePhoto', (_event, menuItemId: number, ownerPin: string) =>
-    removeMenuItemPhoto(db, menuItemId, menuPhotosDir, ownerPin),
-  );
-  ipcMain.handle('menu:getPhotoDataUrl', (_event, photoPath: string) =>
-    getMenuPhotoDataUrl(photoPath, menuPhotosDir),
-  );
-  ipcMain.handle(
-    'menu:importJson',
-    (_event, input: { payload: MenuImportPayload; ownerPin: string }) => {
-      const owner = verifyOwnerPin(db, input?.ownerPin ?? '');
-      if (!owner) {
-        throw new Error('INVALID_OWNER_PIN');
+    (_event, rawMenuItemId: unknown, rawSourcePath: unknown, rawOwnerPin: unknown) => {
+      const menuItemId = parseIpc(positiveIntSchema, rawMenuItemId);
+      if (typeof rawSourcePath !== 'string' || !rawSourcePath.trim() || rawSourcePath.length > 20_000_000) {
+        throw new Error('INVALID_IPC_PAYLOAD: invalid photo source path');
       }
-      return importMenuFromJson(db, input.payload, { replaceExisting: true });
+      const ownerPin = parseIpc(pinArgSchema, rawOwnerPin);
+      return uploadMenuItemPhoto(db, menuItemId, rawSourcePath, menuPhotosDir, ownerPin);
     },
   );
-  ipcMain.handle(
-    'menu:importCsv',
-    (_event, input: { csvText: string; ownerPin: string }) => {
-      const owner = verifyOwnerPin(db, input?.ownerPin ?? '');
-      if (!owner) {
-        throw new Error('INVALID_OWNER_PIN');
-      }
-      return importMenuFromCsv(db, input.csvText);
-    },
+  ipcMain.handle('menu:removePhoto', (_event, rawMenuItemId: unknown, rawOwnerPin: unknown) =>
+    removeMenuItemPhoto(
+      db,
+      parseIpc(positiveIntSchema, rawMenuItemId),
+      menuPhotosDir,
+      parseIpc(pinArgSchema, rawOwnerPin),
+    ),
   );
+  ipcMain.handle('menu:getPhotoDataUrl', (_event, rawPhotoPath: unknown) => {
+    if (typeof rawPhotoPath !== 'string' || rawPhotoPath.length > 20_000_000) {
+      throw new Error('INVALID_IPC_PAYLOAD: invalid photo path');
+    }
+    return getMenuPhotoDataUrl(rawPhotoPath, menuPhotosDir);
+  });
+  ipcMain.handle('menu:importJson', (_event, rawInput: unknown) => {
+    const input = parseIpc(menuImportJsonSchema, rawInput);
+    const owner = verifyOwnerPin(db, input.ownerPin);
+    if (!owner) {
+      throw new Error('INVALID_OWNER_PIN');
+    }
+    return importMenuFromJson(db, input.payload as MenuImportPayload, { replaceExisting: true });
+  });
+  ipcMain.handle('menu:importCsv', (_event, rawInput: unknown) => {
+    const input = parseIpc(menuImportCsvSchema, rawInput);
+    const owner = verifyOwnerPin(db, input.ownerPin);
+    if (!owner) {
+      throw new Error('INVALID_OWNER_PIN');
+    }
+    return importMenuFromCsv(db, input.csvText);
+  });
 
   // Orders & Printing
   ipcMain.handle('orders:getOpen', () => getOpenOrders(db));
-  ipcMain.handle('orders:getById', (_event, orderId: number) => getOrderById(db, orderId));
-  ipcMain.handle(
-    'orders:listRecent',
-    (_event, opts?: { businessDate?: string; query?: string; status?: OrderStatus; limit?: number }) =>
-      listRecentOrders(db, opts),
+  ipcMain.handle('orders:getById', (_event, rawOrderId: unknown) =>
+    getOrderById(db, parseIpc(positiveIntSchema, rawOrderId)),
   );
-  ipcMain.handle(
-    'orders:countRecent',
-    (_event, opts?: { businessDate?: string; query?: string; status?: OrderStatus }) =>
-      countRecentOrders(db, opts),
+  ipcMain.handle('orders:listRecent', (_event, rawOpts?: unknown) =>
+    listRecentOrders(db, parseIpc(listRecentOrdersOptionsSchema, rawOpts) as {
+      businessDate?: string;
+      query?: string;
+      status?: OrderStatus;
+      limit?: number;
+    } | undefined),
+  );
+  ipcMain.handle('orders:countRecent', (_event, rawOpts?: unknown) =>
+    countRecentOrders(db, parseIpc(countRecentOrdersOptionsSchema, rawOpts)),
   );
 
-  ipcMain.handle('orders:saveOpen', async (_event, input: SaveOpenOrderInputDto) => {
+  ipcMain.handle('orders:saveOpen', async (_event, rawInput: unknown) => {
+    const input = parseIpc(saveOpenOrderSchema, rawInput) as SaveOpenOrderInputDto;
     const beforeMaxKotId = input.orderId
       ? ((
           db.prepare(`SELECT COALESCE(MAX(id), 0) AS maxId FROM kots WHERE order_id = ?`).get(input.orderId) as {
@@ -350,21 +429,34 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
 
   ipcMain.handle(
     'orders:moveOrMergeTable',
-    (_event, fromOrderId: number, targetTableNumber: string, staffId: number) =>
-      moveOrMergeTable(db, fromOrderId, targetTableNumber, staffId),
+    (_event, rawFromOrderId: unknown, rawTargetTableNumber: unknown, rawStaffId: unknown) => {
+      const fromOrderId = parseIpc(positiveIntSchema, rawFromOrderId);
+      if (typeof rawTargetTableNumber !== 'string' || rawTargetTableNumber.length < 1 || rawTargetTableNumber.length > 16) {
+        throw new Error('INVALID_IPC_PAYLOAD: invalid target table number');
+      }
+      const staffId = parseIpc(positiveIntSchema, rawStaffId);
+      return moveOrMergeTable(db, fromOrderId, rawTargetTableNumber, staffId);
+    },
   );
 
   ipcMain.handle(
     'orders:cancelKotItem',
     async (
       _event,
-      orderId: number,
-      orderItemId: number,
-      newQty: number,
-      reason: string,
-      ownerPin: string,
+      rawOrderId: unknown,
+      rawOrderItemId: unknown,
+      rawNewQty: unknown,
+      rawReason: unknown,
+      rawOwnerPin: unknown,
     ) => {
-      const { order, cancelKot } = cancelKotItem(db, orderId, orderItemId, newQty, reason, ownerPin);
+      const orderId = parseIpc(positiveIntSchema, rawOrderId);
+      const orderItemId = parseIpc(positiveIntSchema, rawOrderItemId);
+      const newQty = parseIpc(nonNegIntSchema, rawNewQty);
+      if (typeof rawReason !== 'string' || rawReason.length > 500) {
+        throw new Error('INVALID_IPC_PAYLOAD: invalid cancel reason');
+      }
+      const ownerPin = parseIpc(pinArgSchema, rawOwnerPin);
+      const { order, cancelKot } = cancelKotItem(db, orderId, orderItemId, newQty, rawReason, ownerPin);
       const settings = getRestaurantSettings(db);
       const buf = formatKotEscPos(cancelKot, order, settings);
       dispatchBackgroundPrintJobs(settings, [
@@ -374,7 +466,8 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     },
   );
 
-  ipcMain.handle('orders:settle', async (_event, input: SettleOrderInputDto) => {
+  ipcMain.handle('orders:settle', async (_event, rawInput: unknown) => {
+    const input = parseIpc(settleOrderSchema, rawInput) as SettleOrderInputDto;
     const beforeMaxKotId = input.orderId
       ? ((
           db.prepare(`SELECT COALESCE(MAX(id), 0) AS maxId FROM kots WHERE order_id = ?`).get(input.orderId) as {
@@ -427,8 +520,16 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
 
   ipcMain.handle(
     'orders:voidWithCreditNote',
-    async (_event, orderId: number, reason: string, restoreStock: boolean, ownerPin: string) => {
-      const { order, creditNote } = voidOrderWithCreditNote(db, orderId, reason, restoreStock, ownerPin);
+    async (_event, rawOrderId: unknown, rawReason: unknown, rawRestoreStock: unknown, rawOwnerPin: unknown) => {
+      const orderId = parseIpc(positiveIntSchema, rawOrderId);
+      if (typeof rawReason !== 'string' || rawReason.length > 500) {
+        throw new Error('INVALID_IPC_PAYLOAD: invalid void reason');
+      }
+      if (typeof rawRestoreStock !== 'boolean') {
+        throw new Error('INVALID_IPC_PAYLOAD: restoreStock must be boolean');
+      }
+      const ownerPin = parseIpc(pinArgSchema, rawOwnerPin);
+      const { order, creditNote } = voidOrderWithCreditNote(db, orderId, rawReason, rawRestoreStock, ownerPin);
       const settings = getRestaurantSettings(db);
       const cnBuf = formatCreditNoteEscPos(creditNote, order, settings);
       dispatchBackgroundPrintJobs(settings, [
@@ -438,25 +539,30 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     },
   );
 
-  ipcMain.handle('orders:resetForLaunchDay', (_event, ownerPin: string) => {
-    resetTestOrdersForLaunchDay(db, ownerPin);
+  ipcMain.handle('orders:resetForLaunchDay', (_event, rawOwnerPin: unknown) => {
+    resetTestOrdersForLaunchDay(db, parseIpc(pinArgSchema, rawOwnerPin));
   });
 
   // Customers & Settings
-  ipcMain.handle('customers:lookupByPhone', (_event, phone: string) =>
-    lookupCustomerByPhone(db, phone),
-  );
+  ipcMain.handle('customers:lookupByPhone', (_event, rawPhone: unknown) => {
+    if (typeof rawPhone !== 'string' || rawPhone.length > 32) {
+      throw new Error('INVALID_IPC_PAYLOAD: invalid phone');
+    }
+    return lookupCustomerByPhone(db, rawPhone);
+  });
   ipcMain.handle('settings:get', () => ({
     ...getRestaurantSettings(db),
     relay_secret: '',
   }));
-  ipcMain.handle('settings:getOwner', (_event, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
+  ipcMain.handle('settings:getOwner', (_event, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
     return getRestaurantSettings(db);
   });
   ipcMain.handle(
     'settings:update',
-    (_event, patch: Partial<Record<keyof RestaurantSettings, string>>, ownerPin: string) => {
+    (_event, rawPatch: unknown, rawOwnerPin: unknown) => {
+      const patch = parseIpc(settingsPatchSchema, rawPatch) as Partial<Record<keyof RestaurantSettings, string>>;
+      const ownerPin = parseIpc(pinArgSchema, rawOwnerPin);
       const updated = updateRestaurantSettings(db, patch, ownerPin);
       logoCache.clear();
       return {
@@ -467,36 +573,42 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   );
 
   // Inventory
-  ipcMain.handle('inventory:getSummary', (_event, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
+  ipcMain.handle('inventory:getSummary', (_event, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
     return getInventorySummary(db);
   });
-  ipcMain.handle('inventory:recordMovement', (_event, input: RecordStockMovementInput) =>
-    recordStockMovement(db, input),
+  ipcMain.handle('inventory:recordMovement', (_event, rawInput: unknown) =>
+    recordStockMovement(db, parseIpc(recordStockMovementSchema, rawInput) as RecordStockMovementInput),
   );
-  ipcMain.handle('inventory:upsertItem', (_event, input: UpsertInventoryItemInput) =>
-    upsertInventoryItem(db, input),
+  ipcMain.handle('inventory:upsertItem', (_event, rawInput: unknown) =>
+    upsertInventoryItem(db, parseIpc(upsertInventoryItemSchema, rawInput) as UpsertInventoryItemInput),
   );
 
   // Reports & Backup
-  ipcMain.handle('reports:getDaily', (_event, businessDate: string, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
-    return getDailyReport(db, businessDate);
+  ipcMain.handle('reports:getDaily', (_event, rawBusinessDate: unknown, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
+    return getDailyReport(db, parseIpc(businessDateSchema, rawBusinessDate));
   });
-  ipcMain.handle('reports:getMonthly', (_event, yearMonth: string, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
-    return getMonthlyReport(db, yearMonth);
+  ipcMain.handle('reports:getMonthly', (_event, rawYearMonth: unknown, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
+    return getMonthlyReport(db, parseIpc(yearMonthSchema, rawYearMonth));
   });
   ipcMain.handle(
     'reports:exportCsv',
     async (
       _event,
-      periodType: 'DAILY' | 'MONTHLY',
-      periodValue: string,
-      ownerPin: string,
-      saveWithDialog = true,
+      rawPeriodType: unknown,
+      rawPeriodValue: unknown,
+      rawOwnerPin: unknown,
+      rawSaveWithDialog: unknown = true,
     ) => {
-      requireOwnerAuth(ownerPin);
+      requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
+      const periodType = parseIpc(reportPeriodTypeSchema, rawPeriodType);
+      const periodValue = parseIpc(reportPeriodValueSchema, rawPeriodValue);
+      const saveWithDialog = rawSaveWithDialog === undefined ? true : Boolean(rawSaveWithDialog);
+      if (typeof rawSaveWithDialog !== 'undefined' && typeof rawSaveWithDialog !== 'boolean') {
+        throw new Error('INVALID_IPC_PAYLOAD: saveWithDialog must be boolean');
+      }
       const report =
         periodType === 'DAILY'
           ? getDailyReport(db, periodValue)
@@ -526,25 +638,34 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
 
   ipcMain.handle(
     'backup:runNow',
-    async (_event, ownerPin: string, backupDir?: string, retentionDays?: number) => {
-      requireOwnerAuth(ownerPin);
+    async (_event, rawOwnerPin: unknown, rawBackupDir?: unknown, rawRetentionDays?: unknown) => {
+      requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
+      if (rawBackupDir !== undefined && (typeof rawBackupDir !== 'string' || rawBackupDir.length > 1024)) {
+        throw new Error('INVALID_IPC_PAYLOAD: invalid backupDir');
+      }
+      const retentionDays =
+        rawRetentionDays === undefined ? undefined : parseIpc(positiveIntSchema, rawRetentionDays);
       const settings = getRestaurantSettings(db);
-      const requestedDir = backupDir !== undefined ? backupDir.trim() : settings.backup_dir.trim();
+      const requestedDir = rawBackupDir !== undefined ? rawBackupDir.trim() : settings.backup_dir.trim();
       const targetDir = requestedDir || options.defaultBackupDir || '';
       const retention = retentionDays ?? settings.backup_retention_days;
       return runBackupNow(db, targetDir, retention);
     },
   );
-  ipcMain.handle('backup:getStatus', (_event, ownerPin: string, backupDir?: string) => {
-    requireOwnerAuth(ownerPin);
+  ipcMain.handle('backup:getStatus', (_event, rawOwnerPin: unknown, rawBackupDir?: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
+    if (rawBackupDir !== undefined && (typeof rawBackupDir !== 'string' || rawBackupDir.length > 1024)) {
+      throw new Error('INVALID_IPC_PAYLOAD: invalid backupDir');
+    }
     const settings = getRestaurantSettings(db);
-    const requestedDir = backupDir !== undefined ? backupDir.trim() : settings.backup_dir.trim();
+    const requestedDir = rawBackupDir !== undefined ? rawBackupDir.trim() : settings.backup_dir.trim();
     const targetDir = requestedDir || options.defaultBackupDir || '';
     return getBackupStatus(targetDir);
   });
 
   // Printing utilities
-  ipcMain.handle('print:proforma', async (_event, orderId: number) => {
+  ipcMain.handle('print:proforma', async (_event, rawOrderId: unknown) => {
+    const orderId = parseIpc(positiveIntSchema, rawOrderId);
     const order = getOrderById(db, orderId);
     if (!order) throw new Error(`ORDER_NOT_FOUND: ${orderId}`);
     const settings = getRestaurantSettings(db);
@@ -555,7 +676,8 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     return [await enqueueEscPos(settings, `Proforma #${order.id}`, buf)];
   });
 
-  ipcMain.handle('print:reprintBill', async (_event, orderId: number) => {
+  ipcMain.handle('print:reprintBill', async (_event, rawOrderId: unknown) => {
+    const orderId = parseIpc(positiveIntSchema, rawOrderId);
     const order = getOrderById(db, orderId);
     if (!order) throw new Error(`ORDER_NOT_FOUND: ${orderId}`);
     if ((order.status !== 'SETTLED' && order.status !== 'VOIDED') || !order.invoice_number) {
@@ -569,7 +691,9 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     return [await enqueueEscPos(settings, `Duplicate Bill ${order.invoice_number}`, buf)];
   });
 
-  ipcMain.handle('print:reprintKot', async (_event, orderId: number, kotId: number) => {
+  ipcMain.handle('print:reprintKot', async (_event, rawOrderId: unknown, rawKotId: unknown) => {
+    const orderId = parseIpc(positiveIntSchema, rawOrderId);
+    const kotId = parseIpc(positiveIntSchema, rawKotId);
     const order = getOrderById(db, orderId);
     if (!order) throw new Error(`ORDER_NOT_FOUND: ${orderId}`);
     const kot = db.prepare(`SELECT * FROM kots WHERE id = ? AND order_id = ?`).get(kotId, orderId) as
@@ -581,7 +705,8 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     return [await enqueueEscPos(settings, `Duplicate KOT #${kot.kot_number_daily}`, buf)];
   });
 
-  ipcMain.handle('print:reprintCreditNote', async (_event, orderId: number) => {
+  ipcMain.handle('print:reprintCreditNote', async (_event, rawOrderId: unknown) => {
+    const orderId = parseIpc(positiveIntSchema, rawOrderId);
     const order = getOrderById(db, orderId);
     if (!order) throw new Error(`ORDER_NOT_FOUND: ${orderId}`);
     const cnRow = db
@@ -598,28 +723,26 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     return [await enqueueEscPos(settings, `Credit Note ${cnRow.credit_note_number}`, buf)];
   });
 
-  ipcMain.handle('print:dailyZReport', async (_event, businessDate: string, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
+  ipcMain.handle('print:dailyZReport', async (_event, rawBusinessDate: unknown, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
+    const businessDate = parseIpc(businessDateSchema, rawBusinessDate);
     const report = getDailyReport(db, businessDate);
     const settings = getRestaurantSettings(db);
     const buf = formatDailyZReportEscPos(report, settings);
     return [await enqueueEscPos(settings, `Z-Report ${businessDate}`, buf)];
   });
 
-  ipcMain.handle('print:getPrinterStatus', async (_event, printerName?: string) => {
+  ipcMain.handle('print:getPrinterStatus', async (_event, rawPrinterName?: unknown) => {
+    if (rawPrinterName !== undefined && (typeof rawPrinterName !== 'string' || rawPrinterName.length > 256)) {
+      throw new Error('INVALID_IPC_PAYLOAD: invalid printerName');
+    }
     const settings = getRestaurantSettings(db);
-    const targetName = (printerName ?? settings.printer_name).trim() || 'ATPOS HL-300';
+    const targetName = (rawPrinterName ?? settings.printer_name).trim() || 'ATPOS HL-300';
     return getWindowsPrinterStatus(targetName, { virtualPreview: options.virtualPreview });
   });
 
-  ipcMain.handle(
-    'print:testPrint',
-    async (
-      _event,
-      printerNameOrOverrides?:
-        | string
-        | { printerName?: string; currencySymbol?: string; logoPath?: string },
-    ) => {
+  ipcMain.handle('print:testPrint', async (_event, rawPrinterNameOrOverrides?: unknown) => {
+    const printerNameOrOverrides = parseIpc(testPrintInputSchema, rawPrinterNameOrOverrides);
       const savedSettings = getRestaurantSettings(db);
       const overrides =
         typeof printerNameOrOverrides === 'string'
@@ -755,24 +878,38 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   },
   );
 
-  ipcMain.handle('print:retry', async (_event, rawBase64: string, label: string) => {
-    const settings = getRestaurantSettings(db);
+  ipcMain.handle('print:retry', async (_event, rawBase64Input: unknown, rawLabel: unknown) => {
+    if (!activeSession) {
+      throw new Error('UNAUTHORIZED_STAFF');
+    }
+    const rawBase64 = parseIpc(retryPrintBase64Schema, rawBase64Input);
     const buf = Buffer.from(rawBase64, 'base64');
-    return enqueueEscPos(settings, label, buf);
+    if (buf.length < 2 || buf.length > MAX_PRINT_RETRY_BYTES || buf[0] !== 0x1b || buf[1] !== 0x40) {
+      throw new Error('INVALID_PRINT_PAYLOAD');
+    }
+    const labelStr = typeof rawLabel === 'string' ? rawLabel : '';
+    const safeLabel =
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: strip control chars from spooler job labels
+      labelStr.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 120) || 'Print Retry';
+    const settings = getRestaurantSettings(db);
+    return enqueueEscPos(settings, safeLabel, buf);
   });
 
-  ipcMain.handle('whatsapp:retry', (_event, outboxId: number) => {
-    const updated = retryOutboxItem(db, outboxId);
+  ipcMain.handle('whatsapp:retry', (_event, rawOutboxId: unknown) => {
+    const updated = retryOutboxItem(db, parseIpc(positiveIntSchema, rawOutboxId));
     options.triggerWhatsappWorker?.();
     return updated;
   });
 
   // Native Electron File/Folder Pickers
-  ipcMain.handle('dialog:selectFolder', async (_event, defaultPath?: string) => {
+  ipcMain.handle('dialog:selectFolder', async (_event, rawDefaultPath?: unknown) => {
+    if (rawDefaultPath !== undefined && (typeof rawDefaultPath !== 'string' || rawDefaultPath.length > 1024)) {
+      throw new Error('INVALID_IPC_PAYLOAD: invalid defaultPath');
+    }
     const win = getWindow();
     const opts: Electron.OpenDialogOptions = {
       properties: ['openDirectory', 'createDirectory'],
-      defaultPath: defaultPath || undefined,
+      defaultPath: rawDefaultPath || undefined,
     };
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) {
@@ -781,9 +918,8 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     return res.filePaths[0];
   });
 
-  ipcMain.handle(
-    'dialog:selectFile',
-    async (_event, filters?: Array<{ name: string; extensions: string[] }>) => {
+  ipcMain.handle('dialog:selectFile', async (_event, rawFilters?: unknown) => {
+    const filters = parseIpc(fileDialogFiltersSchema, rawFilters);
       const win = getWindow();
       const opts: Electron.OpenDialogOptions = {
         properties: ['openFile'],
@@ -812,18 +948,18 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     },
   );
 
-  ipcMain.handle('updates:getStatus', (_event, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
+  ipcMain.handle('updates:getStatus', (_event, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
     return updateService.getStatus();
   });
 
-  ipcMain.handle('updates:check', async (_event, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
+  ipcMain.handle('updates:check', async (_event, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
     return updateService.checkNow();
   });
 
-  ipcMain.handle('updates:install', (_event, ownerPin: string) => {
-    requireOwnerAuth(ownerPin);
+  ipcMain.handle('updates:install', (_event, rawOwnerPin: unknown) => {
+    requireOwnerAuth(parseIpc(pinArgSchema, rawOwnerPin));
     return updateService.installNow();
   });
 }

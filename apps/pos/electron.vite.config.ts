@@ -26,6 +26,7 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin({ exclude: ['@retro/shared'] }), copySchemaSqlPlugin()],
     resolve: {
       alias: {
+        '@retro/shared/ipcSchemas': path.resolve(__dirname, '../../packages/shared/src/ipcSchemas.ts'),
         '@retro/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
       },
     },
@@ -34,6 +35,7 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin({ exclude: ['@retro/shared'] })],
     resolve: {
       alias: {
+        '@retro/shared/ipcSchemas': path.resolve(__dirname, '../../packages/shared/src/ipcSchemas.ts'),
         '@retro/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
       },
     },
@@ -45,6 +47,7 @@ export default defineConfig({
     },
     resolve: {
       alias: {
+        '@retro/shared/ipcSchemas': path.resolve(__dirname, '../../packages/shared/src/ipcSchemas.ts'),
         '@retro/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
       },
     },

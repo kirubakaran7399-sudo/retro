@@ -209,6 +209,7 @@ export interface UpsertAddonInputDto {
 export interface PosApi {
   verifyPin(pin: string): Promise<StaffSession | null>;
   verifyOwnerPin(pin: string): Promise<StaffUser | null>;
+  lock?(): Promise<void>;
   updateStaffPin(targetStaffId: number, newPin: string, ownerPin: string): Promise<void>;
   listStaff(ownerPin: string): Promise<StaffUser[]>;
 
