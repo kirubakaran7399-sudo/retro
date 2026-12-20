@@ -1175,4 +1175,80 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       db.close();
     }
   });
+
+  it('Bug #12: enforces unique OPEN table_number via partial SQLite index and safely migrates legacy duplicates', () => {
+    const dbPath = createTempDbPath();
+    const raw = new Database(dbPath);
+    try {
+      raw.exec(`
+        CREATE TABLE staff_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, role TEXT NOT NULL, pin_hash TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '');
+        INSERT INTO staff_users (name, role, pin_hash) VALUES ('Cashier', 'CASHIER', 'h');
+        CREATE TABLE orders (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          channel TEXT NOT NULL,
+          order_mode TEXT NOT NULL,
+          table_number TEXT,
+          external_aggregator_id TEXT,
+          status TEXT NOT NULL,
+          gst_liability TEXT NOT NULL,
+          business_date TEXT NOT NULL,
+          daily_token INTEGER,
+          invoice_number TEXT UNIQUE,
+          fy_code TEXT NOT NULL,
+          customer_id INTEGER,
+          subtotal_paise INTEGER NOT NULL DEFAULT 0,
+          packaging_paise INTEGER NOT NULL DEFAULT 0,
+          discount_paise INTEGER NOT NULL DEFAULT 0,
+          discount_approved_by_staff_id INTEGER,
+          taxable_paise INTEGER NOT NULL DEFAULT 0,
+          cgst_paise INTEGER NOT NULL DEFAULT 0,
+          sgst_paise INTEGER NOT NULL DEFAULT 0,
+          round_off_paise INTEGER NOT NULL DEFAULT 0,
+          total_paise INTEGER NOT NULL DEFAULT 0,
+          created_by_staff_id INTEGER NOT NULL,
+          settled_by_staff_id INTEGER,
+          created_at TEXT NOT NULL DEFAULT '',
+          settled_at TEXT
+        );
+        INSERT INTO orders (channel, order_mode, table_number, status, gst_liability, business_date, fy_code, created_by_staff_id)
+        VALUES ('DINE_IN', 'TABLE_TAB', 'T4', 'OPEN', 'RESTAURANT_5PCT', '2026-12-20', '26-27', 1),
+               ('DINE_IN', 'TABLE_TAB', 'T4', 'OPEN', 'RESTAURANT_5PCT', '2026-12-20', '26-27', 1);
+      `);
+    } finally {
+      raw.close();
+    }
+
+    const db = openDatabase(dbPath);
+    try {
+      const rows = db.prepare(`SELECT id, table_number, status FROM orders ORDER BY id ASC`).all() as Array<{
+        id: number;
+        table_number: string | null;
+        status: string;
+      }>;
+      expect(rows).toHaveLength(2);
+      expect(rows[0].table_number).toBeNull();
+      expect(rows[0].status).toBe('OPEN');
+      expect(rows[1].table_number).toBe('T4');
+      expect(rows[1].status).toBe('OPEN');
+
+      // Direct second OPEN insert on T4 must fail with SQLITE_CONSTRAINT_UNIQUE
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO orders (channel, order_mode, table_number, status, gst_liability, business_date, fy_code, created_by_staff_id)
+             VALUES ('DINE_IN', 'TABLE_TAB', 'T4', 'OPEN', 'RESTAURANT_5PCT', '2026-12-20', '26-27', 1)`,
+          )
+          .run(),
+      ).toThrow(/UNIQUE/i);
+
+      // SETTLED order on T4 or another OPEN order with NULL table_number must succeed
+      db.prepare(
+        `INSERT INTO orders (channel, order_mode, table_number, status, gst_liability, business_date, fy_code, created_by_staff_id)
+         VALUES ('DINE_IN', 'TABLE_TAB', 'T4', 'SETTLED', 'RESTAURANT_5PCT', '2026-12-20', '26-27', 1),
+                ('TAKEAWAY', 'COUNTER_PAY', NULL, 'OPEN', 'RESTAURANT_5PCT', '2026-12-20', '26-27', 1)`,
+      ).run();
+    } finally {
+      db.close();
+    }
+  });
 });

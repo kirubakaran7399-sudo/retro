@@ -110,6 +110,9 @@ function runIdempotentMigrations(db: Database.Database): void {
           CREATE INDEX IF NOT EXISTS idx_orders_business_date_status ON orders(business_date, status);
           CREATE INDEX IF NOT EXISTS idx_orders_channel ON orders(channel);
           CREATE INDEX IF NOT EXISTS idx_orders_table_status ON orders(table_number, status);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_open_table_unique
+            ON orders(table_number)
+            WHERE status = 'OPEN' AND table_number IS NOT NULL;
         `);
       }
 
@@ -147,6 +150,28 @@ function runIdempotentMigrations(db: Database.Database): void {
  * Opens a SQLite database in WAL mode with foreign keys enabled and busy_timeout = 5000ms,
  * and idempotently applies the 18-table POS schema.
  */
+function dedupeOpenTableOrders(db: Database.Database): void {
+  const hasOrders = db
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orders'`)
+    .get();
+  if (!hasOrders) return;
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE orders
+       SET table_number = NULL
+       WHERE status = 'OPEN'
+         AND table_number IS NOT NULL
+         AND id NOT IN (
+           SELECT MAX(id)
+           FROM orders
+           WHERE status = 'OPEN' AND table_number IS NOT NULL
+           GROUP BY table_number
+         )`,
+    ).run();
+  });
+  tx.immediate();
+}
+
 export function openDatabase(dbPath: string): Database.Database {
   if (dbPath !== ':memory:') {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -157,6 +182,7 @@ export function openDatabase(dbPath: string): Database.Database {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
 
+  dedupeOpenTableOrders(db);
   const schemaSql = fs.readFileSync(resolveSchemaSqlPath(), 'utf-8');
   db.exec(schemaSql);
   runIdempotentMigrations(db);

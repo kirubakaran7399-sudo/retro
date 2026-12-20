@@ -214,6 +214,9 @@ CREATE TABLE IF NOT EXISTS counters (
 CREATE INDEX IF NOT EXISTS idx_orders_business_date_status ON orders(business_date, status);
 CREATE INDEX IF NOT EXISTS idx_orders_channel ON orders(channel);
 CREATE INDEX IF NOT EXISTS idx_orders_table_status ON orders(table_number, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_open_table_unique
+  ON orders(table_number)
+  WHERE status = 'OPEN' AND table_number IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_whatsapp_outbox_status_retry ON whatsapp_outbox(status, next_retry_at);
 CREATE INDEX IF NOT EXISTS idx_menu_items_category ON menu_items(category_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_menu_items_category_name_nocase ON menu_items(category_id, LOWER(TRIM(name)));
