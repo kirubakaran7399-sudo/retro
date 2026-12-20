@@ -7,9 +7,17 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm --workspace=@retro/shared test && npm --workspace=@retro/pos test && npm --workspace=@retro/relay test && npm --workspace=@retro/mcp test"
+    "test": "npm --workspace=@retro/shared test && npm --workspace=@retro/pos test && npm --workspace=@retro/relay test && npm --workspace=@retro/mcp test",
+    "lint": "biome check .",
+    "typecheck": "npx tsc -p packages/shared/tsconfig.json --noEmit && npx tsc -p apps/pos/tsconfig.json --noEmit && npx tsc -p apps/mcp/tsconfig.json --noEmit && npx tsc -p apps/relay/tsconfig.json --noEmit",
+    "test:unit": "npm test",
+    "build:pos": "npm --workspace=@retro/pos run build",
+    "test:e2e": "npm --workspace=@retro/pos exec playwright test",
+    "verify": "npm run lint && npm run typecheck && npm run test:unit && npm run build:pos && npm run test:e2e"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "knip": "6.57.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
   }
