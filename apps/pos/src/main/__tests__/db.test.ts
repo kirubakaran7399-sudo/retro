@@ -1108,4 +1108,71 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       db.close();
     }
   });
+
+  it('Bug #7: restricts getMenuPhotoDataUrl data: URLs to allowed base64 image MIME types', () => {
+    const photosDir = path.dirname(createTempDbPath());
+    expect(getMenuPhotoDataUrl('data:image/png;base64,iVBORw0KGgo=', photosDir)).toBe(
+      'data:image/png;base64,iVBORw0KGgo=',
+    );
+    expect(getMenuPhotoDataUrl('data:image/jpeg;base64,/9j/4AAQ', photosDir)).toBe(
+      'data:image/jpeg;base64,/9j/4AAQ',
+    );
+    expect(getMenuPhotoDataUrl('data:image/svg+xml;base64,PHN2Zz4=', photosDir)).toBeNull();
+    expect(getMenuPhotoDataUrl('data:text/html;base64,PHNjcmlwdD4=', photosDir)).toBeNull();
+    expect(getMenuPhotoDataUrl('data:image/png,<script>alert(1)</script>', photosDir)).toBeNull();
+  });
+
+  it('Bug #13: validates fssai_license, currency_symbol, relay_url, and backup_dir in updateRestaurantSettings', () => {
+    const dir = path.dirname(createTempDbPath());
+    const db = openDatabase(path.join(dir, 'settings-val.sqlite'));
+    try {
+      seedDefaultsIfEmpty(db);
+      expect(() => updateRestaurantSettings(db, { fssai_license: '12345' }, '1234')).toThrow(
+        'INVALID_FSSAI_LICENSE',
+      );
+      expect(() => updateRestaurantSettings(db, { currency_symbol: '€' }, '1234')).toThrow(
+        'INVALID_CURRENCY_SYMBOL',
+      );
+      expect(() => updateRestaurantSettings(db, { relay_url: 'ftp://bad.example' }, '1234')).toThrow(
+        'INVALID_RELAY_URL',
+      );
+      expect(() => updateRestaurantSettings(db, { relay_url: 'not-a-url' }, '1234')).toThrow(
+        'INVALID_RELAY_URL',
+      );
+
+      const fileNotDir = path.join(dir, 'not-a-dir.txt');
+      fs.writeFileSync(fileNotDir, 'x');
+      expect(() => updateRestaurantSettings(db, { backup_dir: fileNotDir }, '1234')).toThrow(
+        'INVALID_BACKUP_DIR',
+      );
+
+      const backupDir = path.join(dir, 'valid-backups');
+      const updated = updateRestaurantSettings(
+        db,
+        {
+          fssai_license: '11524001000123',
+          currency_symbol: '₹',
+          relay_url: 'http://localhost:8787',
+          backup_dir: backupDir,
+          gst_enabled: 'false',
+          printer_width_mm: '58',
+        },
+        '1234',
+      );
+      expect(updated.fssai_license).toBe('11524001000123');
+      expect(updated.currency_symbol).toBe('₹');
+      expect(updated.relay_url).toBe('http://localhost:8787');
+      expect(updated.backup_dir).toBe(backupDir);
+      expect(updated.gst_enabled).toBe(false);
+      expect(updated.printer_width_mm).toBe(58);
+      expect(() => updateRestaurantSettings(db, { gst_enabled: 'maybe' }, '1234')).toThrow(
+        'INVALID_GST_ENABLED',
+      );
+      expect(() => updateRestaurantSettings(db, { printer_width_mm: '72' }, '1234')).toThrow(
+        'INVALID_PRINTER_WIDTH',
+      );
+    } finally {
+      db.close();
+    }
+  });
 });

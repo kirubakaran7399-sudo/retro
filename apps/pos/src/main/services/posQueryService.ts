@@ -190,6 +190,54 @@ export function updateRestaurantSettings(
       }
       normalizedValues.printer_width_mm = rawWidth;
     }
+    if (patch.fssai_license !== undefined) {
+      const trimmed = String(patch.fssai_license).trim();
+      if (trimmed && !/^\d{14}$/.test(trimmed)) {
+        throw new Error('INVALID_FSSAI_LICENSE');
+      }
+      normalizedValues.fssai_license = trimmed;
+    }
+    if (patch.currency_symbol !== undefined) {
+      const trimmed = String(patch.currency_symbol).trim();
+      if (trimmed !== 'Rs.' && trimmed !== '₹') {
+        throw new Error('INVALID_CURRENCY_SYMBOL');
+      }
+      normalizedValues.currency_symbol = trimmed;
+    }
+    if (patch.relay_url !== undefined) {
+      const trimmed = String(patch.relay_url).trim();
+      if (trimmed) {
+        let parsed: URL;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          throw new Error('INVALID_RELAY_URL');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new Error('INVALID_RELAY_URL');
+        }
+      }
+      normalizedValues.relay_url = trimmed;
+    }
+    if (patch.backup_dir !== undefined) {
+      const trimmed = String(patch.backup_dir).trim();
+      if (trimmed) {
+        const resolved = path.resolve(trimmed);
+        const probePath = path.join(resolved, `.retro-write-test-${process.pid}-${Date.now()}`);
+        try {
+          fs.mkdirSync(resolved, { recursive: true });
+          fs.writeFileSync(probePath, '');
+        } catch {
+          throw new Error('INVALID_BACKUP_DIR');
+        }
+        try {
+          fs.unlinkSync(probePath);
+        } catch {
+          // Best-effort cleanup in case cloud sync holds the empty probe momentarily
+        }
+      }
+      normalizedValues.backup_dir = trimmed;
+    }
     if (patch.logo_path !== undefined) {
       const trimmedLogo = String(patch.logo_path).trim();
       if (trimmedLogo) {
@@ -885,10 +933,16 @@ export function removeMenuItemPhoto(
   return mapMenuItemRow(updated);
 }
 
+const ALLOWED_DATA_URL_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=\s]+$/i;
+const MAX_DATA_URL_CHARS = Math.ceil((MAX_UPLOAD_PHOTO_BYTES * 4) / 3) + 64;
+
 export function getMenuPhotoDataUrl(photoPath: string, photosDir: string): string | null {
   const trimmed = photoPath.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('data:')) return trimmed;
+  if (trimmed.startsWith('data:')) {
+    if (trimmed.length > MAX_DATA_URL_CHARS) return null;
+    return ALLOWED_DATA_URL_IMAGE_RE.test(trimmed) ? trimmed : null;
+  }
 
   const prefix = 'retro-media://menu-photos/';
   let fileName: string;
