@@ -3,6 +3,55 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 
 const BACKUP_FILE_PATTERN = /^retro-pos-.*\.sqlite$/;
+const TRANSIENT_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+
+async function retryOnTransientLock<T>(
+  fn: () => T,
+  maxRetries = 4,
+  baseDelayMs = 50,
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return fn();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (attempt < maxRetries && code && TRANSIENT_LOCK_CODES.has(code)) {
+        await new Promise((resolve) => setTimeout(resolve, baseDelayMs * 2 ** attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+/**
+ * Checks whether a non-empty backup snapshot exists for the given local calendar date.
+ */
+export function hasBackupForToday(backupDir: string, date = new Date()): boolean {
+  const trimmed = backupDir.trim();
+  if (!trimmed || !fs.existsSync(trimmed)) {
+    return false;
+  }
+  const yyyy = String(date.getFullYear());
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const prefix = `retro-pos-${yyyy}${mm}${dd}-`;
+  try {
+    return fs.readdirSync(trimmed).some((name) => {
+      if (!name.startsWith(prefix) || !name.endsWith('.sqlite')) {
+        return false;
+      }
+      try {
+        const stat = fs.statSync(path.join(trimmed, name));
+        return stat.isFile() && stat.size > 0;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
 
 function formatBackupTimestamp(date: Date): string {
   const yyyy = String(date.getFullYear());
@@ -48,9 +97,13 @@ export async function runBackupNow(
   const tmpPath = `${targetPath}.tmp`;
   try {
     await db.backup(tmpPath);
-    fs.renameSync(tmpPath, targetPath);
+    await retryOnTransientLock(() => fs.renameSync(tmpPath, targetPath));
   } catch (err) {
-    fs.rmSync(tmpPath, { force: true });
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Preserve the original backup failure if temp cleanup hits a cloud-sync lock
+    }
     throw err;
   }
 
@@ -61,7 +114,11 @@ export async function runBackupNow(
     .sort((a, b) => b.localeCompare(a));
 
   for (const staleFile of backupFiles.slice(keepCount)) {
-    fs.unlinkSync(path.join(resolvedDir, staleFile));
+    try {
+      await retryOnTransientLock(() => fs.unlinkSync(path.join(resolvedDir, staleFile)));
+    } catch {
+      // Do not fail a committed snapshot if a cloud sync client still holds an old backup open
+    }
   }
 
   return targetPath;
@@ -109,7 +166,7 @@ export function getBackupStatus(backupDir: string): BackupStatus {
     const fullPath = path.join(resolvedDir, name);
     try {
       const stat = fs.statSync(fullPath);
-      if (!stat.isFile()) continue;
+      if (!stat.isFile() || stat.size <= 0) continue;
       validCount += 1;
       if (!newestPath) {
         newestPath = fullPath;

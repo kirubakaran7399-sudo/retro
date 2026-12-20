@@ -5,7 +5,7 @@ import type Database from 'better-sqlite3';
 import { openDatabase } from './db/connection';
 import { seedDefaultsIfEmpty } from './db/seed';
 import { registerIpcHandlers, unregisterIpcHandlers } from './ipc/handlers';
-import { runBackupNow } from './services/backupService';
+import { hasBackupForToday, runBackupNow } from './services/backupService';
 import { getRestaurantSettings } from './services/posQueryService';
 import { createAppUpdateService, type AppUpdateService } from './services/updateService';
 import { startWhatsappWorker, type WhatsappWorkerHandle } from './services/whatsappService';
@@ -17,26 +17,6 @@ let backupTimer: ReturnType<typeof setInterval> | null = null;
 let initialBackupTimer: ReturnType<typeof setTimeout> | null = null;
 let whatsappWorker: WhatsappWorkerHandle | null = null;
 let updateService: AppUpdateService | null = null;
-
-function todayStamp(): string {
-  const now = new Date();
-  const yyyy = String(now.getFullYear());
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}${mm}${dd}`;
-}
-
-function hasBackupForToday(backupDir: string): boolean {
-  if (!fs.existsSync(backupDir)) {
-    return false;
-  }
-  const prefix = `retro-pos-${todayStamp()}-`;
-  try {
-    return fs.readdirSync(backupDir).some((name) => name.startsWith(prefix) && name.endsWith('.sqlite'));
-  } catch {
-    return false;
-  }
-}
 
 async function maybeRunScheduledDailyBackup(database: Database.Database, defaultBackupDir: string): Promise<void> {
   try {

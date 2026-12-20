@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openDatabase } from '../db/connection';
 import { seedDefaultsIfEmpty } from '../db/seed';
-import { getBackupStatus, runBackupNow } from '../services/backupService';
+import { getBackupStatus, hasBackupForToday, runBackupNow } from '../services/backupService';
 import {
   getInventorySummary,
   recordStockMovement,
@@ -629,6 +629,70 @@ describe('backupService', () => {
       } finally {
         snapDb.close();
       }
+    } finally {
+      db.close();
+    }
+  });
+
+  it('ignores 0-byte backups in hasBackupForToday and getBackupStatus', () => {
+    const { db, dir } = setupDb();
+    try {
+      const backupDir = path.join(dir, 'backups');
+      fs.mkdirSync(backupDir, { recursive: true });
+      const date = new Date(2026, 11, 20, 10, 0, 0);
+      const emptyToday = path.join(backupDir, 'retro-pos-20261220-000000-000.sqlite');
+      fs.writeFileSync(emptyToday, Buffer.alloc(0));
+
+      expect(hasBackupForToday(backupDir, date)).toBe(false);
+      expect(getBackupStatus(backupDir)).toEqual({ lastBackupAt: null, lastBackupPath: null, count: 0 });
+
+      const validToday = path.join(backupDir, 'retro-pos-20261220-010000-000.sqlite');
+      fs.writeFileSync(validToday, Buffer.from('sqlite-bytes'));
+
+      expect(hasBackupForToday(backupDir, date)).toBe(true);
+      expect(getBackupStatus(backupDir).count).toBe(1);
+      expect(getBackupStatus(backupDir).lastBackupPath).toBe(validToday);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('retries transient cloud-sync locks on rename/unlink and fails fast on non-transient errors', async () => {
+    const { db, dir } = setupDb();
+    try {
+      const backupDir = path.join(dir, 'backups');
+      const realRename = fs.renameSync.bind(fs);
+      let renameCalls = 0;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+        renameCalls += 1;
+        if (renameCalls <= 2) {
+          const err = Object.assign(new Error('file locked'), { code: 'EBUSY' });
+          throw err;
+        }
+        return realRename(oldPath, newPath);
+      });
+      const firstPath = await runBackupNow(db, backupDir, 1);
+      expect(fs.existsSync(firstPath)).toBe(true);
+      expect(renameCalls).toBe(3);
+      renameSpy.mockRestore();
+
+      // Persistent lock on stale file during pruning must not fail the newly committed backup
+      const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => {
+        throw Object.assign(new Error('sync lock'), { code: 'EPERM' });
+      });
+      const secondPath = await runBackupNow(db, backupDir, 1);
+      expect(fs.existsSync(secondPath)).toBe(true);
+      unlinkSpy.mockRestore();
+
+      // Non-transient error (ENOSPC) fails immediately without retries
+      let nonTransientCalls = 0;
+      const nospcSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        nonTransientCalls += 1;
+        throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+      });
+      await expect(runBackupNow(db, backupDir, 1)).rejects.toThrow('no space');
+      expect(nonTransientCalls).toBe(1);
+      nospcSpy.mockRestore();
     } finally {
       db.close();
     }
