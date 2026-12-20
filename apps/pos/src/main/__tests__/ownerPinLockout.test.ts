@@ -5,10 +5,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
 import { openDatabase } from '../db/connection';
 import { seedDefaultsIfEmpty } from '../db/seed';
-import { updateStaffPin, verifyOwnerPin } from '../services/authService';
+import { updateStaffPin, verifyOwnerPin, verifyPin } from '../services/authService';
 import { recordStockMovement, upsertInventoryItem } from '../services/inventoryService';
 import { cancelKotItem, resetTestOrdersForLaunchDay, saveOpenOrder, settleOrder, voidOrderWithCreditNote } from '../services/orderService';
 import {
+  toggleMenuItemAvailability,
   updateRestaurantSettings,
   upsertAddon,
   upsertCategory,
@@ -128,6 +129,165 @@ describe('B1: Owner PIN lockout survives owner-gated mutations', () => {
       };
       expect(Number(attempts.value)).toBe(1);
       expect(Number(lockedUntil.value)).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+function readSettingValue(db: Database.Database, key: string): string | undefined {
+  const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as
+    | { value: string }
+    | undefined;
+  return row?.value;
+}
+
+describe('PIN format validation & Owner-only login recovery lock', () => {
+  it('rejects malformed and non-string PINs with INVALID_PIN_FORMAT in verifyPin and verifyOwnerPin', () => {
+    const db = setupDb();
+    try {
+      const invalidInputs: unknown[] = ['12345', ' 1234', 'abcd', '١٢٣٤', 1234, {}];
+      for (const bad of invalidInputs) {
+        expect(() => verifyPin(db, bad as string)).toThrow('INVALID_PIN_FORMAT');
+        expect(() => verifyOwnerPin(db, bad as string)).toThrow('INVALID_PIN_FORMAT');
+      }
+      expect(Number(readSettingValue(db, 'auth_failed_attempts') ?? 0)).toBe(0);
+      expect(Number(readSettingValue(db, 'auth_owner_only_lock') ?? 0)).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('updateStaffPin rejects non-string newPin with INVALID_PIN_FORMAT and inactive target with STAFF_NOT_FOUND', () => {
+    const db = setupDb();
+    try {
+      const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
+      expect(() => updateStaffPin(db, cashier.id, 1234 as unknown as string, '1234')).toThrow(
+        'INVALID_PIN_FORMAT',
+      );
+
+      db.prepare(`UPDATE staff_users SET is_active = 0 WHERE id = ?`).run(cashier.id);
+      expect(() => updateStaffPin(db, cashier.id, '5678', '1234')).toThrow('STAFF_NOT_FOUND');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('enters owner-only lock after 8 wrong login tries, blocks cashier with OWNER_PIN_REQUIRED, and unlocks on owner PIN', () => {
+    const db = setupDb();
+    try {
+      for (let i = 0; i < 8; i += 1) {
+        expect(verifyPin(db, '9999')).toBeNull();
+      }
+      expect(readSettingValue(db, 'auth_owner_only_lock')).toBe('1');
+      expect(readSettingValue(db, 'auth_locked_until_ms') ?? '0').toBe('0');
+
+      // Cashier PIN must be rejected without clearing the lock
+      expect(() => verifyPin(db, '0000')).toThrow('OWNER_PIN_REQUIRED');
+      expect(readSettingValue(db, 'auth_owner_only_lock')).toBe('1');
+
+      // Real Owner PIN unlocks immediately and clears all lock keys
+      const ownerSession = verifyPin(db, '1234');
+      expect(ownerSession).toMatchObject({ role: 'OWNER' });
+      expect(readSettingValue(db, 'auth_owner_only_lock') ?? '0').toBe('0');
+      expect(readSettingValue(db, 'auth_failed_attempts') ?? '0').toBe('0');
+      expect(readSettingValue(db, 'auth_owner_lock_failures') ?? '0').toBe('0');
+      expect(readSettingValue(db, 'auth_locked_until_ms') ?? '0').toBe('0');
+      expect(readSettingValue(db, 'auth_lockout_stage') ?? '0').toBe('0');
+
+      // Cashier login works again after owner unlock
+      expect(verifyPin(db, '0000')).toMatchObject({ role: 'CASHIER' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('escalates cooldown (30s then 2m) on repeated batches of 8 wrong tries while in owner-only lock', () => {
+    const db = setupDb();
+    try {
+      // Trigger owner-only lock
+      for (let i = 0; i < 8; i += 1) {
+        expect(verifyPin(db, '9999')).toBeNull();
+      }
+      expect(readSettingValue(db, 'auth_owner_only_lock')).toBe('1');
+
+      // 8 more wrong tries -> 30s cooldown (stage 0 -> 1)
+      for (let i = 0; i < 8; i += 1) {
+        expect(verifyPin(db, '8888')).toBeNull();
+      }
+      let caught = '';
+      try {
+        verifyPin(db, '1234');
+      } catch (err) {
+        caught = (err as Error).message;
+      }
+      const firstMatch = /^PIN_RATE_LIMITED:(\d+)$/.exec(caught);
+      expect(firstMatch).not.toBeNull();
+      expect(Number(firstMatch![1])).toBeGreaterThan(0);
+      expect(Number(firstMatch![1])).toBeLessThanOrEqual(30);
+      expect(readSettingValue(db, 'auth_lockout_stage')).toBe('1');
+      expect(readSettingValue(db, 'auth_owner_lock_failures')).toBe('0');
+
+      // Expire 30s cooldown; owner-only lock remains active
+      db.prepare(`UPDATE settings SET value = ? WHERE key = 'auth_locked_until_ms'`).run(
+        String(Date.now() - 1000),
+      );
+      expect(() => verifyPin(db, '0000')).toThrow('OWNER_PIN_REQUIRED');
+
+      // 8 more wrong tries -> 2m (120s) cooldown (stage 1 -> 2)
+      for (let i = 0; i < 8; i += 1) {
+        expect(verifyPin(db, '7777')).toBeNull();
+      }
+      caught = '';
+      try {
+        verifyPin(db, '1234');
+      } catch (err) {
+        caught = (err as Error).message;
+      }
+      const secondMatch = /^PIN_RATE_LIMITED:(\d+)$/.exec(caught);
+      expect(secondMatch).not.toBeNull();
+      expect(Number(secondMatch![1])).toBeGreaterThan(30);
+      expect(Number(secondMatch![1])).toBeLessThanOrEqual(120);
+      expect(readSettingValue(db, 'auth_lockout_stage')).toBe('2');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('clamps lockedUntilMs when the system clock jumps backward', () => {
+    const db = setupDb();
+    try {
+      const now = Date.now();
+      const farFuture = now + 24 * 60 * 60 * 1000;
+      db.prepare(
+        `INSERT INTO settings (key, value) VALUES ('auth_locked_until_ms', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      ).run(String(farFuture));
+
+      let caught = '';
+      try {
+        verifyPin(db, '1234');
+      } catch (err) {
+        caught = (err as Error).message;
+      }
+      const match = /^PIN_RATE_LIMITED:(\d+)$/.exec(caught);
+      expect(match).not.toBeNull();
+      expect(Number(match![1])).toBeLessThanOrEqual(600);
+
+      const stored = Number(readSettingValue(db, 'auth_locked_until_ms'));
+      expect(stored - Date.now()).toBeLessThanOrEqual(600_000);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('toggleMenuItemAvailability does not fall through to staffId when a wrong non-empty ownerPin is supplied', () => {
+    const db = setupDb();
+    try {
+      const { staffId, menuItemId } = firstItemAndStaff(db);
+      expect(() =>
+        toggleMenuItemAvailability(db, menuItemId, false, { staffId, ownerPin: '9999' }),
+      ).toThrow('INVALID_OWNER_PIN');
     } finally {
       db.close();
     }

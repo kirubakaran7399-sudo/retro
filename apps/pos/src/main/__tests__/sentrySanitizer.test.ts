@@ -26,7 +26,8 @@ describe('sentrySanitizer', () => {
       ).toBe(true);
       expect(isExpectedPosDomainError('INVALID_CUSTOMER_PHONE')).toBe(true);
       expect(isExpectedPosDomainError('ORDER_NOT_OPEN')).toBe(true);
-      expect(isExpectedPosDomainError('STAFF_NOT_FOUND')).toBe(false);
+      expect(isExpectedPosDomainError('OWNER_PIN_REQUIRED')).toBe(true);
+      expect(isExpectedPosDomainError('STAFF_NOT_FOUND')).toBe(true);
       expect(isExpectedPosDomainError('ORDER_NOT_FOUND')).toBe(false);
       expect(isExpectedPosDomainError('INVALID_MENU_PAYLOAD')).toBe(false);
     });

@@ -1665,7 +1665,7 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
   });
 
   it('shows app version badge and renders header Update Ready pill only for Owner (never Cashier)', async () => {
-    const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.2';
+    const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.9';
     const api = installMockPosApi({
       verifyPin: vi.fn(async (pin: string) =>
         pin === '1234'

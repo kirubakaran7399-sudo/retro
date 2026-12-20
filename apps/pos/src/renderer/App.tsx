@@ -367,7 +367,7 @@ export default function App() {
             {settings.restaurant_name}
           </span>
           <span className="rounded-full border border-[#E3D7C5] bg-[#FBF6EE] px-2 py-0.5 text-[10px] font-semibold text-[#6E5A4B] tabular-nums shrink-0 select-none">
-            v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.8'}
+            v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.9'}
           </span>
         </div>
 

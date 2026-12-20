@@ -15,7 +15,16 @@ import {
   type TrackingMode,
 } from '@retro/shared';
 import type { CatalogData, InventorySummaryDto, MenuItemWithDetails } from '../../shared/posApi';
-import { humanizePosError, useDialogFocusTrap } from '../utils/posUi';
+import {
+  humanizePosError,
+  parseStrict4DigitPinPaste,
+  useDialogFocusTrap,
+} from '../utils/posUi';
+
+function isPinError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /INVALID_OWNER_PIN|PIN_RATE_LIMITED|OWNER_PIN_REQUIRED|INVALID_PIN_FORMAT/.test(msg);
+}
 
 export interface InventoryViewProps {
   session?: StaffSession;
@@ -420,6 +429,9 @@ export function InventoryView({
       await loadSummary();
     } catch (err) {
       setMovError(humanizePosError(err, 'Stock update failed'));
+      if (isPinError(err)) {
+        setMovPin('');
+      }
     } finally {
       movSubmitLockRef.current = false;
       setMovSubmitting(false);
@@ -499,6 +511,9 @@ export function InventoryView({
       await loadSummary();
     } catch (err) {
       setCatError(humanizePosError(err, 'Save failed'));
+      if (isPinError(err)) {
+        setCatPin('');
+      }
     } finally {
       catSubmitLockRef.current = false;
       setCatSubmitting(false);
@@ -1128,9 +1143,25 @@ export function InventoryView({
                   id="mov-pin-input"
                   type="password"
                   inputMode="numeric"
+                  autoComplete="off"
+                  spellCheck={false}
                   maxLength={4}
                   value={movPin}
-                  onChange={(e) => setMovPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  onChange={(e) => {
+                    setMovPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    setMovError(null);
+                  }}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const res = parseStrict4DigitPinPaste(e.clipboardData.getData('text'));
+                    if (res.ok) {
+                      setMovPin(res.value);
+                      setMovError(null);
+                    } else {
+                      setMovError(res.error);
+                    }
+                  }}
+                  placeholder="Enter 4-digit Owner PIN"
                   className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>
@@ -1284,9 +1315,25 @@ export function InventoryView({
                   id="cat-pin-input"
                   type="password"
                   inputMode="numeric"
+                  autoComplete="off"
+                  spellCheck={false}
                   maxLength={4}
                   value={catPin}
-                  onChange={(e) => setCatPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  onChange={(e) => {
+                    setCatPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    setCatError(null);
+                  }}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const res = parseStrict4DigitPinPaste(e.clipboardData.getData('text'));
+                    if (res.ok) {
+                      setCatPin(res.value);
+                      setCatError(null);
+                    } else {
+                      setCatError(res.error);
+                    }
+                  }}
+                  placeholder="Enter 4-digit Owner PIN"
                   className="w-full rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>

@@ -39,7 +39,11 @@ import type {
 } from '../../shared/posApi';
 import { OwnerPinModal } from './OwnerPinModal';
 import { ImageCropModal } from './ImageCropModal';
-import { humanizePosError, useDialogFocusTrap } from '../utils/posUi';
+import {
+  humanizePosError,
+  parseStrict4DigitPinPaste,
+  useDialogFocusTrap,
+} from '../utils/posUi';
 
 export interface SettingsAndMenuViewProps {
   ownerPin: string;
@@ -2155,7 +2159,7 @@ export function SettingsAndMenuView({
                                   await window.posApi.toggleMenuItemAvailability(
                                     item.id,
                                     nextAvail,
-                                    pin,
+                                    { ownerPin: pin },
                                   );
                                   await onCatalogUpdated();
                                   setOwnerActionModal(null);
@@ -2787,9 +2791,21 @@ export function SettingsAndMenuView({
                 id="cashier-new-pin"
                 type="password"
                 inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
                 maxLength={4}
                 value={cashierNewPin}
                 onChange={(e) => setCashierNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                onPaste={(e) => {
+                  e.preventDefault();
+                  const res = parseStrict4DigitPinPaste(e.clipboardData.getData('text'));
+                  if (res.ok) {
+                    setCashierNewPin(res.value);
+                    setErrorBanner(null);
+                  } else {
+                    setErrorBanner(res.error);
+                  }
+                }}
                 placeholder="Enter 4-digit Cashier PIN"
                 className={inputCls}
               />
@@ -2803,9 +2819,21 @@ export function SettingsAndMenuView({
                 id="cashier-confirm-pin"
                 type="password"
                 inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
                 maxLength={4}
                 value={cashierConfirmPin}
                 onChange={(e) => setCashierConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                onPaste={(e) => {
+                  e.preventDefault();
+                  const res = parseStrict4DigitPinPaste(e.clipboardData.getData('text'));
+                  if (res.ok) {
+                    setCashierConfirmPin(res.value);
+                    setErrorBanner(null);
+                  } else {
+                    setErrorBanner(res.error);
+                  }
+                }}
                 placeholder="Re-enter Cashier PIN"
                 className={inputCls}
               />
@@ -2881,9 +2909,21 @@ export function SettingsAndMenuView({
                 id="owner-new-pin"
                 type="password"
                 inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
                 maxLength={4}
                 value={ownerNewPin}
                 onChange={(e) => setOwnerNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                onPaste={(e) => {
+                  e.preventDefault();
+                  const res = parseStrict4DigitPinPaste(e.clipboardData.getData('text'));
+                  if (res.ok) {
+                    setOwnerNewPin(res.value);
+                    setErrorBanner(null);
+                  } else {
+                    setErrorBanner(res.error);
+                  }
+                }}
                 placeholder="Enter 4-digit Owner PIN"
                 className={inputCls}
               />
@@ -2897,9 +2937,21 @@ export function SettingsAndMenuView({
                 id="owner-confirm-pin"
                 type="password"
                 inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
                 maxLength={4}
                 value={ownerConfirmPin}
                 onChange={(e) => setOwnerConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                onPaste={(e) => {
+                  e.preventDefault();
+                  const res = parseStrict4DigitPinPaste(e.clipboardData.getData('text'));
+                  if (res.ok) {
+                    setOwnerConfirmPin(res.value);
+                    setErrorBanner(null);
+                  } else {
+                    setErrorBanner(res.error);
+                  }
+                }}
                 placeholder="Re-enter Owner PIN"
                 className={inputCls}
               />

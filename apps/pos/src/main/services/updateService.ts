@@ -43,7 +43,7 @@ function formatUpdateError(err: unknown): string {
 export function createAppUpdateService(options: CreateAppUpdateServiceOptions = {}): AppUpdateService {
   const isPackaged = options.isPackaged ?? Boolean(app?.isPackaged);
   const isPortable = options.isPortable ?? Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
-  const currentVersion = options.currentVersion ?? (app?.getVersion?.() || '0.1.8');
+  const currentVersion = options.currentVersion ?? (app?.getVersion?.() || '0.1.9');
   const supported = isPackaged && !isPortable;
 
   let status: AppUpdateStatusDto = supported

@@ -1,5 +1,7 @@
 # Orders Page Bugfixes Implementation Plan
 
+> **Superseded PIN rule (`v0.1.8+`):** Staff and Owner PINs are now strictly 4 ASCII digits (`0–9`) only across all UI inputs, backend auth, and MCP schemas.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or parallel worker agents (`fix -> check -> fix -> check`) to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Resolve all 6 Major and 14 Minor Orders-page bugs (`[O-01]`–`[O-16]`) across `OrdersHistory.tsx`, `posUi.tsx`, IPC/preload, `whatsappService.ts`, and `escposFormatter.ts` with full TypeScript and Vitest verification.

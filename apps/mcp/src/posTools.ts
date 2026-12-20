@@ -218,12 +218,14 @@ function asBoolean(args: Record<string, unknown>, key: string, defaultVal?: bool
 }
 
 function requireOwnerAuth(db: Database.Database, ownerPin: unknown): string {
-  const pin = typeof ownerPin === 'string' ? ownerPin : '';
-  const owner = verifyOwnerPin(db, pin);
+  if (ownerPin === undefined || ownerPin === null || ownerPin === '') {
+    throw new Error('INVALID_OWNER_PIN');
+  }
+  const owner = verifyOwnerPin(db, ownerPin as string);
   if (!owner) {
     throw new Error('INVALID_OWNER_PIN');
   }
-  return pin;
+  return ownerPin as string;
 }
 
 async function emitPrintOutput(
@@ -407,10 +409,19 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
     // ── 1. Auth & Staff PINs (Settings Tab 5) ─────────────────────────────────
     {
       name: 'pos_verify_pin',
-      description: 'Verify a 4-digit staff PIN (Cashier or Owner) and return the active staff session.',
+      description:
+        'Verify a strictly 4-digit (0-9) staff PIN (Cashier or Owner) and return the active staff session. After 8 failed login tries, login locks into Owner-Only recovery mode.',
       inputSchema: {
         type: 'object',
-        properties: { pin: { type: 'string', description: '4-digit staff PIN' } },
+        properties: {
+          pin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit staff PIN (0-9)',
+          },
+        },
         required: ['pin'],
       },
       handler: (args) => {
@@ -424,7 +435,15 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       description: 'List active staff accounts (id, name, role). Requires Owner PIN.',
       inputSchema: {
         type: 'object',
-        properties: { ownerPin: { type: 'string', description: 'Owner PIN' } },
+        properties: {
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: 'Owner PIN',
+          },
+        },
         required: ['ownerPin'],
       },
       handler: (args) => {
@@ -439,8 +458,20 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           targetStaffId: { type: 'number', description: 'Staff user ID to update' },
-          newPin: { type: 'string', description: 'New 4-digit numeric PIN' },
-          ownerPin: { type: 'string', description: 'Current Owner PIN' },
+          newPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: 'New 4-digit numeric PIN',
+          },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: 'Current Owner PIN',
+          },
         },
         required: ['targetStaffId', 'newPin', 'ownerPin'],
       },
@@ -468,7 +499,15 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         'Read Owner Settings (relay_secret masked with relay_secret_configured indicator). Requires Owner PIN.',
       inputSchema: {
         type: 'object',
-        properties: { ownerPin: { type: 'string', description: 'Owner PIN' } },
+        properties: {
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: 'Owner PIN',
+          },
+        },
         required: ['ownerPin'],
       },
       handler: (args) => {
@@ -488,7 +527,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       inputSchema: {
         type: 'object',
         properties: {
-          ownerPin: { type: 'string', description: 'Owner PIN' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: 'Owner PIN',
+          },
           patch: {
             type: 'object',
             description: 'Key/value patch matching RestaurantSettings fields (all values stored as strings)',
@@ -575,7 +620,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       inputSchema: {
         type: 'object',
         properties: {
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           backupDir: { type: 'string', description: 'Optional override backup folder path' },
           retentionDays: { type: 'number', description: 'Optional retention file count' },
         },
@@ -596,7 +647,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       inputSchema: {
         type: 'object',
         properties: {
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           backupDir: { type: 'string' },
         },
         required: ['ownerPin'],
@@ -613,7 +670,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       inputSchema: {
         type: 'object',
         properties: {
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           status: {
             type: 'string',
             enum: ['PENDING', 'PROCESSING', 'SENT', 'FAILED', 'SKIPPED'],
@@ -665,7 +728,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           outboxId: { type: 'number' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           deliverNow: { type: 'boolean', description: 'Attempt immediate HTTP send if relay_url is configured' },
         },
         required: ['outboxId', 'ownerPin'],
@@ -742,7 +811,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           id: { type: 'number' },
           name: { type: 'string' },
           sortOrder: { type: 'number' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['name', 'ownerPin'],
       },
@@ -773,7 +848,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           isAvailable: { type: 'boolean' },
           stockItemId: { type: ['number', 'null'] },
           addonIds: { type: 'array', items: { type: 'number' } },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['categoryId', 'name', 'dineInPricePaise', 'ownerPin'],
       },
@@ -814,7 +895,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           zomatoPricePaise: { type: 'number' },
           stockItemId: { type: ['number', 'null'] },
           isActive: { type: 'boolean' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['menuItemId', 'name', 'dineInPricePaise', 'ownerPin'],
       },
@@ -844,7 +931,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           stockItemId: { type: ['number', 'null'] },
           isGlobal: { type: 'boolean' },
           isActive: { type: 'boolean' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['name', 'pricePaise', 'isGlobal', 'ownerPin'],
       },
@@ -868,7 +961,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           menuItemId: { type: 'number' },
           isAvailable: { type: 'boolean' },
           staffId: { type: 'number' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['menuItemId', 'isAvailable'],
       },
@@ -892,7 +991,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         properties: {
           menuItemId: { type: 'number' },
           sourcePathOrDataUrl: { type: 'string', description: 'Base64 data URL (data:image/png|jpeg|jpg|webp;base64,...)' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['menuItemId', 'sourcePathOrDataUrl', 'ownerPin'],
       },
@@ -917,7 +1022,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           menuItemId: { type: 'number' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['menuItemId', 'ownerPin'],
       },
@@ -949,7 +1060,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         properties: {
           payload: { type: 'object', description: 'MenuImportPayload ({ categories?, addons?, items })' },
           replaceExisting: { type: 'boolean', description: 'Update existing items matching category+name (default true)' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['payload', 'ownerPin'],
       },
@@ -968,7 +1085,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           csvText: { type: 'string' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['csvText', 'ownerPin'],
       },
@@ -1082,7 +1205,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           },
           packagingPaise: { type: 'number' },
           discountPaise: { type: 'number' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           skipKot: { type: 'boolean' },
           print: { type: 'boolean', description: 'Default false; set true to send KOT to thermal printer' },
         },
@@ -1166,7 +1295,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           orderItemId: { type: 'number' },
           newQty: { type: 'number' },
           reason: { type: 'string' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           print: { type: 'boolean' },
         },
         required: ['orderId', 'orderItemId', 'newQty', 'reason', 'ownerPin'],
@@ -1232,7 +1367,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           },
           packagingPaise: { type: 'number' },
           discountPaise: { type: 'number' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           payments: {
             type: 'array',
             items: {
@@ -1337,7 +1478,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           orderId: { type: 'number' },
           reason: { type: 'string' },
           restoreStock: { type: 'boolean' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           print: { type: 'boolean' },
         },
         required: ['orderId', 'reason', 'restoreStock', 'ownerPin'],
@@ -1381,7 +1528,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       inputSchema: {
         type: 'object',
         properties: {
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           confirm: { type: 'string', description: 'Must equal exact string CONFIRM_RESET' },
         },
         required: ['ownerPin', 'confirm'],
@@ -1401,7 +1554,15 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
       description: 'Get raw stock items, quantities, unit costs, low-stock alerts, and total stock worth. Requires Owner PIN.',
       inputSchema: {
         type: 'object',
-        properties: { ownerPin: { type: 'string' } },
+        properties: {
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
+        },
         required: ['ownerPin'],
       },
       handler: (args) => {
@@ -1422,7 +1583,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           unitCostPaise: { type: 'number' },
           lowStockThreshold: { type: 'number' },
           trackingMode: { type: 'string', enum: ['MANUAL', 'AUTO_SALE'] },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['name', 'unit', 'unitCostPaise', 'lowStockThreshold', 'trackingMode', 'ownerPin'],
       },
@@ -1449,7 +1616,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
           qty: { type: 'number' },
           unitCostPaise: { type: 'number' },
           note: { type: 'string' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['inventoryItemId', 'movementType', 'qty', 'ownerPin'],
       },
@@ -1472,7 +1645,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           businessDate: { type: 'string', description: 'YYYY-MM-DD' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['businessDate', 'ownerPin'],
       },
@@ -1488,7 +1667,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           yearMonth: { type: 'string', description: 'YYYY-MM' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['yearMonth', 'ownerPin'],
       },
@@ -1505,7 +1690,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         properties: {
           periodType: { type: 'string', enum: ['DAILY', 'MONTHLY'] },
           periodValue: { type: 'string', description: 'YYYY-MM-DD or YYYY-MM' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           outputPath: { type: 'string', description: 'Optional file path to save the CSV on disk' },
         },
         required: ['periodType', 'periodValue', 'ownerPin'],
@@ -1674,7 +1865,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         type: 'object',
         properties: {
           businessDate: { type: 'string', description: 'YYYY-MM-DD' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
           print: { type: 'boolean' },
         },
         required: ['businessDate', 'ownerPin'],
@@ -1724,7 +1921,13 @@ export function createPosTools(ctx: PosRuntimeContext): McpToolDefinition[] {
         properties: {
           rawBase64: { type: 'string' },
           label: { type: 'string' },
-          ownerPin: { type: 'string' },
+          ownerPin: {
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+            description: '4-digit Owner PIN (0-9)',
+          },
         },
         required: ['rawBase64', 'label', 'ownerPin'],
       },

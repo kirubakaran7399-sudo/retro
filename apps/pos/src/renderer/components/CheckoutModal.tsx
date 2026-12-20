@@ -11,9 +11,15 @@ import type { PaymentInputDto } from '../../shared/posApi';
 import {
   humanizePosError,
   normalizeDecimalRupeesOnBlur,
+  parseStrict4DigitPinPaste,
   sanitizeDecimalRupeesInput,
   useDialogFocusTrap,
 } from '../utils/posUi';
+
+function isPinError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /INVALID_OWNER_PIN|PIN_RATE_LIMITED|OWNER_PIN_REQUIRED|INVALID_PIN_FORMAT/.test(msg);
+}
 
 type TenderTab = 'CASH' | 'UPI' | 'CARD' | 'SPLIT';
 type SplitMethod = 'CASH' | 'UPI' | 'CARD';
@@ -415,6 +421,10 @@ export function CheckoutModal({
         });
       } catch (err) {
         setError(humanizePosError(err, 'Settlement failed'));
+        if (isPinError(err)) {
+          setOwnerPin('');
+          ownerPinInputRef.current?.focus();
+        }
         isSubmittingRef.current = false;
         setSubmitting(false);
         onSubmittingChange?.(false);
@@ -506,11 +516,7 @@ export function CheckoutModal({
     } catch (err) {
       const msg = humanizePosError(err, 'Settlement failed');
       setError(msg);
-      if (
-        needsOwnerPinForDiscount &&
-        err instanceof Error &&
-        err.message.includes('INVALID_OWNER_PIN')
-      ) {
+      if (isPinError(err)) {
         setOwnerPin('');
         ownerPinInputRef.current?.focus();
       }
@@ -680,13 +686,25 @@ export function CheckoutModal({
                     id="checkout-owner-pin"
                     type="password"
                     inputMode="numeric"
+                    autoComplete="off"
+                    spellCheck={false}
                     maxLength={4}
                     value={ownerPin}
                     onChange={(e) => {
                       setError(null);
                       setOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 4));
                     }}
-                    placeholder="Enter Owner PIN"
+                    onPaste={(e) => {
+                      e.preventDefault();
+                      const res = parseStrict4DigitPinPaste(e.clipboardData.getData('text'));
+                      if (res.ok) {
+                        setOwnerPin(res.value);
+                        setError(null);
+                      } else {
+                        setError(res.error);
+                      }
+                    }}
+                    placeholder="Enter 4-digit Owner PIN"
                     className={`w-full rounded-lg border bg-[#FFFFFF] px-3 py-1.5 text-sm text-[#2B1E16] focus:outline-none ${
                       error && ownerPin.trim().length !== 4
                         ? 'border-[#C62828]'

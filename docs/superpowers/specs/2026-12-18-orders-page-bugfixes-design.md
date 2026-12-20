@@ -1,5 +1,7 @@
 # Orders Page Bugfixes Design (`v0.1.7`)
 
+> **Superseded PIN rule (`v0.1.8+`):** Staff and Owner PINs are now strictly 4 ASCII digits (`0–9`) only across all UI inputs, backend auth, and MCP schemas.
+
 **Date:** 2026-12-18  
 **Target Area:** Orders & Reprints Page (`apps/pos/src/renderer/components/OrdersHistory.tsx`) and its connected backend, IPC, printing, and error-humanization paths  
 **Scope:** Fix all **6 Major** and **14 Minor** (`20` total) Orders-page bugs identified during the 2026-12-18 step-by-step audit of `d:/retro2` (`v0.1.6`).

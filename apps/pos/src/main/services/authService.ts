@@ -12,7 +12,27 @@ interface StaffRow {
 }
 
 const MAX_PIN_FAILURES = 8;
-const PIN_LOCKOUT_MS = 30_000;
+const LOCKOUT_DURATIONS_MS = [30_000, 120_000, 600_000] as const;
+const MAX_LOCKOUT_MS = LOCKOUT_DURATIONS_MS[LOCKOUT_DURATIONS_MS.length - 1];
+const PIN_FORMAT_RE = /^\d{4}$/;
+
+const KEY_FAILED_ATTEMPTS = 'auth_failed_attempts';
+const KEY_OWNER_ONLY_LOCK = 'auth_owner_only_lock';
+const KEY_OWNER_LOCK_FAILURES = 'auth_owner_lock_failures';
+const KEY_LOCKOUT_STAGE = 'auth_lockout_stage';
+const KEY_LOCKED_UNTIL_MS = 'auth_locked_until_ms';
+
+const ALL_LOCK_KEYS = [
+  KEY_FAILED_ATTEMPTS,
+  KEY_OWNER_ONLY_LOCK,
+  KEY_OWNER_LOCK_FAILURES,
+  KEY_LOCKED_UNTIL_MS,
+  KEY_LOCKOUT_STAGE,
+] as const;
+
+function isValidPinFormat(pin: unknown): pin is string {
+  return typeof pin === 'string' && PIN_FORMAT_RE.test(pin);
+}
 
 function readSettingInt(db: Database.Database, key: string): number {
   const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as
@@ -30,29 +50,99 @@ function writeSettingValue(db: Database.Database, key: string, value: string): v
 }
 
 function assertPinNotRateLimited(db: Database.Database): void {
-  const lockedUntilMs = readSettingInt(db, 'auth_locked_until_ms');
-  if (lockedUntilMs > Date.now()) {
-    throw new Error('PIN_RATE_LIMITED');
-  }
-  if (lockedUntilMs > 0) {
-    writeSettingValue(db, 'auth_failed_attempts', '0');
-    writeSettingValue(db, 'auth_locked_until_ms', '0');
+  const tx = db.transaction(() => {
+    const now = Date.now();
+    let lockedUntilMs = readSettingInt(db, KEY_LOCKED_UNTIL_MS);
+    if (lockedUntilMs > now) {
+      if (lockedUntilMs - now > MAX_LOCKOUT_MS) {
+        lockedUntilMs = now + MAX_LOCKOUT_MS;
+        writeSettingValue(db, KEY_LOCKED_UNTIL_MS, String(lockedUntilMs));
+      }
+      return Math.max(1, Math.ceil((lockedUntilMs - now) / 1000));
+    }
+    if (lockedUntilMs > 0) {
+      writeSettingValue(db, KEY_LOCKED_UNTIL_MS, '0');
+      writeSettingValue(db, KEY_OWNER_LOCK_FAILURES, '0');
+      if (readSettingInt(db, KEY_OWNER_ONLY_LOCK) !== 1) {
+        writeSettingValue(db, KEY_FAILED_ATTEMPTS, '0');
+      }
+    }
+    return 0;
+  });
+
+  const remainingSeconds = tx.immediate();
+  if (remainingSeconds > 0) {
+    throw new Error(`PIN_RATE_LIMITED:${remainingSeconds}`);
   }
 }
 
-function recordPinSuccess(db: Database.Database): void {
-  if (readSettingInt(db, 'auth_failed_attempts') > 0 || readSettingInt(db, 'auth_locked_until_ms') > 0) {
-    writeSettingValue(db, 'auth_failed_attempts', '0');
-    writeSettingValue(db, 'auth_locked_until_ms', '0');
-  }
+function clearAllLockState(db: Database.Database): void {
+  const tx = db.transaction(() => {
+    for (const key of ALL_LOCK_KEYS) {
+      if (readSettingInt(db, key) !== 0) {
+        writeSettingValue(db, key, '0');
+      }
+    }
+  });
+  tx.immediate();
 }
 
-function recordPinFailure(db: Database.Database): void {
-  const attempts = readSettingInt(db, 'auth_failed_attempts') + 1;
-  writeSettingValue(db, 'auth_failed_attempts', String(attempts));
-  if (attempts >= MAX_PIN_FAILURES) {
-    writeSettingValue(db, 'auth_locked_until_ms', String(Date.now() + PIN_LOCKOUT_MS));
-  }
+function triggerEscalatingCooldown(db: Database.Database): void {
+  const stage = Math.max(0, readSettingInt(db, KEY_LOCKOUT_STAGE));
+  const durationMs = LOCKOUT_DURATIONS_MS[Math.min(stage, LOCKOUT_DURATIONS_MS.length - 1)];
+  writeSettingValue(db, KEY_LOCKED_UNTIL_MS, String(Date.now() + durationMs));
+  writeSettingValue(
+    db,
+    KEY_LOCKOUT_STAGE,
+    String(Math.min(stage + 1, LOCKOUT_DURATIONS_MS.length - 1)),
+  );
+}
+
+function recordLoginFailure(db: Database.Database): void {
+  const tx = db.transaction(() => {
+    const ownerOnlyLock = readSettingInt(db, KEY_OWNER_ONLY_LOCK) === 1;
+    if (ownerOnlyLock) {
+      const ownerLockFailures = readSettingInt(db, KEY_OWNER_LOCK_FAILURES) + 1;
+      if (ownerLockFailures >= MAX_PIN_FAILURES) {
+        writeSettingValue(db, KEY_OWNER_LOCK_FAILURES, '0');
+        triggerEscalatingCooldown(db);
+      } else {
+        writeSettingValue(db, KEY_OWNER_LOCK_FAILURES, String(ownerLockFailures));
+      }
+      return;
+    }
+
+    const attempts = readSettingInt(db, KEY_FAILED_ATTEMPTS) + 1;
+    writeSettingValue(db, KEY_FAILED_ATTEMPTS, String(attempts));
+    if (attempts >= MAX_PIN_FAILURES) {
+      writeSettingValue(db, KEY_OWNER_ONLY_LOCK, '1');
+      writeSettingValue(db, KEY_OWNER_LOCK_FAILURES, '0');
+    }
+  });
+  tx.immediate();
+}
+
+function recordOwnerFailure(db: Database.Database): void {
+  const tx = db.transaction(() => {
+    const ownerOnlyLock = readSettingInt(db, KEY_OWNER_ONLY_LOCK) === 1;
+    if (ownerOnlyLock) {
+      const ownerLockFailures = readSettingInt(db, KEY_OWNER_LOCK_FAILURES) + 1;
+      if (ownerLockFailures >= MAX_PIN_FAILURES) {
+        writeSettingValue(db, KEY_OWNER_LOCK_FAILURES, '0');
+        triggerEscalatingCooldown(db);
+      } else {
+        writeSettingValue(db, KEY_OWNER_LOCK_FAILURES, String(ownerLockFailures));
+      }
+      return;
+    }
+
+    const attempts = readSettingInt(db, KEY_FAILED_ATTEMPTS) + 1;
+    writeSettingValue(db, KEY_FAILED_ATTEMPTS, String(attempts));
+    if (attempts >= MAX_PIN_FAILURES) {
+      triggerEscalatingCooldown(db);
+    }
+  });
+  tx.immediate();
 }
 
 /**
@@ -61,18 +151,21 @@ function recordPinFailure(db: Database.Database): void {
  */
 export function verifyPin(db: Database.Database, pin: string): StaffSession | null {
   assertPinNotRateLimited(db);
-  if (!pin) {
-    recordPinFailure(db);
-    return null;
+  if (!isValidPinFormat(pin)) {
+    throw new Error('INVALID_PIN_FORMAT');
   }
 
+  const ownerOnlyLock = readSettingInt(db, KEY_OWNER_ONLY_LOCK) === 1;
   const rows = db
     .prepare(`SELECT id, name, role, pin_hash FROM staff_users WHERE is_active = 1 ORDER BY id ASC`)
     .all() as Array<Pick<StaffRow, 'id' | 'name' | 'role' | 'pin_hash'>>;
 
   for (const row of rows) {
     if (verifyPinHash(pin, row.pin_hash)) {
-      recordPinSuccess(db);
+      if (ownerOnlyLock && row.role !== 'OWNER') {
+        throw new Error('OWNER_PIN_REQUIRED');
+      }
+      clearAllLockState(db);
       return {
         staffId: row.id,
         name: row.name,
@@ -81,7 +174,7 @@ export function verifyPin(db: Database.Database, pin: string): StaffSession | nu
     }
   }
 
-  recordPinFailure(db);
+  recordLoginFailure(db);
   return null;
 }
 
@@ -91,9 +184,8 @@ export function verifyPin(db: Database.Database, pin: string): StaffSession | nu
  */
 export function verifyOwnerPin(db: Database.Database, pin: string): StaffUser | null {
   assertPinNotRateLimited(db);
-  if (!pin) {
-    recordPinFailure(db);
-    return null;
+  if (!isValidPinFormat(pin)) {
+    throw new Error('INVALID_PIN_FORMAT');
   }
 
   const rows = db
@@ -107,7 +199,7 @@ export function verifyOwnerPin(db: Database.Database, pin: string): StaffUser | 
 
   for (const row of rows) {
     if (verifyPinHash(pin, row.pin_hash)) {
-      recordPinSuccess(db);
+      clearAllLockState(db);
       return {
         id: row.id,
         name: row.name,
@@ -118,7 +210,7 @@ export function verifyOwnerPin(db: Database.Database, pin: string): StaffUser | 
     }
   }
 
-  recordPinFailure(db);
+  recordOwnerFailure(db);
   return null;
 }
 
@@ -136,12 +228,12 @@ export function updateStaffPin(
     throw new Error('INVALID_OWNER_PIN');
   }
   const tx = db.transaction(() => {
-    if (!/^\d{4}$/.test(newPin)) {
+    if (!isValidPinFormat(newPin)) {
       throw new Error('INVALID_PIN_FORMAT');
     }
 
     const target = db
-      .prepare(`SELECT id FROM staff_users WHERE id = ?`)
+      .prepare(`SELECT id FROM staff_users WHERE id = ? AND is_active = 1`)
       .get(targetStaffId) as { id: number } | undefined;
     if (!target) {
       throw new Error('STAFF_NOT_FOUND');

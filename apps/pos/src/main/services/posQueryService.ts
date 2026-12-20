@@ -679,7 +679,10 @@ export function toggleMenuItemAvailability(
   auth: { staffId?: number; ownerPin?: string },
 ): void {
   let authorized = false;
-  if (auth.ownerPin && verifyOwnerPin(db, auth.ownerPin)) {
+  if (auth.ownerPin !== undefined && auth.ownerPin !== '') {
+    if (!verifyOwnerPin(db, auth.ownerPin)) {
+      throw new Error('INVALID_OWNER_PIN');
+    }
     authorized = true;
   } else if (auth.staffId !== undefined) {
     const activeStaff = db

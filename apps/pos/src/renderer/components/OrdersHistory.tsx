@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Ban, MessageSquare, Printer, RefreshCw, Search, X } from 'lucide-react';
 import { formatCurrency, type OrderStatus } from '@retro/shared';
 import type { OrderHistoryEntry, PrintJobOutcome } from '../../shared/posApi';
-import { humanizePosError } from '../utils/posUi';
+import { humanizePosError, parseStrict4DigitPinPaste } from '../utils/posUi';
 
 interface OrdersHistoryProps {
   currencySymbol: string;
@@ -1372,6 +1372,8 @@ export function OrdersHistory({
                   id="void-owner-pin"
                   type="password"
                   inputMode="numeric"
+                  autoComplete="off"
+                  spellCheck={false}
                   maxLength={4}
                   disabled={voiding}
                   value={voidOwnerPin}
@@ -1379,7 +1381,17 @@ export function OrdersHistory({
                     setVoidOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 4));
                     setVoidError(null);
                   }}
-                  placeholder="Enter Owner PIN"
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const res = parseStrict4DigitPinPaste(e.clipboardData.getData('text'));
+                    if (res.ok) {
+                      setVoidOwnerPin(res.value);
+                      setVoidError(null);
+                    } else {
+                      setVoidError(res.error);
+                    }
+                  }}
+                  placeholder="Enter 4-digit Owner PIN"
                   className="w-full rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] px-3 py-2 text-sm text-[#2B1E16] focus:border-[#D98A1F] focus:bg-[#FFFFFF] focus:outline-none disabled:opacity-60"
                 />
                 <div className="grid grid-cols-3 gap-1.5 mt-2" aria-label="Void PIN keypad">

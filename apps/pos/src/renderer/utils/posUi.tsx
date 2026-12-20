@@ -4,9 +4,10 @@ import { AlertTriangle, X } from 'lucide-react';
 const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
   ['PIN_RATE_LIMITED', 'Too many incorrect PIN attempts. Please wait 30 seconds before trying again.'],
   ['PIN_ALREADY_IN_USE', 'That PIN is already assigned to another active staff account. Choose a different PIN.'],
-  ['INVALID_PIN_FORMAT', 'PIN must be 4 digits.'],
+  ['INVALID_PIN_FORMAT', 'PIN must be 4 digits (0-9).'],
   ['INVALID_OWNER_PIN', 'Incorrect Owner PIN. Please check the PIN and try again.'],
   ['INVALID_PIN', 'Incorrect staff PIN. Please check the digits and try again.'],
+  ['STAFF_NOT_FOUND', 'Staff account not found.'],
   [
     'INVENTORY_ITEM_ALREADY_EXISTS',
     'A stock item with this name already exists. Edit the existing item or record a stock movement instead.',
@@ -36,6 +37,7 @@ const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
     'OWNER_PIN_REQUIRED_FOR_DISCOUNT',
     'Owner PIN is required to apply or increase a discount.',
   ],
+  ['OWNER_PIN_REQUIRED', 'Too many wrong PIN attempts. Enter the Owner PIN to unlock and reset.'],
   ['INVALID_AGGREGATOR_ID', 'Enter the 4-digit Swiggy or Zomato order code (0000-9999).'],
   ['CANNOT_MOVE_OR_MERGE_PAID', 'Settled orders cannot be moved or merged between tables.'],
   ['INSUFFICIENT_STOCK', 'Not enough stock is available for this deduction.'],
@@ -153,6 +155,23 @@ export function useDialogFocusTrap(
   }, [active, dialogRef]);
 }
 
+export function parseStrict4DigitPinPaste(
+  raw: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (/^\d{4}$/.test(raw)) {
+    return { ok: true, value: raw };
+  }
+  return { ok: false, error: 'Only an exact 4-digit PIN (0-9) is allowed.' };
+}
+
+export function parsePinRateLimitSeconds(err: unknown): number | null {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const match = msg.match(/PIN_RATE_LIMITED:(\d+)/);
+  if (!match) return null;
+  const secs = Number(match[1]);
+  return Number.isFinite(secs) && secs > 0 ? secs : null;
+}
+
 /** Converts Electron IPC wrapper strings and internal error codes into plain POS copy. */
 export function humanizePosError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
@@ -160,6 +179,11 @@ export function humanizePosError(err: unknown, fallback: string): string {
     .replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '')
     .trim();
   if (!cleaned) return fallback;
+
+  const rateLimitSecs = parsePinRateLimitSeconds(cleaned);
+  if (rateLimitSecs !== null) {
+    return `Too many incorrect Owner PIN attempts. Please wait ${rateLimitSecs} second${rateLimitSecs === 1 ? '' : 's'} before trying again.`;
+  }
 
   for (const [code, friendly] of KNOWN_ERROR_MESSAGES) {
     if (cleaned.includes(code)) return friendly;

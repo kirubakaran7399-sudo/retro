@@ -670,13 +670,91 @@ describe('@retro/mcp POS server', () => {
         dbGui.close();
       }
 
-      // 6. PIN brute-force rate limit triggers after repeated bad attempts
+      // 6. After 8 wrong login tries: Owner-Only recovery lock blocks Cashier but lets Owner unlock immediately
       for (let i = 0; i < 8; i++) {
+        await callTool(server, 'pos_verify_pin', { pin: '9999' });
+      }
+      const cashierBlocked = await callTool(server, 'pos_verify_pin', { pin: '0000' });
+      expect(cashierBlocked.isError).toBe(true);
+      expect(cashierBlocked.rawText).toContain('OWNER_PIN_REQUIRED');
+
+      const ownerRecover = await callTool(server, 'pos_verify_pin', { pin: '1234' });
+      expect(ownerRecover.isError).toBeUndefined();
+
+      // Repeating 8 wrong + 8 wrong during Owner-Only lock triggers escalating PIN_RATE_LIMITED cooldown
+      for (let i = 0; i < 16; i++) {
         await callTool(server, 'pos_verify_pin', { pin: '9999' });
       }
       const locked = await callTool(server, 'pos_verify_pin', { pin: '1234' });
       expect(locked.isError).toBe(true);
       expect(locked.rawText).toContain('PIN_RATE_LIMITED');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('enforces strictly 4-digit PIN schemas and rejects non-4-digit PIN inputs', async () => {
+    const { server, db } = createTestServer();
+    try {
+      const listReply = JSON.parse(
+        (await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 40, method: 'tools/list' })))!,
+      );
+      const tools = listReply.result.tools as Array<{
+        name: string;
+        description: string;
+        inputSchema: { properties: Record<string, any> };
+      }>;
+      const byName = new Map(tools.map((t) => [t.name, t]));
+
+      const verifyTool = byName.get('pos_verify_pin')!;
+      expect(verifyTool.description).toContain('4-digit');
+      expect(verifyTool.description).toContain('Owner-Only recovery');
+      expect(verifyTool.inputSchema.properties.pin).toMatchObject({
+        type: 'string',
+        pattern: '^\\d{4}$',
+        minLength: 4,
+        maxLength: 4,
+      });
+
+      const updateTool = byName.get('pos_update_staff_pin')!;
+      expect(updateTool.inputSchema.properties.newPin).toMatchObject({
+        type: 'string',
+        pattern: '^\\d{4}$',
+        minLength: 4,
+        maxLength: 4,
+      });
+
+      for (const tool of tools) {
+        const ownerPinSchema = tool.inputSchema.properties.ownerPin;
+        if (ownerPinSchema) {
+          expect(ownerPinSchema).toMatchObject({
+            type: 'string',
+            pattern: '^\\d{4}$',
+            minLength: 4,
+            maxLength: 4,
+          });
+        }
+      }
+
+      const staffList = await callTool(server, 'pos_list_staff', { ownerPin: '1234' });
+      const cashier = (staffList.data.staff as Array<{ id: number; role: string }>).find(
+        (s) => s.role === 'CASHIER',
+      )!;
+      expect(cashier).toBeDefined();
+
+      const badNewPin = await callTool(server, 'pos_update_staff_pin', {
+        targetStaffId: cashier.id,
+        newPin: '12345',
+        ownerPin: '1234',
+      });
+      expect(badNewPin.isError).toBe(true);
+      expect(badNewPin.rawText).toContain('INVALID_PIN_FORMAT');
+
+      const badVerifyFive = await callTool(server, 'pos_verify_pin', { pin: '12345' });
+      expect(badVerifyFive.isError).toBe(true);
+
+      const badVerifyAlpha = await callTool(server, 'pos_verify_pin', { pin: 'abcd' });
+      expect(badVerifyAlpha.isError).toBe(true);
     } finally {
       db.close();
     }

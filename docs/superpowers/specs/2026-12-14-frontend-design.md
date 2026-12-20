@@ -1,5 +1,7 @@
 # THE RETRO CAFETERIA — Frontend Design Specification (`design.md`)
 
+> **Superseded PIN rule (`v0.1.8+`):** Staff and Owner PINs are now strictly 4 ASCII digits (`0–9`) only across all UI inputs, backend auth, and MCP schemas.
+
 This document is the single source of truth for the **THE RETRO CAFETERIA** Desktop POS frontend (`apps/pos/src/renderer/`). It defines the visual language, `1366×768`-first layout, component behaviors, and billing flows.
 
 ---

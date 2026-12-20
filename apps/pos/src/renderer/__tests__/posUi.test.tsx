@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { humanizePosError } from '../utils/posUi';
+import { humanizePosError, parsePinRateLimitSeconds, parseStrict4DigitPinPaste } from '../utils/posUi';
 
 describe('humanizePosError (m1)', () => {
   it('maps PIN_RATE_LIMITED, MENU_ITEM_ALREADY_EXISTS, INVALID_AGGREGATOR_ID, and catalog duplicates to friendly copy', () => {
@@ -26,8 +26,25 @@ describe('humanizePosError (m1)', () => {
       'already assigned to another active staff account',
     );
     expect(humanizePosError(new Error('INVALID_PIN_FORMAT'), 'Fallback')).toBe(
-      'PIN must be 4 digits.',
+      'PIN must be 4 digits (0-9).',
     );
+    expect(humanizePosError(new Error('OWNER_PIN_REQUIRED'), 'Fallback')).toBe(
+      'Too many wrong PIN attempts. Enter the Owner PIN to unlock and reset.',
+    );
+    expect(humanizePosError(new Error('PIN_RATE_LIMITED:25'), 'Fallback')).toBe(
+      'Too many incorrect Owner PIN attempts. Please wait 25 seconds before trying again.',
+    );
+    expect(humanizePosError(new Error('STAFF_NOT_FOUND'), 'Fallback')).toBe(
+      'Staff account not found.',
+    );
+    expect(parsePinRateLimitSeconds(new Error('PIN_RATE_LIMITED:12'))).toBe(12);
+    expect(parsePinRateLimitSeconds(new Error('PIN_RATE_LIMITED'))).toBeNull();
+    expect(parseStrict4DigitPinPaste('1234')).toEqual({ ok: true, value: '1234' });
+    expect(parseStrict4DigitPinPaste('12345678').ok).toBe(false);
+    expect(parseStrict4DigitPinPaste(' 1234').ok).toBe(false);
+    expect(parseStrict4DigitPinPaste('PIN: 12-34').ok).toBe(false);
+    expect(parseStrict4DigitPinPaste('abcd').ok).toBe(false);
+    expect(parseStrict4DigitPinPaste('١٢٣٤').ok).toBe(false);
     expect(humanizePosError(new Error('POSITIVE_PRICE_REQUIRED'), 'Fallback')).toContain(
       'at least one positive price',
     );
