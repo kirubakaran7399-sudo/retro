@@ -117,6 +117,7 @@ function recordLoginFailure(db: Database.Database): void {
     if (attempts >= MAX_PIN_FAILURES) {
       writeSettingValue(db, KEY_OWNER_ONLY_LOCK, '1');
       writeSettingValue(db, KEY_OWNER_LOCK_FAILURES, '0');
+      triggerEscalatingCooldown(db);
     }
   });
   tx.immediate();

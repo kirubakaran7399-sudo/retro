@@ -180,9 +180,16 @@ describe('PIN format validation & Owner-only login recovery lock', () => {
         expect(verifyPin(db, '9999')).toBeNull();
       }
       expect(readSettingValue(db, 'auth_owner_only_lock')).toBe('1');
-      expect(readSettingValue(db, 'auth_locked_until_ms') ?? '0').toBe('0');
+      expect(Number(readSettingValue(db, 'auth_locked_until_ms') ?? '0')).toBeGreaterThan(Date.now());
+      expect(readSettingValue(db, 'auth_lockout_stage')).toBe('1');
 
-      // Cashier PIN must be rejected without clearing the lock
+      // Cooldown blocks attempts immediately after the 8th wrong guess
+      expect(() => verifyPin(db, '1234')).toThrow(/^PIN_RATE_LIMITED:\d+$/);
+
+      // After cooldown expires, owner-only lock remains active and blocks cashier
+      db.prepare(`UPDATE settings SET value = ? WHERE key = 'auth_locked_until_ms'`).run(
+        String(Date.now() - 1000),
+      );
       expect(() => verifyPin(db, '0000')).toThrow('OWNER_PIN_REQUIRED');
       expect(readSettingValue(db, 'auth_owner_only_lock')).toBe('1');
 
@@ -205,16 +212,11 @@ describe('PIN format validation & Owner-only login recovery lock', () => {
   it('escalates cooldown (30s then 2m) on repeated batches of 8 wrong tries while in owner-only lock', () => {
     const db = setupDb();
     try {
-      // Trigger owner-only lock
+      // Trigger owner-only lock + immediate 30s cooldown (stage 0 -> 1)
       for (let i = 0; i < 8; i += 1) {
         expect(verifyPin(db, '9999')).toBeNull();
       }
       expect(readSettingValue(db, 'auth_owner_only_lock')).toBe('1');
-
-      // 8 more wrong tries -> 30s cooldown (stage 0 -> 1)
-      for (let i = 0; i < 8; i += 1) {
-        expect(verifyPin(db, '8888')).toBeNull();
-      }
       let caught = '';
       try {
         verifyPin(db, '1234');
