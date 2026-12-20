@@ -33,6 +33,8 @@ const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
     'An add-on with that name already exists.',
   ],
   ['ORDER_ALREADY_SETTLED', 'This order has already been paid and closed.'],
+  ['ORDER_VOIDED', 'This order has been voided and cannot be settled.'],
+  ['ORDER_CANCELLED', 'This order was cancelled and cannot be settled.'],
   [
     'OWNER_PIN_REQUIRED_FOR_DISCOUNT',
     'Owner PIN is required to apply or increase a discount.',

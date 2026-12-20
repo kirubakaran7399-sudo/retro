@@ -1281,4 +1281,149 @@ describe('orderService lifecycle', () => {
       db.close();
     }
   });
+
+  it('Bug #16: returns ORDER_VOIDED and ORDER_CANCELLED instead of ORDER_ALREADY_SETTLED', () => {
+    const db = setupDb();
+    try {
+      const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
+      const tea = db.prepare(`SELECT id, dine_in_price_paise FROM menu_items WHERE name = 'Tea'`).get() as {
+        id: number;
+        dine_in_price_paise: number;
+      };
+      const settled = settleOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: cashier.id,
+        now: new Date(2026, 5, 15, 12, 0, 0),
+        items: [{ menuItemId: tea.id, qty: 1 }],
+        payments: [{ method: 'CASH', amountPaise: tea.dine_in_price_paise }],
+      });
+      expect(() =>
+        settleOrder(db, { orderId: settled.order.id, staffId: cashier.id, payments: [] }),
+      ).toThrow('ORDER_ALREADY_SETTLED');
+
+      voidOrderWithCreditNote(db, settled.order.id, 'Mistake', false, '1234');
+      expect(() =>
+        settleOrder(db, { orderId: settled.order.id, staffId: cashier.id, payments: [] }),
+      ).toThrow('ORDER_VOIDED');
+
+      const tab = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T6',
+        staffId: cashier.id,
+        now: new Date(2026, 5, 15, 12, 0, 0),
+        items: [{ menuItemId: tea.id, qty: 1 }],
+      });
+      cancelKotItem(db, tab.id, tab.items[0].id, 0, 'Guest left', '1234');
+      expect(() =>
+        settleOrder(db, { orderId: tab.id, staffId: cashier.id, payments: [] }),
+      ).toThrow('ORDER_CANCELLED');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('Bug #17: blocks shifting owner-approved discounts across lines or order-level without Owner PIN', () => {
+    const db = setupDb();
+    try {
+      const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
+      const tea = db.prepare(`SELECT id, dine_in_price_paise FROM menu_items WHERE name = 'Tea'`).get() as {
+        id: number;
+        dine_in_price_paise: number;
+      };
+      const coffee = db
+        .prepare(`SELECT id, dine_in_price_paise FROM menu_items WHERE name LIKE '%Coffee%' AND has_variants = 0 LIMIT 1`)
+        .get() as { id: number; dine_in_price_paise: number };
+
+      const tab = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T7',
+        staffId: cashier.id,
+        ownerPin: '1234',
+        now: new Date(2026, 5, 15, 12, 0, 0),
+        items: [
+          { menuItemId: tea.id, qty: 1, discountPaise: 500 },
+          { menuItemId: coffee.id, qty: 1, discountPaise: 0 },
+        ],
+      });
+      const teaLineId = tab.items.find((i) => i.menu_item_id === tea.id)!.id;
+      const coffeeLineId = tab.items.find((i) => i.menu_item_id === coffee.id)!.id;
+
+      // Shifting 500 paise from Tea -> Coffee without Owner PIN must fail in both saveOpenOrder and settleOrder
+      expect(() =>
+        saveOpenOrder(db, {
+          orderId: tab.id,
+          channel: 'DINE_IN',
+          orderMode: 'TABLE_TAB',
+          tableNumber: 'T7',
+          staffId: cashier.id,
+          items: [
+            { orderItemId: teaLineId, menuItemId: tea.id, qty: 1, discountPaise: 0 },
+            { orderItemId: coffeeLineId, menuItemId: coffee.id, qty: 1, discountPaise: 500 },
+          ],
+        }),
+      ).toThrow('OWNER_PIN_REQUIRED_FOR_DISCOUNT');
+
+      expect(() =>
+        settleOrder(db, {
+          orderId: tab.id,
+          staffId: cashier.id,
+          items: [
+            { orderItemId: teaLineId, menuItemId: tea.id, qty: 1, discountPaise: 0 },
+            { orderItemId: coffeeLineId, menuItemId: coffee.id, qty: 1, discountPaise: 500 },
+          ],
+          payments: [{ method: 'CASH', amountPaise: tab.total_paise }],
+        }),
+      ).toThrow('OWNER_PIN_REQUIRED_FOR_DISCOUNT');
+
+      // Shifting from line discount -> order-level discount without Owner PIN must fail
+      expect(() =>
+        saveOpenOrder(db, {
+          orderId: tab.id,
+          channel: 'DINE_IN',
+          orderMode: 'TABLE_TAB',
+          tableNumber: 'T7',
+          staffId: cashier.id,
+          discountPaise: 500,
+          items: [
+            { orderItemId: teaLineId, menuItemId: tea.id, qty: 1, discountPaise: 0 },
+            { orderItemId: coffeeLineId, menuItemId: coffee.id, qty: 1, discountPaise: 0 },
+          ],
+        }),
+      ).toThrow('OWNER_PIN_REQUIRED_FOR_DISCOUNT');
+
+      // Legitimately reducing line A discount without Owner PIN succeeds
+      const reduced = saveOpenOrder(db, {
+        orderId: tab.id,
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T7',
+        staffId: cashier.id,
+        items: [
+          { orderItemId: teaLineId, menuItemId: tea.id, qty: 1, discountPaise: 300 },
+          { orderItemId: coffeeLineId, menuItemId: coffee.id, qty: 1, discountPaise: 0 },
+        ],
+      });
+      expect(reduced.discount_paise).toBe(300);
+
+      // Shifting WITH valid Owner PIN succeeds
+      const approved = saveOpenOrder(db, {
+        orderId: tab.id,
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T7',
+        staffId: cashier.id,
+        ownerPin: '1234',
+        items: [
+          { orderItemId: teaLineId, menuItemId: tea.id, qty: 1, discountPaise: 0 },
+          { orderItemId: coffeeLineId, menuItemId: coffee.id, qty: 1, discountPaise: 500 },
+        ],
+      });
+      expect(approved.discount_paise).toBe(500);
+    } finally {
+      db.close();
+    }
+  });
 });

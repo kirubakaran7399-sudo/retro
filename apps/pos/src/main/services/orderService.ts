@@ -602,11 +602,62 @@ function recalculateAndUpdateOrderTotals(
   );
 }
 
+function buildBaseLineSignature(
+  menuItemId: number,
+  variantId: number | null,
+  notes: string | null,
+  addons: Array<{ addonId: number; qtyPerItem: number }>,
+): string {
+  return `${menuItemId}|${variantId ?? ''}|${notes ?? ''}|${buildAddonsSignature(addons)}`;
+}
+
+function hasDiscountIncreaseOrShift(
+  prevItems: OrderItem[],
+  nextItems: OrderItem[],
+  prevOrderLevelDiscount: number,
+  nextOrderLevelDiscount: number,
+): boolean {
+  if (nextOrderLevelDiscount > prevOrderLevelDiscount) {
+    return true;
+  }
+
+  const unusedPrev = new Map<number, OrderItem>(prevItems.map((item) => [item.id, item]));
+  for (const next of nextItems) {
+    if (next.discount_paise <= 0) continue;
+
+    let prev = unusedPrev.get(next.id);
+    if (!prev) {
+      const nextSig = buildBaseLineSignature(
+        next.menu_item_id,
+        next.variant_id,
+        next.notes,
+        (next.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
+      );
+      prev = Array.from(unusedPrev.values()).find(
+        (candidate) =>
+          buildBaseLineSignature(
+            candidate.menu_item_id,
+            candidate.variant_id,
+            candidate.notes,
+            (candidate.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
+          ) === nextSig,
+      );
+    }
+
+    if (!prev || next.discount_paise > prev.discount_paise) {
+      return true;
+    }
+    unusedPrev.delete(prev.id);
+  }
+  return false;
+}
+
 function resolveDiscountApproval(
   discountPaise: number,
   preverifiedOwnerId: number | null,
   existingDiscountPaise: number,
   existingApprovedByStaffId: number | null,
+  hasUnapprovedShift = false,
 ): number | null {
   if (discountPaise < 0 || !Number.isInteger(discountPaise)) {
     throw new Error('INVALID_DISCOUNT');
@@ -619,7 +670,11 @@ function resolveDiscountApproval(
     return preverifiedOwnerId;
   }
 
-  if (existingApprovedByStaffId !== null && discountPaise <= existingDiscountPaise) {
+  if (
+    !hasUnapprovedShift &&
+    existingApprovedByStaffId !== null &&
+    discountPaise <= existingDiscountPaise
+  ) {
     return existingApprovedByStaffId;
   }
 
@@ -802,8 +857,8 @@ export function saveOpenOrder(db: Database.Database, input: SaveOpenOrderInput):
     assertValidPackaging(packagingPaise);
     assertValidDiscountInput(input.discountPaise);
 
-    const prevLineDiscounts =
-      input.orderId !== undefined ? getOrderItemSums(db, orderId).lineDiscounts : 0;
+    const prevItems = input.orderId !== undefined ? hydrateOrderItems(db, orderId) : [];
+    const prevLineDiscounts = prevItems.reduce((sum, item) => sum + item.discount_paise, 0);
     const existingOrderLevelDiscount = Math.max(0, existingDiscount - prevLineDiscounts);
     const orderLevelDiscount = input.discountPaise ?? existingOrderLevelDiscount;
 
@@ -811,11 +866,16 @@ export function saveOpenOrder(db: Database.Database, input: SaveOpenOrderInput):
 
     const sums = getOrderItemSums(db, orderId);
     const totalDiscountPaise = Math.min(sums.lineDiscounts + orderLevelDiscount, sums.subtotal + packagingPaise);
+    const nextItems = hydrateOrderItems(db, orderId);
+    const shifted =
+      preverifiedOwnerId === null &&
+      hasDiscountIncreaseOrShift(prevItems, nextItems, existingOrderLevelDiscount, orderLevelDiscount);
     const discountApprovedBy = resolveDiscountApproval(
       totalDiscountPaise,
       preverifiedOwnerId,
       existingDiscount,
       existingApprovedBy,
+      shifted,
     );
 
     const isTableTab = input.orderMode === 'TABLE_TAB';
@@ -1130,6 +1190,8 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
         throw new Error(`ORDER_NOT_FOUND: ${orderId}`);
       }
       if (existing.status !== 'OPEN') {
+        if (existing.status === 'VOIDED') throw new Error('ORDER_VOIDED');
+        if (existing.status === 'CANCELLED') throw new Error('ORDER_CANCELLED');
         throw new Error('ORDER_ALREADY_SETTLED');
       }
 
@@ -1228,8 +1290,8 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
     assertValidPackaging(packagingPaise);
     assertValidDiscountInput(input.discountPaise);
 
-    const prevLineDiscounts =
-      input.orderId !== undefined ? getOrderItemSums(db, orderId).lineDiscounts : 0;
+    const prevItems = input.orderId !== undefined ? hydrateOrderItems(db, orderId) : [];
+    const prevLineDiscounts = prevItems.reduce((sum, item) => sum + item.discount_paise, 0);
     const existingOrderLevelDiscount = Math.max(0, existingDiscount - prevLineDiscounts);
     const orderLevelDiscount = input.discountPaise ?? existingOrderLevelDiscount;
 
@@ -1246,11 +1308,16 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
 
     const sums = getOrderItemSums(db, orderId);
     const totalDiscountPaise = Math.min(sums.lineDiscounts + orderLevelDiscount, sums.subtotal + packagingPaise);
+    const nextItems = hydrateOrderItems(db, orderId);
+    const shifted =
+      preverifiedOwnerId === null &&
+      hasDiscountIncreaseOrShift(prevItems, nextItems, existingOrderLevelDiscount, orderLevelDiscount);
     const discountApprovedBy = resolveDiscountApproval(
       totalDiscountPaise,
       preverifiedOwnerId,
       existingDiscount,
       existingApprovedBy,
+      shifted,
     );
 
     emitPendingKotForOrder(db, orderId, businessDate);
