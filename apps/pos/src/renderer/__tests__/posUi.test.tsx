@@ -61,6 +61,8 @@ describe('humanizePosError (m1)', () => {
       ['OUTBOX_ALREADY_SENT', 'This WhatsApp receipt has already been sent.'],
       ['OUTBOX_PROCESSING', 'This WhatsApp receipt is currently being sent. Please wait a moment.'],
       ['OUTBOX_ORDER_VOIDED', 'Cannot retry WhatsApp receipt for a voided order.'],
+      ['ORDER_VOIDED', 'This order has been voided and cannot be settled.'],
+      ['ORDER_CANCELLED', 'This order was cancelled and cannot be settled.'],
       ['OUTBOX_NOT_APPLICABLE', 'WhatsApp receipt is not applicable for this order.'],
       ['VOID_REASON_REQUIRED', 'Please enter a reason before voiding this invoice.'],
       ['CANCEL_REASON_REQUIRED', 'Please enter a reason before cancelling a KOT item.'],
