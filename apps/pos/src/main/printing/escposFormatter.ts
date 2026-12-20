@@ -14,6 +14,16 @@ const LINE_WIDTH = 48;
 const DOUBLE_SIZE_LINE_WIDTH = 24;
 const MAX_RASTER_WIDTH_PX = 576;
 
+function getPaperMetrics(widthMm?: 80 | 58): {
+  lineWidth: number;
+  doubleWidth: number;
+  maxRasterWidthPx: number;
+} {
+  return widthMm === 58
+    ? { lineWidth: 32, doubleWidth: 16, maxRasterWidthPx: 384 }
+    : { lineWidth: LINE_WIDTH, doubleWidth: DOUBLE_SIZE_LINE_WIDTH, maxRasterWidthPx: MAX_RASTER_WIDTH_PX };
+}
+
 const ESC_INIT = Buffer.from([0x1b, 0x40]);
 const ESC_SELECT_USER_CHARSET = Buffer.from([0x1b, 0x25, 0x01]);
 const RUPEE_USER_CHAR = '~';
@@ -140,8 +150,17 @@ export function wrapText(text: string, maxWidth = LINE_WIDTH): string[] {
 
 class EscPosBuilder {
   private readonly chunks: Buffer[] = [ESC_INIT];
-  private lineWidth = LINE_WIDTH;
+  private readonly normalLineWidth: number;
+  private readonly doubleLineWidth: number;
+  private lineWidth: number;
   private useCustomRupee = false;
+
+  constructor(printerWidthMm: 80 | 58 = 80) {
+    const metrics = getPaperMetrics(printerWidthMm);
+    this.normalLineWidth = metrics.lineWidth;
+    this.doubleLineWidth = metrics.doubleWidth;
+    this.lineWidth = metrics.lineWidth;
+  }
 
   enableCustomRupeeGlyph(): this {
     this.useCustomRupee = true;
@@ -165,7 +184,7 @@ class EscPosBuilder {
   }
 
   doubleSize(on: boolean): this {
-    this.lineWidth = on ? DOUBLE_SIZE_LINE_WIDTH : LINE_WIDTH;
+    this.lineWidth = on ? this.doubleLineWidth : this.normalLineWidth;
     this.chunks.push(on ? SIZE_DOUBLE : SIZE_NORMAL);
     return this;
   }
@@ -261,7 +280,10 @@ function isDarkColor(r: number, g: number, b: number): boolean {
  * Parses an uncompressed BMP buffer (1-bit, 8-bit, 24-bit, or 32-bit, bottom-up or top-down)
  * and encodes it as an ESC/POS `GS v 0` monochrome raster command clamped to 576px width.
  */
-export function encodeMonochromeBmpToEscPos(bmpBuffer: Buffer): Buffer {
+export function encodeMonochromeBmpToEscPos(
+  bmpBuffer: Buffer,
+  maxRasterWidthPx = MAX_RASTER_WIDTH_PX,
+): Buffer {
   if (bmpBuffer.length < 54 || bmpBuffer.toString('ascii', 0, 2) !== 'BM') {
     throw new Error('INVALID_BMP_HEADER');
   }
@@ -293,7 +315,7 @@ export function encodeMonochromeBmpToEscPos(bmpBuffer: Buffer): Buffer {
 
   const height = Math.abs(rawHeight);
   const isTopDown = rawHeight < 0;
-  const targetWidth = Math.min(width, MAX_RASTER_WIDTH_PX);
+  const targetWidth = Math.min(width, maxRasterWidthPx);
   const rasterWidthBytes = Math.ceil(targetWidth / 8);
   const rowStrideBytes = Math.floor((bpp * width + 31) / 32) * 4;
 
@@ -367,38 +389,39 @@ export function encodeMonochromeBmpToEscPos(bmpBuffer: Buffer): Buffer {
 export class LogoRasterCache {
   private readonly cache = new Map<string, { mtimeMs: number; raster: Buffer }>();
 
-  getLogoRaster(logoPath: string): Buffer | undefined {
+  getLogoRaster(logoPath: string, maxRasterWidthPx = MAX_RASTER_WIDTH_PX): Buffer | undefined {
     const trimmed = logoPath.trim();
     if (!trimmed) {
       return undefined;
     }
 
     const resolved = path.resolve(trimmed);
+    const cacheKey = `${resolved}::${maxRasterWidthPx}`;
     let stat: fs.Stats;
     try {
       stat = fs.statSync(resolved);
     } catch {
-      this.cache.delete(resolved);
+      this.cache.delete(cacheKey);
       return undefined;
     }
 
     if (!stat.isFile()) {
-      this.cache.delete(resolved);
+      this.cache.delete(cacheKey);
       return undefined;
     }
 
-    const existing = this.cache.get(resolved);
+    const existing = this.cache.get(cacheKey);
     if (existing && existing.mtimeMs === stat.mtimeMs) {
       return existing.raster;
     }
 
     try {
       const bmpBuf = fs.readFileSync(resolved);
-      const raster = encodeMonochromeBmpToEscPos(bmpBuf);
-      this.cache.set(resolved, { mtimeMs: stat.mtimeMs, raster });
+      const raster = encodeMonochromeBmpToEscPos(bmpBuf, maxRasterWidthPx);
+      this.cache.set(cacheKey, { mtimeMs: stat.mtimeMs, raster });
       return raster;
     } catch {
-      this.cache.delete(resolved);
+      this.cache.delete(cacheKey);
       return undefined;
     }
   }
@@ -465,7 +488,11 @@ function formatChannelLabel(channel: Channel, tableNumber: string | null): strin
   return channel;
 }
 
-function appendRestaurantHeader(b: EscPosBuilder, settings: RestaurantSettings): void {
+function appendRestaurantHeader(
+  b: EscPosBuilder,
+  settings: RestaurantSettings,
+  showGstDetails = true,
+): void {
   b.alignCenter().bold(true);
   b.centerWrapped(settings.restaurant_name);
   b.bold(false);
@@ -476,16 +503,20 @@ function appendRestaurantHeader(b: EscPosBuilder, settings: RestaurantSettings):
   if (settings.phone.trim()) {
     b.centerWrapped(`Ph: ${settings.phone.trim()}`);
   }
-  if (settings.gstin.trim()) {
-    b.centerWrapped(`GSTIN: ${settings.gstin.trim()}`);
+  if (showGstDetails) {
+    if (settings.gstin.trim()) {
+      b.centerWrapped(`GSTIN: ${settings.gstin.trim()}`);
+    }
+    const sac = settings.sac_code.trim();
+    if (sac) {
+      b.centerWrapped(`SAC: ${sac}`);
+    }
+    if (settings.place_of_supply.trim()) {
+      b.centerWrapped(`Place of Supply: ${settings.place_of_supply.trim()}`);
+    }
   }
   if (settings.fssai_license.trim()) {
     b.centerWrapped(`FSSAI: ${settings.fssai_license.trim()}`);
-  }
-  const sac = settings.sac_code.trim() || '996331';
-  b.centerWrapped(`SAC: ${sac}`);
-  if (settings.place_of_supply.trim()) {
-    b.centerWrapped(`Place of Supply: ${settings.place_of_supply.trim()}`);
   }
   b.alignLeft();
 }
@@ -538,7 +569,7 @@ export function formatCustomerBillEscPos(
   options: FormatBillOptions = {},
 ): Buffer {
   const sym = safeThermalCurrencySymbol(settings.currency_symbol);
-  const b = new EscPosBuilder();
+  const b = new EscPosBuilder(settings.printer_width_mm);
   if (sym === '₹') {
     b.enableCustomRupeeGlyph();
   }
@@ -547,7 +578,12 @@ export function formatCustomerBillEscPos(
     b.alignCenter().raw(options.logoRaster).line();
   }
 
-  appendRestaurantHeader(b, settings);
+  const isProforma = Boolean(options.isProforma);
+  const isAggregator = !isProforma && order.gst_liability === 'AGGREGATOR_SEC_9_5';
+  const hasTax = order.cgst_paise > 0 || order.sgst_paise > 0;
+  const showGst = !isAggregator && (isProforma ? settings.gst_enabled : hasTax);
+
+  appendRestaurantHeader(b, settings, showGst);
 
   if (options.isTest) {
     b.bold(true).centerWrapped('*** TEST PRINT - NOT A BILL ***').bold(false);
@@ -560,9 +596,6 @@ export function formatCustomerBillEscPos(
   }
 
   b.divider('=');
-
-  const isProforma = Boolean(options.isProforma);
-  const isAggregator = !isProforma && order.gst_liability === 'AGGREGATOR_SEC_9_5';
 
   if (options.isTest) {
     b.bold(true).centerWrapped('TEST RECEIPT').bold(false);
@@ -579,7 +612,7 @@ export function formatCustomerBillEscPos(
         .bold(false);
     }
   } else {
-    b.bold(true).centerWrapped('TAX INVOICE').bold(false);
+    b.bold(true).centerWrapped(showGst ? 'TAX INVOICE' : 'BILL / RECEIPT').bold(false);
   }
 
   b.alignLeft().divider('-');
@@ -607,7 +640,7 @@ export function formatCustomerBillEscPos(
     b.twoCol('Discount', `-${formatCurrency(order.discount_paise, sym)}`);
   }
 
-  if (!isAggregator) {
+  if (showGst) {
     b.twoCol('Taxable Value', formatCurrency(order.taxable_paise, sym));
     b.twoCol('CGST 2.5%', formatCurrency(order.cgst_paise, sym));
     b.twoCol('SGST 2.5%', formatCurrency(order.sgst_paise, sym));
@@ -663,10 +696,10 @@ export function formatKotEscPos(
     OrderWithItems,
     'channel' | 'order_mode' | 'table_number' | 'daily_token' | 'external_aggregator_id'
   >,
-  _settings: RestaurantSettings,
+  settings: RestaurantSettings,
   options: FormatKotOptions = {},
 ): Buffer {
-  const b = new EscPosBuilder();
+  const b = new EscPosBuilder(settings.printer_width_mm);
 
   if (options.isTest) {
     b.bold(true).centerWrapped('*** TEST KOT - NOT FOR KITCHEN ***').bold(false);
@@ -737,12 +770,18 @@ export function formatCreditNoteEscPos(
   options: { isDuplicate?: boolean } = {},
 ): Buffer {
   const sym = safeThermalCurrencySymbol(settings.currency_symbol);
-  const b = new EscPosBuilder();
+  const b = new EscPosBuilder(settings.printer_width_mm);
   if (sym === '₹') {
     b.enableCustomRupeeGlyph();
   }
 
-  appendRestaurantHeader(b, settings);
+  const isAggregator =
+    order.gst_liability === 'AGGREGATOR_SEC_9_5' ||
+    order.channel === 'SWIGGY' ||
+    order.channel === 'ZOMATO';
+  const showGst = !isAggregator && (creditNote.cgst_paise > 0 || creditNote.sgst_paise > 0);
+
+  appendRestaurantHeader(b, settings, showGst);
   b.divider('=');
   if (options.isDuplicate) {
     b.bold(true).centerWrapped('*** DUPLICATE ***').bold(false);
@@ -750,10 +789,6 @@ export function formatCreditNoteEscPos(
   b.bold(true).centerWrapped('*** CREDIT NOTE ***').bold(false);
   b.alignLeft().divider('-');
 
-  const isAggregator =
-    order.gst_liability === 'AGGREGATOR_SEC_9_5' ||
-    order.channel === 'SWIGGY' ||
-    order.channel === 'ZOMATO';
   b.wrappedLines(`Credit Note: ${creditNote.credit_note_number}`);
   b.wrappedLines(`Original Invoice: ${creditNote.original_invoice_number}`);
   b.wrappedLines(`Date: ${formatThermalDateTime(creditNote.created_at)}`);
@@ -762,7 +797,7 @@ export function formatCreditNoteEscPos(
   b.wrappedLines(`Stock Restored: ${creditNote.restore_stock ? 'YES' : 'NO'}`);
 
   b.divider('-');
-  if (!isAggregator) {
+  if (showGst) {
     b.twoCol('Taxable Value', formatCurrency(creditNote.taxable_paise, sym));
     b.twoCol('CGST 2.5%', formatCurrency(creditNote.cgst_paise, sym));
     b.twoCol('SGST 2.5%', formatCurrency(creditNote.sgst_paise, sym));
@@ -785,12 +820,19 @@ export function formatDailyZReportEscPos(
   settings: RestaurantSettings,
 ): Buffer {
   const sym = safeThermalCurrencySymbol(settings.currency_symbol);
-  const b = new EscPosBuilder();
+  const b = new EscPosBuilder(settings.printer_width_mm);
   if (sym === '₹') {
     b.enableCustomRupeeGlyph();
   }
 
-  appendRestaurantHeader(b, settings);
+  const showGst =
+    settings.gst_enabled ||
+    report.directCgstPaise > 0 ||
+    report.directSgstPaise > 0 ||
+    report.creditNoteCgstPaise > 0 ||
+    report.creditNoteSgstPaise > 0;
+
+  appendRestaurantHeader(b, settings, showGst);
   b.divider('=');
   b.bold(true).centerWrapped('DAILY Z-REPORT').bold(false);
   b.alignLeft().divider('-');
@@ -799,15 +841,17 @@ export function formatDailyZReportEscPos(
   b.wrappedLines(`Generated: ${formatThermalDateTime()}`);
   b.divider('-');
 
-  b.bold(true).line('DIRECT SALES & GST (5%)').bold(false);
+  b.bold(true).line(showGst ? 'DIRECT SALES & GST (5%)' : 'DIRECT SALES').bold(false);
   b.twoCol('Direct Orders', String(report.directOrderCount));
   b.twoCol('Gross Sales', formatCurrency(report.directGrossPaise, sym));
   if (report.directDiscountPaise > 0) {
     b.twoCol('Discounts', `-${formatCurrency(report.directDiscountPaise, sym)}`);
   }
-  b.twoCol('Taxable Value', formatCurrency(report.directTaxablePaise, sym));
-  b.twoCol('CGST 2.5%', formatCurrency(report.directCgstPaise, sym));
-  b.twoCol('SGST 2.5%', formatCurrency(report.directSgstPaise, sym));
+  if (showGst) {
+    b.twoCol('Taxable Value', formatCurrency(report.directTaxablePaise, sym));
+    b.twoCol('CGST 2.5%', formatCurrency(report.directCgstPaise, sym));
+    b.twoCol('SGST 2.5%', formatCurrency(report.directSgstPaise, sym));
+  }
   b.twoCol('Round-off', formatCurrency(report.directRoundOffPaise, sym));
   b.bold(true).twoCol('Direct Total', formatCurrency(report.directTotalPaise, sym)).bold(false);
 
@@ -821,14 +865,16 @@ export function formatDailyZReportEscPos(
   b.twoCol('Aggregator Payout', formatCurrency(report.aggregatorPayoutTotalPaise, sym));
 
   b.divider('-');
-  b.bold(true).line('CREDIT NOTES & NET GST').bold(false);
+  b.bold(true).line(showGst ? 'CREDIT NOTES & NET GST' : 'CREDIT NOTES').bold(false);
   b.twoCol('Voided Orders', String(report.voidedCount));
   b.twoCol('Direct Credit Notes', formatCurrency(report.directCreditNoteTotalPaise, sym));
   b.twoCol('Aggregator CN', formatCurrency(report.aggregatorCreditNoteTotalPaise, sym));
   b.twoCol('Total Credit Notes', formatCurrency(report.creditNoteTotalPaise, sym));
-  b.twoCol('CN GST Reversal', formatCurrency(report.creditNoteCgstPaise + report.creditNoteSgstPaise, sym));
-  b.divider('-');
-  b.bold(true).twoCol('Net Payable GST', formatCurrency(report.netPayableGstPaise, sym)).bold(false);
+  if (showGst) {
+    b.twoCol('CN GST Reversal', formatCurrency(report.creditNoteCgstPaise + report.creditNoteSgstPaise, sym));
+    b.divider('-');
+    b.bold(true).twoCol('Net Payable GST', formatCurrency(report.netPayableGstPaise, sym)).bold(false);
+  }
 
   if (report.topItems.length > 0) {
     b.divider('-');

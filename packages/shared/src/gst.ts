@@ -13,7 +13,7 @@ export function calculateOrderTotals(input: TaxInput): TaxBreakdown {
   const totalPaise = Math.round(grossPaise / 100) * 100;
   const roundOffPaise = totalPaise - grossPaise;
 
-  if (input.gstLiability === 'AGGREGATOR_SEC_9_5') {
+  if (input.gstLiability === 'AGGREGATOR_SEC_9_5' || input.gstEnabled === false) {
     return {
       grossPaise,
       taxablePaise: grossPaise,

@@ -30,6 +30,8 @@ const BASE_SETTINGS: RestaurantSettings = {
   aggregator_prefix: 'AGG',
   business_day_cutoff_hour: 4,
   printer_name: 'ATPOS HL-300',
+  printer_width_mm: 80,
+  gst_enabled: true,
   currency_symbol: 'Rs.',
   logo_path: '',
   backup_dir: 'C:\\RetroBackups',

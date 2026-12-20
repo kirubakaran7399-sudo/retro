@@ -568,12 +568,18 @@ function recalculateAndUpdateOrderTotals(
   discountApprovedByStaffId: number | null,
 ): void {
   const sumRow = getOrderItemSums(db, orderId);
+  const gstEnabledRow = db.prepare(`SELECT value FROM settings WHERE key = 'gst_enabled'`).get() as
+    | { value: string }
+    | undefined;
+  const rawGst = (gstEnabledRow?.value ?? 'true').trim().toLowerCase();
+  const gstEnabled = rawGst !== 'false' && rawGst !== '0';
 
   const totals = calculateOrderTotals({
     subtotalPaise: sumRow.subtotal,
     packagingPaise,
     discountPaise,
     gstLiability,
+    gstEnabled,
   });
 
   db.prepare(

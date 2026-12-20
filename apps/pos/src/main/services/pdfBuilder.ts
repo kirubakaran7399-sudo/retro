@@ -142,6 +142,9 @@ export async function buildReceiptPdf(
       doc.moveDown(0.25);
     };
 
+    const isAggregator = order.gst_liability === 'AGGREGATOR_SEC_9_5';
+    const showGst = !isAggregator && (order.cgst_paise > 0 || order.sgst_paise > 0);
+
     // Header
     doc.font('Helvetica-Bold').fontSize(14).fillColor('#0f172a').text(settings.restaurant_name, {
       align: 'center',
@@ -149,17 +152,28 @@ export async function buildReceiptPdf(
     doc.font('Helvetica').fontSize(8.5).fillColor('#334155');
     if (settings.address) doc.text(settings.address, { align: 'center' });
     if (settings.phone) doc.text(`Phone: ${settings.phone}`, { align: 'center' });
-    if (settings.gstin) doc.text(`GSTIN: ${settings.gstin}`, { align: 'center' });
+    if (showGst && settings.gstin) doc.text(`GSTIN: ${settings.gstin}`, { align: 'center' });
     if (settings.fssai_license) doc.text(`FSSAI: ${settings.fssai_license}`, { align: 'center' });
-    doc.text(
-      `SAC: ${settings.sac_code || '996331'} | Place of Supply: ${settings.place_of_supply || 'Local'}`,
-      { align: 'center' },
-    );
+    if (showGst) {
+      const gstParts = [
+        settings.sac_code.trim() ? `SAC: ${settings.sac_code.trim()}` : null,
+        settings.place_of_supply.trim() ? `Place of Supply: ${settings.place_of_supply.trim()}` : null,
+      ].filter(Boolean);
+      if (gstParts.length > 0) {
+        doc.text(gstParts.join(' | '), { align: 'center' });
+      }
+    }
 
     drawDivider();
 
     // Invoice Metadata
-    doc.font('Helvetica-Bold').fontSize(10).fillColor('#0f172a').text('TAX INVOICE', { align: 'center' });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(10)
+      .fillColor('#0f172a')
+      .text(isAggregator ? 'AGGREGATOR ORDER SLIP' : showGst ? 'TAX INVOICE' : 'BILL / RECEIPT', {
+        align: 'center',
+      });
     doc.moveDown(0.3);
     doc.font('Helvetica').fontSize(8.5).fillColor('#1e293b');
     doc.text(`Invoice No: ${order.invoice_number ?? `OPEN #${order.id}`}`);
@@ -245,11 +259,11 @@ export async function buildReceiptPdf(
       drawKeyValue('Discount', `-${money(order.discount_paise)}`);
     }
 
-    if (order.gst_liability === 'RESTAURANT_5PCT') {
+    if (showGst) {
       drawKeyValue('Taxable Value', money(order.taxable_paise));
       drawKeyValue('CGST (2.5%)', money(order.cgst_paise));
       drawKeyValue('SGST (2.5%)', money(order.sgst_paise));
-    } else {
+    } else if (isAggregator) {
       doc.font('Helvetica').fontSize(8).fillColor('#475569').text(
         'GST u/s 9(5) collected and remitted by aggregator.',
       );

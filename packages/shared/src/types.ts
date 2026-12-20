@@ -58,6 +58,8 @@ export interface RestaurantSettings {
   aggregator_prefix: string;
   business_day_cutoff_hour: number;
   printer_name: string;
+  printer_width_mm: 80 | 58;
+  gst_enabled: boolean;
   currency_symbol: string;
   logo_path: string;
   backup_dir: string;
@@ -269,6 +271,7 @@ export interface TaxInput {
   packagingPaise: number;
   discountPaise: number;
   gstLiability: GstLiability;
+  gstEnabled?: boolean;
 }
 
 export interface TaxBreakdown {

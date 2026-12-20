@@ -81,6 +81,8 @@ function settingsToForm(settings: RestaurantSettings): Record<keyof RestaurantSe
     aggregator_prefix: settings.aggregator_prefix,
     business_day_cutoff_hour: String(settings.business_day_cutoff_hour),
     printer_name: settings.printer_name,
+    printer_width_mm: String(settings.printer_width_mm),
+    gst_enabled: String(settings.gst_enabled),
     currency_symbol: settings.currency_symbol || 'Rs.',
     logo_path: settings.logo_path,
     backup_dir: settings.backup_dir,
@@ -1460,6 +1462,34 @@ export function SettingsAndMenuView({
               </div>
 
               <div>
+                <span className="block font-medium text-[#6E5A4B] mb-1">
+                  GST Billing (5% Inclusive)
+                </span>
+                <div className="flex gap-2">
+                  {(
+                    [
+                      { value: 'true', label: 'GST On' },
+                      { value: 'false', label: 'GST Off' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      id={opt.value === 'true' ? 'set-gst-enabled' : 'set-gst-disabled'}
+                      type="button"
+                      onClick={() => updateField('gst_enabled', opt.value)}
+                      className={`flex-1 py-2 rounded-lg border font-bold text-xs transition-colors ${
+                        form.gst_enabled === opt.value
+                          ? 'border-[#D98A1F] bg-[#D98A1F]/15 text-[#2B1E16]'
+                          : 'border-[#E3D7C5] bg-[#FFFFFF] text-[#6E5A4B] hover:bg-[#F3EADA]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
                 <label htmlFor="set-gstin" className="block font-medium text-[#6E5A4B] mb-1">
                   GSTIN
                 </label>
@@ -2445,7 +2475,7 @@ export function SettingsAndMenuView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             <div>
               <label htmlFor="set-printer-name" className="block font-medium text-[#6E5A4B] mb-1">
                 Windows Printer Queue Name
@@ -2459,6 +2489,32 @@ export function SettingsAndMenuView({
               />
               <p className="mt-1 text-[11px] text-[#6E5A4B]">
                 Must match the exact Windows Raw Print Spooler queue name (default: ATPOS HL-300).
+              </p>
+            </div>
+
+            <div>
+              <span className="block font-medium text-[#6E5A4B] mb-1">
+                Thermal Paper Width
+              </span>
+              <div className="flex gap-2">
+                {(['80', '58'] as const).map((w) => (
+                  <button
+                    key={w}
+                    id={`set-printer-width-${w}`}
+                    type="button"
+                    onClick={() => updateField('printer_width_mm', w)}
+                    className={`flex-1 py-2 rounded-lg border font-bold text-xs transition-colors ${
+                      form.printer_width_mm === w
+                        ? 'border-[#D98A1F] bg-[#D98A1F]/15 text-[#2B1E16]'
+                        : 'border-[#E3D7C5] bg-[#FFFFFF] text-[#6E5A4B] hover:bg-[#F3EADA]'
+                    }`}
+                  >
+                    {w}mm
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1 text-[11px] text-[#6E5A4B]">
+                80mm prints 48 chars/line; 58mm prints 32 chars/line.
               </p>
             </div>
 

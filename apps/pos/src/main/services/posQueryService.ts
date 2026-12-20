@@ -102,6 +102,9 @@ export function getRestaurantSettings(db: Database.Database): RestaurantSettings
 
   const cutoff = Number(map.business_day_cutoff_hour);
   const retention = Number(map.backup_retention_days);
+  const rawGst = (map.gst_enabled ?? 'true').trim().toLowerCase();
+  const gstEnabled = rawGst !== 'false' && rawGst !== '0';
+  const printerWidthMm: 80 | 58 = Number(map.printer_width_mm) === 58 ? 58 : 80;
 
   return {
     restaurant_name: map.restaurant_name,
@@ -116,6 +119,8 @@ export function getRestaurantSettings(db: Database.Database): RestaurantSettings
     aggregator_prefix: map.aggregator_prefix,
     business_day_cutoff_hour: Number.isFinite(cutoff) ? cutoff : 4,
     printer_name: map.printer_name,
+    printer_width_mm: printerWidthMm,
+    gst_enabled: gstEnabled,
     currency_symbol: map.currency_symbol || 'Rs.',
     logo_path: map.logo_path,
     backup_dir: map.backup_dir,
@@ -167,6 +172,23 @@ export function updateRestaurantSettings(
     }
     if (patch.gstin !== undefined) {
       normalizedValues.gstin = String(patch.gstin).trim().toUpperCase();
+    }
+    if (patch.gst_enabled !== undefined) {
+      const rawGst = String(patch.gst_enabled).trim().toLowerCase();
+      if (rawGst === 'true' || rawGst === '1') {
+        normalizedValues.gst_enabled = 'true';
+      } else if (rawGst === 'false' || rawGst === '0') {
+        normalizedValues.gst_enabled = 'false';
+      } else {
+        throw new Error('INVALID_GST_ENABLED');
+      }
+    }
+    if (patch.printer_width_mm !== undefined) {
+      const rawWidth = String(patch.printer_width_mm).trim();
+      if (rawWidth !== '80' && rawWidth !== '58') {
+        throw new Error('INVALID_PRINTER_WIDTH');
+      }
+      normalizedValues.printer_width_mm = rawWidth;
     }
     if (patch.logo_path !== undefined) {
       const trimmedLogo = String(patch.logo_path).trim();

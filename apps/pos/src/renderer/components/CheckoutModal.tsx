@@ -38,6 +38,7 @@ export interface CheckoutConfirmPayload {
 interface CheckoutModalProps {
   isOpen?: boolean;
   channel: Channel;
+  gstEnabled?: boolean;
   currencySymbol: string;
   subtotalPaise: number;
   initialPackagingPaise: number;
@@ -85,6 +86,7 @@ function formatMethodLabel(method: SplitMethod): string {
 export function CheckoutModal({
   isOpen = true,
   channel,
+  gstEnabled = true,
   currencySymbol: _currencySymbol,
   subtotalPaise,
   initialPackagingPaise,
@@ -128,6 +130,7 @@ export function CheckoutModal({
     packagingPaise,
     discountPaise: totalDiscountPaise,
     gstLiability,
+    gstEnabled,
   });
 
   const [tenderTab, setTenderTab] = useState<TenderTab>('CASH');
@@ -196,6 +199,7 @@ export function CheckoutModal({
       packagingPaise: initPkg,
       discountPaise: Math.min(initLineDisc + initOrderDisc, subtotalPaise + initPkg),
       gstLiability,
+      gstEnabled,
     }).totalPaise;
     const halfRoundedPaise = Math.floor(initTotal / 200) * 100;
 
@@ -242,6 +246,7 @@ export function CheckoutModal({
     lineDiscountPaise,
     initialRiderCode,
     gstLiability,
+    gstEnabled,
     onSubmittingChange,
   ]);
 
@@ -597,7 +602,9 @@ export function CheckoutModal({
             <p className="text-xs text-[#6E5A4B] mt-0.5">
               {isAggregator
                 ? 'Platform collects & remits GST under Sec 9(5)'
-                : '5% GST inclusive (2.5% CGST + 2.5% SGST)'}
+                : gstEnabled
+                  ? '5% GST inclusive (2.5% CGST + 2.5% SGST)'
+                  : 'GST disabled (Non-GST Bill)'}
             </p>
           </div>
 
@@ -715,26 +722,33 @@ export function CheckoutModal({
 
               <div className="border-t border-[#E3D7C5] pt-2.5 space-y-1 text-xs text-[#6E5A4B]">
                 {!isAggregator ? (
-                  <>
-                    <div className="flex justify-between">
-                      <span>Taxable Value</span>
-                      <span className="tabular-nums">
-                        {formatCurrency(totals.taxablePaise, UI_CURRENCY)}
-                      </span>
+                  gstEnabled ? (
+                    <>
+                      <div className="flex justify-between">
+                        <span>Taxable Value</span>
+                        <span className="tabular-nums">
+                          {formatCurrency(totals.taxablePaise, UI_CURRENCY)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>CGST (2.5%)</span>
+                        <span className="tabular-nums">
+                          {formatCurrency(totals.cgstPaise, UI_CURRENCY)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>SGST (2.5%)</span>
+                        <span className="tabular-nums">
+                          {formatCurrency(totals.sgstPaise, UI_CURRENCY)}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex justify-between font-medium text-[#6E5A4B]">
+                      <span>GST</span>
+                      <span className="tabular-nums">Not Applicable</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span>CGST (2.5%)</span>
-                      <span className="tabular-nums">
-                        {formatCurrency(totals.cgstPaise, UI_CURRENCY)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>SGST (2.5%)</span>
-                      <span className="tabular-nums">
-                        {formatCurrency(totals.sgstPaise, UI_CURRENCY)}
-                      </span>
-                    </div>
-                  </>
+                  )
                 ) : (
                   <div className="flex justify-between font-medium text-[#2B1E16]">
                     <span>Restaurant GST</span>

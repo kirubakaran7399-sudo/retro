@@ -53,6 +53,8 @@ function makeSettings(overrides: Partial<RestaurantSettings> = {}): RestaurantSe
     aggregator_prefix: 'AGG',
     business_day_cutoff_hour: 4,
     printer_name: 'ATPOS HL-300',
+    printer_width_mm: 80,
+    gst_enabled: true,
     currency_symbol: 'Rs.',
     logo_path: '',
     backup_dir: '',
@@ -1029,5 +1031,46 @@ describe('windowsSpooler PrintQueue', () => {
       ),
     ).join('\n');
     expect(kotText).toContain('*** TEST KOT - NOT FOR KITCHEN ***');
+  });
+
+  it('wraps 58mm receipts to 32 columns, hides GST on non-GST bills, preserves historical GST, and omits SAC on aggregator slips', () => {
+    const order = makeOrder({ cgst_paise: 0, sgst_paise: 0, taxable_paise: 24000, total_paise: 24000 });
+    const nonGst58 = makeSettings({ printer_width_mm: 58, gst_enabled: false, sac_code: '' });
+    const nonGstLines = extractPrintableLines(formatCustomerBillEscPos(order, nonGst58));
+    for (const line of nonGstLines) {
+      expect(line.length).toBeLessThanOrEqual(32);
+    }
+    const nonGstText = nonGstLines.join('\n');
+    expect(nonGstText).toContain('BILL / RECEIPT');
+    expect(nonGstText).not.toContain('TAX INVOICE');
+    expect(nonGstText).not.toContain('CGST');
+    expect(nonGstText).not.toContain('SGST');
+    expect(nonGstText).not.toContain('GSTIN:');
+    expect(nonGstText).not.toContain('SAC:');
+
+    // Historical GST bill reprinted while gst_enabled is false must still display tax breakdown
+    const historicalGstOrder = makeOrder({ cgst_paise: 571, sgst_paise: 572, taxable_paise: 22857, total_paise: 24000 });
+    const histText = extractPrintableLines(formatCustomerBillEscPos(historicalGstOrder, nonGst58)).join('\n');
+    expect(histText).toContain('TAX INVOICE');
+    expect(histText).toContain('CGST 2.5%');
+    expect(histText).toContain('SGST 2.5%');
+
+    // Aggregator Sec 9(5) slip must omit GSTIN, SAC (no hardcoded 996331 fallback), and Place of Supply
+    const aggOrder = makeOrder({
+      channel: 'SWIGGY',
+      order_mode: 'AGGREGATOR',
+      gst_liability: 'AGGREGATOR_SEC_9_5',
+      external_aggregator_id: '4821',
+      cgst_paise: 0,
+      sgst_paise: 0,
+    });
+    const aggText = extractPrintableLines(
+      formatCustomerBillEscPos(aggOrder, makeSettings({ gst_enabled: true, sac_code: '' })),
+    ).join('\n');
+    expect(aggText).toContain('AGGREGATOR ORDER SLIP');
+    expect(aggText).not.toContain('GSTIN:');
+    expect(aggText).not.toContain('SAC:');
+    expect(aggText).not.toContain('996331');
+    expect(aggText).not.toContain('Place of Supply');
   });
 });

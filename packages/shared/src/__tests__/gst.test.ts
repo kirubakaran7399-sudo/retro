@@ -101,6 +101,22 @@ describe('calculateOrderTotals', () => {
       expect(iterRes.totalPaise % 100).toBe(0);
     }
   });
+
+  it('sets zero GST when gstEnabled is false while preserving round-off invariant', () => {
+    const res = calculateOrderTotals({
+      subtotalPaise: 21050,
+      packagingPaise: 500,
+      discountPaise: 100,
+      gstLiability: 'RESTAURANT_5PCT',
+      gstEnabled: false,
+    });
+    expect(res.grossPaise).toBe(21450);
+    expect(res.taxablePaise).toBe(21450);
+    expect(res.cgstPaise).toBe(0);
+    expect(res.sgstPaise).toBe(0);
+    expect(res.roundOffPaise).toBe(50);
+    expect(res.totalPaise).toBe(21500);
+  });
 });
 
 describe('04:00 AM cutoff & FY rollover', () => {

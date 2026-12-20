@@ -205,7 +205,8 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   }
 
   function getCachedLogo(settings: RestaurantSettings): Buffer | undefined {
-    return settings.logo_path ? logoCache.getLogoRaster(settings.logo_path) : undefined;
+    const maxWidthPx = settings.printer_width_mm === 58 ? 384 : 576;
+    return settings.logo_path ? logoCache.getLogoRaster(settings.logo_path, maxWidthPx) : undefined;
   }
 
   function requireOwnerAuth(ownerPin: string): void {

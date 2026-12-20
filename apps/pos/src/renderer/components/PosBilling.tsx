@@ -361,8 +361,9 @@ export function PosBilling({
         packagingPaise,
         discountPaise: totalDiscountPaise,
         gstLiability,
+        gstEnabled: settings.gst_enabled,
       }),
-    [subtotalPaise, packagingPaise, totalDiscountPaise, gstLiability],
+    [subtotalPaise, packagingPaise, totalDiscountPaise, gstLiability, settings.gst_enabled],
   );
 
   const activeOrderUnsavedEdits = useMemo(
@@ -1686,13 +1687,15 @@ export function PosBilling({
             )}
 
             {!isAggregator ? (
-              <div className="flex justify-between text-[#6E5A4B]">
-                <span>CGST (2.5%) + SGST (2.5%)</span>
-                <span className="tabular-nums">
-                  {formatCurrency(totals.cgstPaise, UI_CURRENCY)} +{' '}
-                  {formatCurrency(totals.sgstPaise, UI_CURRENCY)}
-                </span>
-              </div>
+              settings.gst_enabled ? (
+                <div className="flex justify-between text-[#6E5A4B]">
+                  <span>CGST (2.5%) + SGST (2.5%)</span>
+                  <span className="tabular-nums">
+                    {formatCurrency(totals.cgstPaise, UI_CURRENCY)} +{' '}
+                    {formatCurrency(totals.sgstPaise, UI_CURRENCY)}
+                  </span>
+                </div>
+              ) : null
             ) : (
               <div className="flex justify-between text-[#2E7D4F] font-medium">
                 <span>GST</span>
@@ -1996,6 +1999,7 @@ export function PosBilling({
       {showCheckoutModal && (
         <CheckoutModal
           channel={channel}
+          gstEnabled={settings.gst_enabled}
           currencySymbol={currencySymbol}
           subtotalPaise={subtotalPaise}
           initialPackagingPaise={packagingPaise}
