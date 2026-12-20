@@ -36,12 +36,27 @@ if (-not $isWarmup -and -not $isDaemon -and [string]::IsNullOrWhiteSpace($printe
   throw 'Printer name is required'
 }
 $dllPath = $env:RETRO_RAW_PRINTER_DLL
+$dllHashPath = if ($dllPath) { "$dllPath.sha256" } else { $null }
 if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
   if ($dllPath -and (Test-Path -LiteralPath $dllPath)) {
     try {
+      $item = Get-Item -LiteralPath $dllPath -Force
+      if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'Refusing to load reparse-point DLL'
+      }
+      if ($dllHashPath -and (Test-Path -LiteralPath $dllHashPath)) {
+        $expectedHash = (Get-Content -LiteralPath $dllHashPath -Raw).Trim().ToLowerInvariant()
+        $actualHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if (-not $expectedHash -or $actualHash -ne $expectedHash) {
+          throw 'Spooler DLL SHA-256 mismatch'
+        }
+      } else {
+        throw 'Missing spooler DLL SHA-256 sidecar'
+      }
       Add-Type -Path $dllPath
     } catch {
       Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue
+      if ($dllHashPath) { Remove-Item -LiteralPath $dllHashPath -Force -ErrorAction SilentlyContinue }
     }
   }
   if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
@@ -122,16 +137,24 @@ public static class RawPrinterHelper {
       $tmpDll = "$dllPath.$PID.tmp"
       Add-Type -TypeDefinition $source -Language CSharp -OutputAssembly $tmpDll -OutputType Library
       try {
+        $newHash = (Get-FileHash -LiteralPath $tmpDll -Algorithm SHA256).Hash.ToLowerInvariant()
         Move-Item -LiteralPath $tmpDll -Destination $dllPath -Force
+        if ($dllHashPath) {
+          Set-Content -LiteralPath $dllHashPath -Value $newHash -Encoding Ascii -NoNewline
+        }
+        $checkItem = Get-Item -LiteralPath $dllPath -Force
+        if (($checkItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+          throw 'Refusing to load reparse-point DLL'
+        }
+        $loadedHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($loadedHash -ne $newHash) {
+          throw 'Spooler DLL SHA-256 mismatch after move'
+        }
         Add-Type -Path $dllPath
       } catch {
-        if (Test-Path -LiteralPath $tmpDll) {
-          Add-Type -Path $tmpDll
-          Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
-        } elseif (Test-Path -LiteralPath $dllPath) {
-          Add-Type -Path $dllPath
-        } else {
-          throw
+        Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+        if (-not ([System.Management.Automation.PSTypeName]'RawPrinterHelper').Type) {
+          Add-Type -TypeDefinition $source -Language CSharp
         }
       }
     } else {
@@ -176,9 +199,14 @@ const SPOOLER_SCRIPT_HASH = createHash('sha256')
   .update(WINDOWS_RAW_SPOOLER_PS_SCRIPT)
   .digest('hex')
   .slice(0, 12);
-export const RAW_PRINTER_DLL_PATH = path.join(os.tmpdir(), `RetroRawPrinter-${SPOOLER_SCRIPT_HASH}.dll`);
-const RAW_PRINTER_LEGACY_PATH = path.join(os.tmpdir(), 'RetroRawPrinter.dll');
-void RAW_PRINTER_LEGACY_PATH;
+export function resolveRawPrinterDllPath(baseDir?: string): string {
+  const root = baseDir?.trim()
+    ? path.resolve(baseDir.trim())
+    : path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'The Retro Cafeteria POS', 'spooler');
+  return path.join(root, `RetroRawPrinter-${SPOOLER_SCRIPT_HASH}.dll`);
+}
+
+export const RAW_PRINTER_DLL_PATH = resolveRawPrinterDllPath();
 
 const WINDOWS_RAW_SPOOLER_ENCODED_CMD = encodePowerShellCommand(WINDOWS_RAW_SPOOLER_PS_SCRIPT);
 
@@ -358,6 +386,7 @@ export async function getWindowsPrinterStatus(
  * (`OpenPrinter` -> `StartDocPrinter` -> `StartPagePrinter` -> `WritePrinter` -> `EndPagePrinter` -> `EndDocPrinter` -> `ClosePrinter`).
  */
 export class WindowsRawSpoolerTransport implements RawPrintTransport {
+  private readonly dllPath: string;
   private warmupPromise: Promise<void> | null = null;
   private worker: ReturnType<typeof spawn> | null = null;
   private stdoutBuf = '';
@@ -368,8 +397,12 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
     cleanup: () => void;
   } | null = null;
 
+  constructor(dllDir?: string) {
+    this.dllPath = resolveRawPrinterDllPath(dllDir);
+  }
+
   needsColdCompile(): boolean {
-    return process.platform === 'win32' && !fs.existsSync(RAW_PRINTER_DLL_PATH);
+    return process.platform === 'win32' && !fs.existsSync(this.dllPath);
   }
 
   dispose(): void {
@@ -400,6 +433,11 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
     if (this.worker && !this.worker.killed && this.worker.exitCode === null) {
       return this.worker;
     }
+    try {
+      fs.mkdirSync(path.dirname(this.dllPath), { recursive: true });
+    } catch {
+      // Ignore directory creation errors here; PowerShell will surface any write failure
+    }
     this.stdoutBuf = '';
     this.stderrBuf = '';
     const child = spawn(
@@ -411,7 +449,7 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
         env: {
           ...process.env,
           RETRO_PRINTER_DAEMON: '1',
-          RETRO_RAW_PRINTER_DLL: RAW_PRINTER_DLL_PATH,
+          RETRO_RAW_PRINTER_DLL: this.dllPath,
         },
       },
     );
@@ -471,8 +509,13 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
   }
 
   warmup(): Promise<void> {
-    if (process.platform !== 'win32' || fs.existsSync(RAW_PRINTER_DLL_PATH)) {
+    if (process.platform !== 'win32' || fs.existsSync(this.dllPath)) {
       return Promise.resolve();
+    }
+    try {
+      fs.mkdirSync(path.dirname(this.dllPath), { recursive: true });
+    } catch {
+      // Ignore directory creation errors during speculative warmup
     }
     if (this.warmupPromise) {
       return this.warmupPromise;
@@ -490,7 +533,7 @@ export class WindowsRawSpoolerTransport implements RawPrintTransport {
           env: {
             ...process.env,
             RETRO_PRINTER_WARMUP: '1',
-            RETRO_RAW_PRINTER_DLL: RAW_PRINTER_DLL_PATH,
+            RETRO_RAW_PRINTER_DLL: this.dllPath,
           },
         },
       );
@@ -683,12 +726,13 @@ export class PrintQueue {
 export function createDefaultPrintTransport(options?: {
   virtualPreview?: boolean;
   previewDir?: string;
+  spoolerCacheDir?: string;
 }): RawPrintTransport {
   if (options?.virtualPreview || process.platform !== 'win32') {
     const dir = options?.previewDir ?? path.join(os.tmpdir(), 'retro-pos-print-preview');
     return new VirtualPreviewTransport(dir);
   }
-  const transport = new WindowsRawSpoolerTransport();
+  const transport = new WindowsRawSpoolerTransport(options?.spoolerCacheDir);
   void transport.warmup();
   return transport;
 }

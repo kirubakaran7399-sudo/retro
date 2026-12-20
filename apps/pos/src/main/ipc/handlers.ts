@@ -73,6 +73,7 @@ export interface RegisterIpcOptions {
   defaultBackupDir?: string;
   receiptsDir?: string;
   menuPhotosDir?: string;
+  spoolerCacheDir?: string;
   virtualPreview?: boolean;
   triggerWhatsappWorker?: () => void;
   updateService?: AppUpdateService;
@@ -146,7 +147,14 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
   unregisterIpcHandlers();
 
   const logoCache = options.logoCache ?? new LogoRasterCache();
-  const printQueue = options.printQueue ?? new PrintQueue(createDefaultPrintTransport());
+  const spoolerCacheDir =
+    options.spoolerCacheDir ??
+    (options.defaultBackupDir
+      ? path.resolve(options.defaultBackupDir, '..', 'spooler')
+      : app?.getPath
+        ? path.join(app.getPath('userData'), 'spooler')
+        : undefined);
+  const printQueue = options.printQueue ?? new PrintQueue(createDefaultPrintTransport({ spoolerCacheDir }));
   activePrintQueue = printQueue;
   const updateService = options.updateService ?? createAppUpdateService();
   const getWindow = options.getWindow ?? (() => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null);

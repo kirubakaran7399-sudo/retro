@@ -18,6 +18,7 @@ import {
   VirtualPreviewTransport,
   cleanPowerShellStderr,
   getWindowsPrinterStatus,
+  resolveRawPrinterDllPath,
   type RawPrintTransport,
 } from '../printing/windowsSpooler';
 
@@ -971,8 +972,15 @@ describe('windowsSpooler PrintQueue', () => {
     expect(aggCnText).toContain('Credit Total');
   });
 
-  it('M3: uses a versioned/hashed temp DLL path and extends default timeout on cold compile', async () => {
+  it('M3: uses a versioned/hashed DLL path outside bare %TEMP% and extends default timeout on cold compile', async () => {
     expect(path.basename(RAW_PRINTER_DLL_PATH)).toMatch(/^RetroRawPrinter-[a-f0-9]{12}\.dll$/);
+    if (process.env.LOCALAPPDATA) {
+      expect(path.dirname(RAW_PRINTER_DLL_PATH)).not.toBe(path.resolve(os.tmpdir()));
+    }
+    const customDir = createTempDir('retro-spooler-');
+    expect(resolveRawPrinterDllPath(customDir)).toBe(
+      path.join(customDir, path.basename(RAW_PRINTER_DLL_PATH)),
+    );
 
     const seenAborts: number[] = [];
     const coldTransport = {
