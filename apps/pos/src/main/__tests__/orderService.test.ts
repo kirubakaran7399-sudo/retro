@@ -1212,4 +1212,73 @@ describe('orderService lifecycle', () => {
       db.close();
     }
   });
+
+  it('C3: recomputes business_date and fy_code at settlement time for cross-FY open orders', () => {
+    const db = setupDb();
+    try {
+      const { cashierId, teaId } = getIds(db);
+      const t1 = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T1',
+        staffId: cashierId,
+        now: new Date(2027, 2, 31, 23, 30, 0),
+        items: [{ menuItemId: teaId, qty: 1 }],
+      });
+      expect(t1.business_date).toBe('2027-03-31');
+      expect(t1.fy_code).toBe('26-27');
+
+      const settled = settleOrder(db, {
+        orderId: t1.id,
+        staffId: cashierId,
+        now: new Date(2027, 3, 1, 5, 0, 0),
+        payments: [{ method: 'CASH', amountPaise: t1.total_paise }],
+      });
+      expect(settled.order.business_date).toBe('2027-04-01');
+      expect(settled.order.fy_code).toBe('27-28');
+      expect(settled.order.invoice_number).toBe('RC/27-28/0001');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('C6: moveOrMergeTable keeps separate lines when unit_price_paise differs after a price change', () => {
+    const db = setupDb();
+    try {
+      const { cashierId, teaId } = getIds(db);
+      const t1 = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T1',
+        staffId: cashierId,
+        now: bizNow,
+        items: [{ menuItemId: teaId, qty: 1 }],
+      });
+      const oldPrice = t1.items[0].unit_price_paise;
+      const newPrice = oldPrice + 500;
+      db.prepare(`UPDATE menu_items SET dine_in_price_paise = ? WHERE id = ?`).run(newPrice, teaId);
+
+      const t2 = saveOpenOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'TABLE_TAB',
+        tableNumber: 'T2',
+        staffId: cashierId,
+        now: bizNow,
+        items: [{ menuItemId: teaId, qty: 1 }],
+      });
+
+      const merged = moveOrMergeTable(db, t1.id, 'T2', cashierId);
+      expect(merged.id).toBe(t2.id);
+      expect(merged.items).toHaveLength(2);
+      expect(merged.items.map((i) => i.unit_price_paise).sort((a, b) => a - b)).toEqual([
+        oldPrice,
+        newPrice,
+      ]);
+      expect(merged.total_paise).toBe(
+        Math.round((oldPrice + newPrice) / 100) * 100,
+      );
+    } finally {
+      db.close();
+    }
+  });
 });

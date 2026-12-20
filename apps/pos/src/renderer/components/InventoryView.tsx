@@ -15,7 +15,7 @@ import {
   type TrackingMode,
 } from '@retro/shared';
 import type { CatalogData, InventorySummaryDto, MenuItemWithDetails } from '../../shared/posApi';
-import { humanizePosError } from '../utils/posUi';
+import { humanizePosError, useDialogFocusTrap } from '../utils/posUi';
 
 export interface InventoryViewProps {
   session?: StaffSession;
@@ -120,8 +120,12 @@ export function InventoryView({
   const [movError, setMovError] = useState<string | null>(null);
   const [movSubmitting, setMovSubmitting] = useState(false);
   const movSubmitLockRef = useRef(false);
+  const movementDialogRef = useRef<HTMLDivElement | null>(null);
+  const catalogDialogRef = useRef<HTMLDivElement | null>(null);
 
   const [showCatalogModal, setShowCatalogModal] = useState(false);
+  useDialogFocusTrap(movementDialogRef, Boolean(movementTarget));
+  useDialogFocusTrap(catalogDialogRef, showCatalogModal);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [catName, setCatName] = useState('');
   const [catUnit, setCatUnit] = useState<InventoryUnit>('pcs');
@@ -1053,10 +1057,12 @@ export function InventoryView({
       {movementTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-xs p-4">
           <div
+            ref={movementDialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Record Stock Movement"
-            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)]"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)] focus:outline-none"
           >
             <h3 className="text-base font-bold text-[#2B1E16] mb-3">
               {MOVEMENT_LABEL[movementTarget.type]} — {movementTarget.item.name}
@@ -1164,10 +1170,12 @@ export function InventoryView({
       {showCatalogModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-xs p-4">
           <div
+            ref={catalogDialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Stock Item Catalog"
-            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)]"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)] focus:outline-none"
           >
             <h3 className="text-base font-bold text-[#2B1E16] mb-3">
               {editingItem ? 'Edit Stock Item' : 'Add Stock Item'}

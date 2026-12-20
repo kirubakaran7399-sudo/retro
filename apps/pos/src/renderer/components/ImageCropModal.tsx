@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Crop, RotateCcw, X } from 'lucide-react';
-import { humanizePosError } from '../utils/posUi';
+import { humanizePosError, useDialogFocusTrap } from '../utils/posUi';
 
 export interface CropRect {
   x: number;
@@ -108,6 +108,8 @@ export function ImageCropModal({
   onUseFullImage,
   onCancel,
 }: ImageCropModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocusTrap(dialogRef, isOpen);
   const [crop, setCrop] = useState<CropRect>(FULL_CROP);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -247,11 +249,13 @@ export function ImageCropModal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Crop Product Photo"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 text-[#2B1E16] shadow-warm-lg"
+        className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 text-[#2B1E16] shadow-warm-lg focus:outline-none"
       >
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="flex items-center gap-2.5">

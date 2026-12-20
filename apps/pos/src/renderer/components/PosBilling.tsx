@@ -32,6 +32,7 @@ import {
   humanizePosError,
   normalizeDecimalRupeesOnBlur,
   sanitizeDecimalRupeesInput,
+  useDialogFocusTrap,
 } from '../utils/posUi';
 
 const UI_CURRENCY = '₹';
@@ -241,6 +242,8 @@ export function PosBilling({
   } | null>(null);
 
   const [splitTargetLine, setSplitTargetLine] = useState<BillingCartLine | null>(null);
+  const splitDialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocusTrap(splitDialogRef, Boolean(splitTargetLine));
   const [splitNoteDraft, setSplitNoteDraft] = useState('');
   const [tableModalIntent, setTableModalIntent] = useState<'SELECT' | 'HOLD' | 'CHECKOUT' | null>(null);
   const showTableModal = tableModalIntent !== null;
@@ -1842,10 +1845,12 @@ export function PosBilling({
       {splitTargetLine && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-[1px] p-4">
           <div
+            ref={splitDialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Split Line Kitchen Notes"
-            className="w-full max-w-md rounded-[12px] border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_12px_36px_rgba(43,30,22,0.16)] space-y-3 text-[#2B1E16]"
+            className="w-full max-w-md rounded-[12px] border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_12px_36px_rgba(43,30,22,0.16)] space-y-3 text-[#2B1E16] focus:outline-none"
           >
             <div className="flex items-start justify-between gap-2">
               <div>

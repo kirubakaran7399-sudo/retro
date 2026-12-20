@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Delete, ShieldAlert, X } from 'lucide-react';
+import { useDialogFocusTrap } from '../utils/posUi';
 
 interface OwnerPinModalProps {
   isOpen?: boolean;
@@ -27,6 +28,7 @@ export function OwnerPinModal({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const pinRef = useRef('');
   const reasonRef = useRef('');
   const submittingRef = useRef(false);
@@ -124,6 +126,8 @@ export function OwnerPinModal({
     executeSubmit,
   };
 
+  useDialogFocusTrap(dialogRef, isOpen);
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -176,11 +180,13 @@ export function OwnerPinModal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 text-[#2B1E16] shadow-warm-lg"
+        className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 text-[#2B1E16] shadow-warm-lg focus:outline-none"
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">

@@ -104,4 +104,32 @@ describe('B1: Owner PIN lockout survives owner-gated mutations', () => {
       }
     });
   }
+
+  it('C7: resets auth_failed_attempts after the lockout cooldown expires so 1 typo does not re-lock immediately', () => {
+    const db = setupDb();
+    try {
+      for (let i = 0; i < 8; i += 1) {
+        expect(verifyOwnerPin(db, '9999')).toBeNull();
+      }
+      expect(() => verifyOwnerPin(db, '1234')).toThrow('PIN_RATE_LIMITED');
+
+      // Simulate cooldown expiry
+      db.prepare(`UPDATE settings SET value = ? WHERE key = 'auth_locked_until_ms'`).run(
+        String(Date.now() - 1000),
+      );
+
+      // A single typo after cooldown should reset count and record 1 failure, not immediately re-lock
+      expect(verifyOwnerPin(db, '9999')).toBeNull();
+      const attempts = db.prepare(`SELECT value FROM settings WHERE key = 'auth_failed_attempts'`).get() as {
+        value: string;
+      };
+      const lockedUntil = db.prepare(`SELECT value FROM settings WHERE key = 'auth_locked_until_ms'`).get() as {
+        value: string;
+      };
+      expect(Number(attempts.value)).toBe(1);
+      expect(Number(lockedUntil.value)).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
 });

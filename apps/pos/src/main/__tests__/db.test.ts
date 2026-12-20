@@ -1083,4 +1083,29 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       db.close();
     }
   });
+
+  it('C5: rejects re-enabling a zero-price variantless menu item via toggleMenuItemAvailability', () => {
+    const db = openDatabase(createTempDbPath());
+    try {
+      seedDefaultsIfEmpty(db);
+      const cat = getCatalog(db).categories[0];
+      const cashier = db.prepare(`SELECT id FROM staff_users WHERE role = 'CASHIER'`).get() as { id: number };
+      const inserted = db
+        .prepare(
+          `INSERT INTO menu_items (category_id, name, has_variants, dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise, is_available)
+           VALUES (?, 'Unpriced Test Item', 0, 0, 0, 0, 0, 0) RETURNING id`,
+        )
+        .get(cat.id) as { id: number };
+
+      expect(() => toggleMenuItemAvailability(db, inserted.id, true, { staffId: cashier.id })).toThrow(
+        'POSITIVE_PRICE_REQUIRED',
+      );
+      const after = db.prepare(`SELECT is_available FROM menu_items WHERE id = ?`).get(inserted.id) as {
+        is_available: number;
+      };
+      expect(after.is_available).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
 });

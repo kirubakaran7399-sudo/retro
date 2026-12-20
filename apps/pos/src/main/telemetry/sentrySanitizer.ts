@@ -20,7 +20,6 @@ const EXPECTED_POS_ERROR_CODES = [
   'INSUFFICIENT_STOCK',
   'INVALID_LOGO_BMP',
   'POSITIVE_PRICE_REQUIRED',
-  'ORDER_NOT_FOUND',
   'OUTBOX_NOT_FOUND',
   'KOT_NOT_FOUND',
   'CREDIT_NOTE_NOT_FOUND',
@@ -39,28 +38,22 @@ const EXPECTED_POS_ERROR_CODES = [
   'VARIANT_NAME_REQUIRED',
   'ADDON_NAME_REQUIRED',
   'INVENTORY_NAME_REQUIRED',
-  'INVALID_PAISE_PRICE',
-  'INVALID_MENU_PAYLOAD',
   'INVALID_MOVEMENT_QTY',
   'INVALID_UNIT_COST',
   'INVALID_LOW_STOCK_THRESHOLD',
   'INVENTORY_ITEM_NOT_FOUND',
-  'VARIANT_NOT_FOUND',
-  'ADDON_NOT_FOUND',
-  'MENU_ITEM_NOT_FOUND',
   'INVALID_INVOICE_PREFIX',
   'INVALID_CREDIT_NOTE_PREFIX',
   'INVALID_AGGREGATOR_PREFIX',
   'INVALID_CUSTOMER_PHONE',
-  'STAFF_NOT_FOUND',
   'ORDER_NOT_OPEN',
 ] as const;
 
 const EXPECTED_POS_ERROR_RE = new RegExp(`\\b(?:${EXPECTED_POS_ERROR_CODES.join('|')})\\b`);
-const INDIAN_PHONE_RE = /(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{9}(?!\d)/g;
-const HEADER_SECRET_RE = /(X-Relay-Secret|Bearer)\s*[:=]?\s*\S+/gi;
+const INDIAN_PHONE_RE = /(?<!\d)(?:(?:\+?91|0)[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?!\d)/g;
+const HEADER_SECRET_RE = /(X-Relay-Secret|Bearer)(?:\s*["']?\s*[:=]\s*["']?|\s+)[^\s"',}]+/gi;
 const SENSITIVE_KEY_RE =
-  /pin|secret|token|password|authorization|x-relay-secret|phone|mobile|e164/i;
+  /\b(?:pin|token)\b|owner_?pin|staff_?pin|auth_?token|access_?token|secret|password|authorization|x-relay-secret|phone|mobile|e164|customer(?:_?name)?|gstin|fssai(?:_?license)?|address|relay_?url|\b(?:sql|query)\b/i;
 
 function extractErrorText(errOrMessage: unknown): string {
   if (typeof errOrMessage === 'string') return errOrMessage;
@@ -111,6 +104,7 @@ function sanitizeUser(user: unknown): Record<string, unknown> | undefined {
   const copy = { ...(user as Record<string, unknown>) };
   delete copy.email;
   delete copy.ip_address;
+  delete copy.name;
   if (typeof copy.username === 'string' && new RegExp(INDIAN_PHONE_RE.source).test(copy.username)) {
     delete copy.username;
   }

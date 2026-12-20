@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
@@ -96,7 +96,9 @@ export function useDialogFocusTrap(
     const previousFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    dialog.focus();
+    if (!dialog.contains(document.activeElement)) {
+      dialog.focus();
+    }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Tab') return;
@@ -110,7 +112,9 @@ export function useDialogFocusTrap(
 
       if (focusables.length === 0) {
         e.preventDefault();
-        dialog.focus();
+        if (!dialog.contains(document.activeElement)) {
+      dialog.focus();
+    }
         return;
       }
 
@@ -188,6 +192,9 @@ export function ConfirmModal({
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocusTrap(dialogRef, isOpen);
+
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -209,11 +216,13 @@ export function ConfirmModal({
       onClick={onCancel}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 text-[#2B1E16] shadow-warm-lg"
+        className="w-full max-w-sm rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 text-[#2B1E16] shadow-warm-lg focus:outline-none"
       >
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="flex items-center gap-2.5">

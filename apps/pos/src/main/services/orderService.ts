@@ -211,8 +211,10 @@ function buildLineSignature(
   notes: string | null,
   addons: Array<{ addonId: number; qtyPerItem: number }>,
   discountPaise = 0,
+  unitPricePaise?: number,
 ): string {
-  return `${menuItemId}|${variantId ?? ''}|${notes ?? ''}|${discountPaise}|${buildAddonsSignature(addons)}`;
+  const base = `${menuItemId}|${variantId ?? ''}|${notes ?? ''}|${discountPaise}|${buildAddonsSignature(addons)}`;
+  return unitPricePaise !== undefined ? `${base}|${unitPricePaise}` : base;
 }
 
 function resolveOrderLine(
@@ -890,6 +892,7 @@ export function moveOrMergeTable(
         srcItem.notes,
         (srcItem.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
         srcItem.discount_paise,
+        srcItem.unit_price_paise,
       );
 
       const matchingTarget = targetItems.find((tItem) => {
@@ -899,6 +902,7 @@ export function moveOrMergeTable(
           tItem.notes,
           (tItem.addons ?? []).map((a) => ({ addonId: a.addon_id, qtyPerItem: a.qty_per_item })),
           tItem.discount_paise,
+          tItem.unit_price_paise,
         );
         return tSig === srcSig;
       });
@@ -1141,8 +1145,8 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
 
       orderMode = isAggregator ? 'AGGREGATOR' : (input.orderMode ?? existing.order_mode);
       gstLiability = isAggregator ? 'AGGREGATOR_SEC_9_5' : 'RESTAURANT_5PCT';
-      businessDate = existing.business_date;
-      fyCode = existing.fy_code;
+      businessDate = computeBusinessDate(now, cutoffHour);
+      fyCode = computeFyCode(businessDate);
       externalAggregatorId = input.externalAggregatorId?.trim() || existing.external_aggregator_id;
       existingPackaging = existing.packaging_paise;
       existingDiscount = existing.discount_paise;
@@ -1343,6 +1347,7 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
     db.prepare(
       `UPDATE orders
        SET channel = ?, order_mode = ?, gst_liability = ?, external_aggregator_id = ?,
+           business_date = ?, fy_code = ?,
            status = 'SETTLED', invoice_number = ?, customer_id = COALESCE(?, customer_id),
            settled_by_staff_id = ?, settled_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE id = ?`,
@@ -1351,6 +1356,8 @@ export function settleOrder(db: Database.Database, input: SettleOrderInput): Set
       orderMode,
       gstLiability,
       externalAggregatorId,
+      businessDate,
+      fyCode,
       invoiceNumber,
       customerId,
       input.staffId,

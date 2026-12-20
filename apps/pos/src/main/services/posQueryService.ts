@@ -694,6 +694,35 @@ export function toggleMenuItemAvailability(
     throw new Error(auth.ownerPin !== undefined && auth.staffId === undefined ? 'INVALID_OWNER_PIN' : 'UNAUTHORIZED_STAFF');
   }
 
+  if (isAvailable) {
+    const item = db
+      .prepare(
+        `SELECT has_variants, dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise
+         FROM menu_items WHERE id = ?`,
+      )
+      .get(menuItemId) as
+      | {
+          has_variants: number;
+          dine_in_price_paise: number;
+          takeaway_price_paise: number;
+          swiggy_price_paise: number;
+          zomato_price_paise: number;
+        }
+      | undefined;
+    if (!item) {
+      throw new Error(`MENU_ITEM_NOT_FOUND: ${menuItemId}`);
+    }
+    if (
+      item.has_variants === 0 &&
+      item.dine_in_price_paise === 0 &&
+      item.takeaway_price_paise === 0 &&
+      item.swiggy_price_paise === 0 &&
+      item.zomato_price_paise === 0
+    ) {
+      throw new Error('POSITIVE_PRICE_REQUIRED');
+    }
+  }
+
   const res = db
     .prepare(`UPDATE menu_items SET is_available = ? WHERE id = ?`)
     .run(isAvailable ? 1 : 0, menuItemId);

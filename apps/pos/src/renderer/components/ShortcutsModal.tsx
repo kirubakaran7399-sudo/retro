@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Keyboard, X } from 'lucide-react';
+import { useDialogFocusTrap } from '../utils/posUi';
 
 interface ShortcutsModalProps {
   isOpen: boolean;
@@ -16,9 +17,12 @@ const SHORTCUTS: Array<{ keys: string; action: string }> = [
 ];
 
 export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useDialogFocusTrap(dialogRef, isOpen);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -41,11 +45,13 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
       onClick={() => onClose()}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Keyboard Shortcuts"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 text-[#2B1E16] shadow-warm-lg"
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 text-[#2B1E16] shadow-warm-lg focus:outline-none"
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">

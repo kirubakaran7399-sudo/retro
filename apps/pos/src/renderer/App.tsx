@@ -90,12 +90,14 @@ export default function App() {
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [isBootstrapping, setIsBootstrapping] = useState(false);
   const [showLockConfirm, setShowLockConfirm] = useState(false);
+  const [pendingTabDiscard, setPendingTabDiscard] = useState<AppTab | null>(null);
   const [headerUpdateStatus, setHeaderUpdateStatus] = useState<AppUpdateStatusDto | null>(null);
   const [settingsRequestedTab, setSettingsRequestedTab] = useState<{ tab: SettingsTab; nonce: number } | null>(null);
   const statusIdRef = useRef(0);
   const bootstrapSeqRef = useRef(0);
   const openOrdersSeqRef = useRef(0);
   const hasUnsavedDraftRef = useRef(false);
+  const hasUnsavedSettingsRef = useRef(false);
   const drawerCloseBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const showStatusMessage = useCallback((text: string) => {
@@ -266,12 +268,17 @@ export default function App() {
     }
   }
 
-  function handleSelectTab(tab: AppTab, options?: { keepRequestedSettingsTab?: boolean }) {
+  function handleSelectTab(tab: AppTab, options?: { keepRequestedSettingsTab?: boolean; skipUnsavedCheck?: boolean }) {
     setDrawerOpen(false);
     if (tab === 'settings' && !options?.keepRequestedSettingsTab) {
       setSettingsRequestedTab(null);
     }
     if (tab === activeTab) return;
+
+    if (activeTab === 'settings' && hasUnsavedSettingsRef.current && !options?.skipUnsavedCheck) {
+      setPendingTabDiscard(tab);
+      return;
+    }
 
     const ownerOnly = tab === 'reports' || tab === 'settings';
     if (ownerOnly && session?.role !== 'OWNER') {
@@ -289,7 +296,9 @@ export default function App() {
 
   function performLock() {
     hasUnsavedDraftRef.current = false;
+    hasUnsavedSettingsRef.current = false;
     setShowLockConfirm(false);
+    setPendingTabDiscard(null);
     setSession(null);
     setOwnerPin(null);
     setPendingOwnerTab(null);
@@ -306,7 +315,7 @@ export default function App() {
   }
 
   function handleLock() {
-    if (hasUnsavedDraftRef.current) {
+    if (hasUnsavedDraftRef.current || hasUnsavedSettingsRef.current) {
       setShowLockConfirm(true);
       return;
     }
@@ -566,6 +575,9 @@ export default function App() {
             onOpenOrdersUpdated={refreshOpenOrders}
             onPrintResults={handlePrintResults}
             onStatusMessage={showStatusMessage}
+            onDirtyChange={(dirty) => {
+              hasUnsavedSettingsRef.current = dirty;
+            }}
           />
         )}
       </main>
@@ -634,12 +646,33 @@ export default function App() {
 
       <ConfirmModal
         isOpen={showLockConfirm}
-        title="Discard unsaved bill & lock?"
-        message="You have unsaved items in the active bill. Lock POS and discard unsaved draft?"
-        confirmLabel="Lock & Discard Draft"
+        title={hasUnsavedSettingsRef.current ? 'Discard unsaved changes & lock?' : 'Discard unsaved bill & lock?'}
+        message={
+          hasUnsavedSettingsRef.current
+            ? 'You have unsaved settings changes (such as printer name or currency). Lock POS and discard unsaved changes?'
+            : 'You have unsaved items in the active bill. Lock POS and discard unsaved draft?'
+        }
+        confirmLabel={hasUnsavedSettingsRef.current ? 'Lock & Discard Changes' : 'Lock & Discard Draft'}
         cancelLabel="Keep Working"
         onConfirm={performLock}
         onCancel={() => setShowLockConfirm(false)}
+      />
+
+      <ConfirmModal
+        isOpen={pendingTabDiscard !== null}
+        title="Discard unsaved settings?"
+        message="You have unsaved changes in Settings & Menu (such as printer queue name or currency). Leaving now will discard them."
+        confirmLabel="Discard & Leave"
+        cancelLabel="Stay & Save"
+        onConfirm={() => {
+          const target = pendingTabDiscard;
+          hasUnsavedSettingsRef.current = false;
+          setPendingTabDiscard(null);
+          if (target) {
+            handleSelectTab(target, { skipUnsavedCheck: true });
+          }
+        }}
+        onCancel={() => setPendingTabDiscard(null)}
       />
 
       <ShortcutsModal isOpen={showShortcuts} onClose={() => setShowShortcuts(false)} />

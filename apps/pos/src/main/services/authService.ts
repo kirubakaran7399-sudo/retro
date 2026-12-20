@@ -34,6 +34,10 @@ function assertPinNotRateLimited(db: Database.Database): void {
   if (lockedUntilMs > Date.now()) {
     throw new Error('PIN_RATE_LIMITED');
   }
+  if (lockedUntilMs > 0) {
+    writeSettingValue(db, 'auth_failed_attempts', '0');
+    writeSettingValue(db, 'auth_locked_until_ms', '0');
+  }
 }
 
 function recordPinSuccess(db: Database.Database): void {

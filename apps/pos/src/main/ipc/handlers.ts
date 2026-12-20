@@ -603,9 +603,32 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     return getWindowsPrinterStatus(targetName, { virtualPreview: options.virtualPreview });
   });
 
-  ipcMain.handle('print:testPrint', async (_event, printerName?: string) => {
-    const settings = getRestaurantSettings(db);
-    const nowIso = new Date().toISOString();
+  ipcMain.handle(
+    'print:testPrint',
+    async (
+      _event,
+      printerNameOrOverrides?:
+        | string
+        | { printerName?: string; currencySymbol?: string; logoPath?: string },
+    ) => {
+      const savedSettings = getRestaurantSettings(db);
+      const overrides =
+        typeof printerNameOrOverrides === 'string'
+          ? { printerName: printerNameOrOverrides }
+          : (printerNameOrOverrides ?? {});
+      const settings: RestaurantSettings = {
+        ...savedSettings,
+        currency_symbol:
+          overrides.currencySymbol === '₹' || overrides.currencySymbol === 'Rs.'
+            ? overrides.currencySymbol
+            : savedSettings.currency_symbol,
+        logo_path:
+          typeof overrides.logoPath === 'string'
+            ? overrides.logoPath.trim()
+            : savedSettings.logo_path,
+      };
+      const printerName = overrides.printerName;
+      const nowIso = new Date().toISOString();
     const sampleOrder: OrderWithItems = {
       id: 0,
       channel: 'DINE_IN',
@@ -720,7 +743,8 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
     const billOutcome = await enqueueEscPos(settings, 'Test Bill', billBuf, printerName);
     const kotOutcome = await enqueueEscPos(settings, 'Test KOT', kotBuf, printerName);
     return [billOutcome, kotOutcome];
-  });
+  },
+  );
 
   ipcMain.handle('print:retry', async (_event, rawBase64: string, label: string) => {
     const settings = getRestaurantSettings(db);

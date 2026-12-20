@@ -12,6 +12,7 @@ import {
   humanizePosError,
   normalizeDecimalRupeesOnBlur,
   sanitizeDecimalRupeesInput,
+  useDialogFocusTrap,
 } from '../utils/posUi';
 
 type TenderTab = 'CASH' | 'UPI' | 'CARD' | 'SPLIT';
@@ -503,7 +504,16 @@ export function CheckoutModal({
         externalAggregatorId: null,
       });
     } catch (err) {
-      setError(humanizePosError(err, 'Settlement failed'));
+      const msg = humanizePosError(err, 'Settlement failed');
+      setError(msg);
+      if (
+        needsOwnerPinForDiscount &&
+        err instanceof Error &&
+        err.message.includes('INVALID_OWNER_PIN')
+      ) {
+        setOwnerPin('');
+        ownerPinInputRef.current?.focus();
+      }
       isSubmittingRef.current = false;
       setSubmitting(false);
       onSubmittingChange?.(false);
@@ -515,6 +525,8 @@ export function CheckoutModal({
 
   const handleCloseRef = useRef(handleClose);
   handleCloseRef.current = handleClose;
+
+  useDialogFocusTrap(dialogRef, isOpen);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -650,6 +662,7 @@ export function CheckoutModal({
                   inputMode="decimal"
                   value={discountRupees}
                   onChange={(e) => handleDiscountChange(e.target.value)}
+                  onBlur={() => handleDiscountChange(normalizeDecimalRupeesOnBlur(discountRupees))}
                   className="w-24 rounded-lg border border-[#E3D7C5] bg-[#FFFFFF] px-2.5 py-1 text-right text-sm font-medium text-[#2B1E16] tabular-nums focus:border-[#D98A1F] focus:outline-none"
                 />
               </div>

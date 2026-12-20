@@ -25,8 +25,10 @@ describe('sentrySanitizer', () => {
         ),
       ).toBe(true);
       expect(isExpectedPosDomainError('INVALID_CUSTOMER_PHONE')).toBe(true);
-      expect(isExpectedPosDomainError('STAFF_NOT_FOUND')).toBe(true);
       expect(isExpectedPosDomainError('ORDER_NOT_OPEN')).toBe(true);
+      expect(isExpectedPosDomainError('STAFF_NOT_FOUND')).toBe(false);
+      expect(isExpectedPosDomainError('ORDER_NOT_FOUND')).toBe(false);
+      expect(isExpectedPosDomainError('INVALID_MENU_PAYLOAD')).toBe(false);
     });
 
     it('returns false for unexpected runtime or SQLite errors', () => {
@@ -49,12 +51,26 @@ describe('sentrySanitizer', () => {
       expect(scrubbed).toContain('Bearer:[Filtered]');
       expect(scrubbed).not.toContain('tok_abc');
       expect(scrubbed).toContain('1765432109876');
+
+      const spacedPhoneAndJson = scrubString(
+        'Calls 09876543210 and +91 98765 43210 with {"x-relay-secret": "my-json-secret"}',
+      );
+      expect(spacedPhoneAndJson).not.toContain('9876543210');
+      expect(spacedPhoneAndJson).not.toContain('98765 43210');
+      expect(spacedPhoneAndJson).not.toContain('my-json-secret');
     });
 
-    it('recursively filters sensitive keys', () => {
+    it('recursively filters sensitive keys while preserving benign keys containing pin/token substrings', () => {
       const result = sanitizeRecord({
         ownerPin: '1234',
         relay_secret: 'abc',
+        customerName: 'Priya',
+        gstin: '27ABCDE1234F1Z5',
+        address: 'Shop 12',
+        sql: 'SELECT * FROM orders',
+        daily_token: 42,
+        shipping: 'express',
+        pingMs: 12,
         nested: {
           customerPhone: '9876543210',
           phone_e164: '+919876543210',
@@ -65,6 +81,13 @@ describe('sentrySanitizer', () => {
 
       expect(result.ownerPin).toBe('[Filtered]');
       expect(result.relay_secret).toBe('[Filtered]');
+      expect(result.customerName).toBe('[Filtered]');
+      expect(result.gstin).toBe('[Filtered]');
+      expect(result.address).toBe('[Filtered]');
+      expect(result.sql).toBe('[Filtered]');
+      expect(result.daily_token).toBe(42);
+      expect(result.shipping).toBe('express');
+      expect(result.pingMs).toBe(12);
       const nested = result.nested as Record<string, unknown>;
       expect(nested.customerPhone).toBe('[Filtered]');
       expect(nested.phone_e164).toBe('[Filtered]');

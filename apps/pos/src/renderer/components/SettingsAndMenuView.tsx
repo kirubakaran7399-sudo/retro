@@ -39,7 +39,7 @@ import type {
 } from '../../shared/posApi';
 import { OwnerPinModal } from './OwnerPinModal';
 import { ImageCropModal } from './ImageCropModal';
-import { humanizePosError } from '../utils/posUi';
+import { humanizePosError, useDialogFocusTrap } from '../utils/posUi';
 
 export interface SettingsAndMenuViewProps {
   ownerPin: string;
@@ -54,6 +54,7 @@ export interface SettingsAndMenuViewProps {
   onPrintResults: (results: PrintJobOutcome[]) => void;
   onBackupCompleted?: (savedPath: string) => void;
   onStatusMessage: (msg: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export type SettingsTab = 'cafe' | 'menu' | 'printer' | 'backups' | 'staff';
@@ -127,6 +128,7 @@ export function SettingsAndMenuView({
   onPrintResults,
   onBackupCompleted,
   onStatusMessage,
+  onDirtyChange,
 }: SettingsAndMenuViewProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(requestedTab?.tab ?? 'cafe');
 
@@ -143,6 +145,8 @@ export function SettingsAndMenuView({
     () => (typeof window.posApi.getOwnerSettings === 'function' ? 'loading' : 'loaded'),
   );
   const dirtyFieldsRef = useRef<Set<keyof RestaurantSettings>>(new Set());
+  const [hasUnsavedSettings, setHasUnsavedSettings] = useState(false);
+  const variantDialogRef = useRef<HTMLDivElement | null>(null);
   const relaySecretSavedRef = useRef(false);
   const [showRelaySecret, setShowRelaySecret] = useState(false);
 
@@ -253,6 +257,16 @@ export function SettingsAndMenuView({
 
   // Load unmasked owner settings (including relay_secret) safely without clobbering typed edits
   useEffect(() => {
+    onDirtyChange?.(hasUnsavedSettings);
+  }, [hasUnsavedSettings, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
+  useEffect(() => {
     if (typeof window.posApi.getOwnerSettings !== 'function') {
       setOwnerSettingsStatus('loaded');
       return;
@@ -360,6 +374,11 @@ export function SettingsAndMenuView({
       setMenuCategoryFilter('ALL');
     }
   }, [catalog.categories, menuCategoryFilter]);
+
+  useDialogFocusTrap(
+    variantDialogRef,
+    variantTargetItemId !== null && ownerActionModal === null,
+  );
 
   // Esc closes Variant Manager modal when OwnerPinModal is not open on top
   useEffect(() => {
@@ -587,6 +606,9 @@ export function SettingsAndMenuView({
 
   function updateField(key: keyof RestaurantSettings, value: string) {
     dirtyFieldsRef.current.add(key);
+    if (!hasUnsavedSettings) {
+      setHasUnsavedSettings(true);
+    }
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
@@ -811,11 +833,18 @@ export function SettingsAndMenuView({
     setTestingPrint(true);
     setErrorBanner(null);
     try {
-      const res = await window.posApi.testPrint(form.printer_name.trim() || undefined);
+      const res = await window.posApi.testPrint({
+        printerName: form.printer_name.trim() || undefined,
+        currencySymbol: form.currency_symbol,
+        logoPath: form.logo_path,
+      });
       onPrintResults(res);
       const allOk = res.every((r) => r.ok);
+      const unsavedSuffix = hasUnsavedSettings ? ' (previewing unsaved edits — click Save Settings to apply)' : '';
       onStatusMessage(
-        allOk ? 'Test Bill + KOT sent to printer' : 'Test print queued with printer error',
+        allOk
+          ? `Test Bill + KOT sent to printer${unsavedSuffix}`
+          : 'Test print queued with printer error',
       );
     } catch (err) {
       setErrorBanner(humanizePosError(err, 'Test print failed'));
@@ -890,6 +919,7 @@ export function SettingsAndMenuView({
         const retainedSecret =
           patch.relay_secret !== undefined ? patch.relay_secret : form.relay_secret;
         dirtyFieldsRef.current.clear();
+        setHasUnsavedSettings(false);
         setForm({ ...settingsToForm(updated), relay_secret: retainedSecret });
         if (patch.relay_secret !== undefined) {
           relaySecretSavedRef.current = true;
@@ -1308,6 +1338,24 @@ export function SettingsAndMenuView({
           <Save className="w-4 h-4" /> Save Settings
         </button>
       </div>
+
+      {hasUnsavedSettings && (
+        <div
+          role="status"
+          className="rounded-lg border border-[#D98A1F]/45 bg-[#D98A1F]/12 px-4 py-2.5 text-xs text-[#2B1E16] flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <span className="font-semibold">
+            Unsaved changes — Test Print previews your edits, but live billing uses saved settings until you click Save Settings.
+          </span>
+          <button
+            type="button"
+            onClick={handleSaveSettingsClick}
+            className="px-3 py-1.5 rounded-lg bg-[#B83B2A] hover:bg-[#9A2F20] text-[11px] font-bold text-[#FFFFFF]"
+          >
+            Save Now
+          </button>
+        </div>
+      )}
 
       <div
         role="tablist"
@@ -2913,12 +2961,14 @@ export function SettingsAndMenuView({
 
       {/* Variant Manager Modal */}
       {variantTargetItem && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-xs p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2B1E16]/45 backdrop-blur-xs p-4">
           <div
+            ref={variantDialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label={`Manage Variants — ${variantTargetItem.name}`}
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)] space-y-4 text-xs"
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3D7C5] bg-[#FFFFFF] p-5 shadow-[0_8px_24px_rgba(43,30,22,0.18)] space-y-4 text-xs focus:outline-none"
           >
             <div className="flex items-center justify-between">
               <div>
