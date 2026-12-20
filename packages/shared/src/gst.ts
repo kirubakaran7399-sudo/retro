@@ -84,6 +84,27 @@ export function normalizeIndianPhone(raw: string): string | null {
 }
 
 /**
+ * Parses a non-negative decimal rupee string (e.g. "19.99", "0.1", "1.005", ".5") into integer paise
+ * without floating-point `* 100` math. Uses half-up rounding beyond 2 decimal places.
+ * Returns null for empty, negative, or invalid strings.
+ */
+export function parseRupeesToPaise(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = /^(?:(\d+)(?:\.(\d*))?|\.(\d+))$/.exec(trimmed);
+  if (!match) return null;
+
+  const rupeesPart = match[1] ?? '0';
+  const fracPart = match[2] ?? match[3] ?? '';
+  const paiseDigits = `${fracPart}00`.slice(0, 2);
+  let paise = Number(rupeesPart) * 100 + Number(paiseDigits);
+  if (fracPart.length > 2 && fracPart.charCodeAt(2) >= 53) {
+    paise += 1;
+  }
+  return Number.isSafeInteger(paise) ? paise : null;
+}
+
+/**
  * Formats integer paise as currency with 2 decimal places (default symbol 'Rs.').
  */
 export function formatCurrency(paise: number, symbol = 'Rs.'): string {

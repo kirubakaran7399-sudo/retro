@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Split, Trash2, X } from 'lucide-react';
-import { formatCurrency, type Addon, type Channel, type MenuItemVariant } from '@retro/shared';
+import { formatCurrency, parseRupeesToPaise, type Addon, type Channel, type MenuItemVariant } from '@retro/shared';
 import type { MenuItemWithDetails } from '../../shared/posApi';
 import {
   QUICK_KITCHEN_NOTES,
@@ -163,12 +163,11 @@ export function VariantAddonModal({
     basePricePaise + selectedAddons.reduce((sum, a) => sum + a.pricePaise * a.qtyPerItem, 0);
   const grossLinePaise = unitTotalPaise * qty;
 
-  const parsedDiscount = Number(discountInput);
-  const safeDiscountValue = Number.isFinite(parsedDiscount) && parsedDiscount > 0 ? parsedDiscount : 0;
+  const parsedDiscountHundredths = parseRupeesToPaise(discountInput) ?? 0;
   const rawDiscountPaise =
     discountMode === 'PERCENT'
-      ? Math.round((grossLinePaise * Math.min(100, safeDiscountValue)) / 100)
-      : Math.round(safeDiscountValue * 100);
+      ? Math.floor((grossLinePaise * Math.min(10000, parsedDiscountHundredths) + 5000) / 10000)
+      : parsedDiscountHundredths;
   const discountPaise = Math.min(grossLinePaise, Math.max(0, rawDiscountPaise));
   const netLinePaise = Math.max(0, grossLinePaise - discountPaise);
 

@@ -4,6 +4,7 @@ import {
   computeBusinessDate,
   computeFyCode,
   normalizeIndianPhone,
+  parseRupeesToPaise,
   formatCurrency,
 } from '../gst';
 
@@ -153,5 +154,32 @@ describe('formatCurrency', () => {
 
   it('supports custom currency symbol like ₹', () => {
     expect(formatCurrency(12550, '₹')).toBe('₹125.50');
+  });
+});
+
+describe('parseRupeesToPaise', () => {
+  it('parses decimal rupee strings with exact integer math and half-up rounding', () => {
+    expect(parseRupeesToPaise('1.005')).toBe(101);
+    expect(parseRupeesToPaise('0.1')).toBe(10);
+    expect(parseRupeesToPaise('19.99')).toBe(1999);
+    expect(parseRupeesToPaise('0')).toBe(0);
+    expect(parseRupeesToPaise('125')).toBe(12500);
+    expect(parseRupeesToPaise('125.')).toBe(12500);
+    expect(parseRupeesToPaise('.5')).toBe(50);
+    expect(parseRupeesToPaise(' 42.50 ')).toBe(4250);
+    expect(parseRupeesToPaise('1.004')).toBe(100);
+    expect(parseRupeesToPaise('19.999')).toBe(2000);
+  });
+
+  it('returns null for empty, negative, invalid, or unsafe strings', () => {
+    expect(parseRupeesToPaise('')).toBeNull();
+    expect(parseRupeesToPaise('   ')).toBeNull();
+    expect(parseRupeesToPaise('-1')).toBeNull();
+    expect(parseRupeesToPaise('-0.50')).toBeNull();
+    expect(parseRupeesToPaise('abc')).toBeNull();
+    expect(parseRupeesToPaise('1.2.3')).toBeNull();
+    expect(parseRupeesToPaise('.')).toBeNull();
+    expect(parseRupeesToPaise('1e5')).toBeNull();
+    expect(parseRupeesToPaise('999999999999999999')).toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import {
   calculateOrderTotals,
   formatCurrency,
   normalizeIndianPhone,
+  parseRupeesToPaise as parseSharedRupeesToPaise,
   type Channel,
   type GstLiability,
 } from '@retro/shared';
@@ -59,9 +60,7 @@ function sanitizeNonNegativeRupees(raw: string): string {
 }
 
 function parseRupeesToPaise(raw: string): number {
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.round(num * 100);
+  return parseSharedRupeesToPaise(raw) ?? 0;
 }
 
 function formatPaiseToInput(paise: number): string {

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   formatCurrency,
+  parseRupeesToPaise,
   type Addon,
   type InventoryItem,
   type MenuImportPayload,
@@ -104,11 +105,7 @@ function parseOptionalPaise(raw: string, fallbackPaise?: number): number | null 
   if (!trimmed) {
     return fallbackPaise ?? null;
   }
-  const num = Number(trimmed);
-  if (!Number.isFinite(num) || num < 0) {
-    return null;
-  }
-  return Math.round(num * 100);
+  return parseRupeesToPaise(trimmed);
 }
 
 function formatCutoffHour(raw: string): string {

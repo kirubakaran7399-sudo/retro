@@ -3,6 +3,7 @@ import { Clock, Grid3X3, Pencil, X } from 'lucide-react';
 import {
   calculateOrderTotals,
   formatCurrency,
+  parseRupeesToPaise,
   type Channel,
   type GstLiability,
   type OrderWithItems,
@@ -334,8 +335,7 @@ export function PosBilling({
 
   const packagingPaise = useMemo(() => {
     if (isAggregator) {
-      const n = Number(aggregatorPackagingRupees);
-      return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
+      return parseRupeesToPaise(aggregatorPackagingRupees) ?? 0;
     }
     return activeOpenOrder?.packaging_paise ?? 0;
   }, [isAggregator, aggregatorPackagingRupees, activeOpenOrder]);

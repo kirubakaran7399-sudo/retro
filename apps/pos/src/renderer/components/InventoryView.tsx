@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import {
   formatCurrency,
+  parseRupeesToPaise,
   type InventoryItem,
   type InventoryUnit,
   type StaffSession,
@@ -395,12 +396,12 @@ export function InventoryView({
 
     let unitCostPaise: number | undefined;
     if (movementTarget.type === 'PURCHASE' && movUnitCostRs.trim() !== '') {
-      const parsedCost = Number(movUnitCostRs);
-      if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+      const parsedCostPaise = parseRupeesToPaise(movUnitCostRs);
+      if (parsedCostPaise === null) {
         setMovError('Unit cost must be a valid non-negative number.');
         return;
       }
-      unitCostPaise = Math.round(parsedCost * 100);
+      unitCostPaise = parsedCostPaise;
     }
 
     const trimmedPin = movPin.trim();
@@ -461,8 +462,8 @@ export function InventoryView({
       return;
     }
 
-    const costRs = Number(catCostRs);
-    if (catCostRs.trim() === '' || !Number.isFinite(costRs) || costRs < 0) {
+    const costPaise = parseRupeesToPaise(catCostRs);
+    if (costPaise === null) {
       setCatError('Unit cost must be a valid non-negative number.');
       return;
     }
@@ -501,7 +502,7 @@ export function InventoryView({
         name: trimmedName,
         unit: catUnit,
         currentQty: initialQty,
-        unitCostPaise: Math.round(costRs * 100),
+        unitCostPaise: costPaise,
         lowStockThreshold: roundQty(threshold),
         trackingMode: catMode,
         ownerPin: trimmedPin,
