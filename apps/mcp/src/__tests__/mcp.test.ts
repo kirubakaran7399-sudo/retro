@@ -670,10 +670,17 @@ describe('@retro/mcp POS server', () => {
         dbGui.close();
       }
 
-      // 6. After 8 wrong login tries: Owner-Only recovery lock blocks Cashier but lets Owner unlock immediately
+      // 6. After 8 wrong login tries: cooldown starts immediately AND Owner-Only recovery lock remains active after cooldown expires
       for (let i = 0; i < 8; i++) {
         await callTool(server, 'pos_verify_pin', { pin: '9999' });
       }
+      const lockedImmediately = await callTool(server, 'pos_verify_pin', { pin: '1234' });
+      expect(lockedImmediately.isError).toBe(true);
+      expect(lockedImmediately.rawText).toContain('PIN_RATE_LIMITED');
+
+      db.prepare(`UPDATE settings SET value = ? WHERE key = 'auth_locked_until_ms'`).run(
+        String(Date.now() - 1000),
+      );
       const cashierBlocked = await callTool(server, 'pos_verify_pin', { pin: '0000' });
       expect(cashierBlocked.isError).toBe(true);
       expect(cashierBlocked.rawText).toContain('OWNER_PIN_REQUIRED');
@@ -681,8 +688,8 @@ describe('@retro/mcp POS server', () => {
       const ownerRecover = await callTool(server, 'pos_verify_pin', { pin: '1234' });
       expect(ownerRecover.isError).toBeUndefined();
 
-      // Repeating 8 wrong + 8 wrong during Owner-Only lock triggers escalating PIN_RATE_LIMITED cooldown
-      for (let i = 0; i < 16; i++) {
+      // Repeating 8 wrong tries again triggers PIN_RATE_LIMITED cooldown
+      for (let i = 0; i < 8; i++) {
         await callTool(server, 'pos_verify_pin', { pin: '9999' });
       }
       const locked = await callTool(server, 'pos_verify_pin', { pin: '1234' });
