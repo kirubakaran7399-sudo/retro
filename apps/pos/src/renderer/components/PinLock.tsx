@@ -277,7 +277,7 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
           Enter 4-digit PIN. Contact Owner if you need a PIN reset.
         </p>
         <p className="mt-1.5 text-[10px] font-semibold text-center text-[#6E5A4B]/75 tabular-nums">
-          v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.7'}
+          v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.8'}
         </p>
       </div>
     </div>

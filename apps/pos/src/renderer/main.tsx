@@ -15,7 +15,7 @@ type RendererTransactionEvent = Parameters<NonNullable<BrowserOptions['beforeSen
 const isTestMode = import.meta.env.MODE === 'test';
 
 if (!isTestMode) {
-  const releaseVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.7';
+  const releaseVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.8';
   Sentry.init({
     release: `retro-cafeteria-pos@${releaseVersion}`,
     environment: import.meta.env.PROD ? 'production' : 'development',

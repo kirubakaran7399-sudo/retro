@@ -1,6 +1,6 @@
 {
   "name": "@retro/pos",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Offline-first Windows Desktop POS for The Retro Cafeteria",
   "author": "The Retro Cafeteria",
   "private": true,
