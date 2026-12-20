@@ -184,12 +184,32 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [statusMessage]);
 
+  const handlePrintResults = useCallback((results: PrintJobOutcome[]) => {
+    const failed = results.filter((r) => !r.ok);
+    if (failed.length === 0) return;
+
+    setFailedPrints((prev) => [
+      ...prev,
+      ...failed.map((f) => ({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        label: f.label,
+        error: f.error
+          ? humanizePosError(f.error, f.timedOut ? 'Print timed out' : 'Printer error')
+          : f.timedOut
+            ? 'Print timed out'
+            : 'Printer error',
+        rawBase64: f.rawBase64,
+        retrying: false,
+      })),
+    ]);
+  }, []);
+
   useEffect(() => {
     if (typeof window.posApi.onPrintOutcome !== 'function') return;
     return window.posApi.onPrintOutcome((outcome) => {
       handlePrintResults([outcome]);
     });
-  }, []);
+  }, [handlePrintResults]);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -209,26 +229,6 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [drawerOpen, showShortcuts, pendingOwnerTab, requestingInventoryOwnerPin, showLockConfirm]);
-
-  function handlePrintResults(results: PrintJobOutcome[]) {
-    const failed = results.filter((r) => !r.ok);
-    if (failed.length === 0) return;
-
-    setFailedPrints((prev) => [
-      ...prev,
-      ...failed.map((f) => ({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        label: f.label,
-        error: f.error
-          ? humanizePosError(f.error, f.timedOut ? 'Print timed out' : 'Printer error')
-          : f.timedOut
-            ? 'Print timed out'
-            : 'Printer error',
-        rawBase64: f.rawBase64,
-        retrying: false,
-      })),
-    ]);
-  }
 
   async function handleRetryPrint(toast: FailedPrintToast) {
     if (!toast.rawBase64 || toast.retrying) return;
@@ -311,7 +311,6 @@ export default function App() {
     setBootstrapError(null);
     setIsBootstrapping(false);
     setStatusMessage(null);
-    setFailedPrints([]);
     setHeaderUpdateStatus(null);
     setSettingsRequestedTab(null);
     setActiveTab('billing');
@@ -329,6 +328,7 @@ export default function App() {
     return (
       <PinLock
         restaurantName={settings.restaurant_name}
+        pendingPrintAlertCount={failedPrints.length}
         onUnlock={(unlocked, enteredPin) => {
           setSession(unlocked);
           setOwnerPin(unlocked.role === 'OWNER' ? enteredPin : null);
@@ -693,7 +693,7 @@ export default function App() {
             setPendingOwnerTab(null);
           }}
           onConfirm={async (pin) => {
-            let owner;
+            let owner: Awaited<ReturnType<typeof window.posApi.verifyOwnerPin>>;
             try {
               owner = await window.posApi.verifyOwnerPin(pin);
             } catch (err) {
@@ -717,7 +717,7 @@ export default function App() {
           confirmLabel="Unlock Raw Stock"
           onCancel={() => setRequestingInventoryOwnerPin(false)}
           onConfirm={async (pin) => {
-            let owner;
+            let owner: Awaited<ReturnType<typeof window.posApi.verifyOwnerPin>>;
             try {
               owner = await window.posApi.verifyOwnerPin(pin);
             } catch (err) {

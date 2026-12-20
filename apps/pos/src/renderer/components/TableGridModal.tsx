@@ -96,18 +96,24 @@ export function TableGridModal({
 
   // Auto-clear modal sub-states if underlying open orders or active tab change externally
   useEffect(() => {
-    if (moveSourceOrderId !== null && !openById.has(moveSourceOrderId)) {
+    const idSet = new Set(openOrders.map((o) => o.id));
+    const tableSet = new Set(
+      openOrders
+        .filter((o) => o.channel === 'DINE_IN' && Boolean(o.table_number))
+        .map((o) => o.table_number as string),
+    );
+    if (moveSourceOrderId !== null && !idSet.has(moveSourceOrderId)) {
       setMoveSourceOrderId(null);
     }
     if (
       pendingMergeIds &&
-      (!openById.has(pendingMergeIds.sourceId) || !openById.has(pendingMergeIds.targetId))
+      (!idSet.has(pendingMergeIds.sourceId) || !idSet.has(pendingMergeIds.targetId))
     ) {
       setPendingMergeIds(null);
     }
     if (
       pendingProformaOrderId !== null &&
-      !openById.has(pendingProformaOrderId) &&
+      !idSet.has(pendingProformaOrderId) &&
       activeOpenOrder?.id !== pendingProformaOrderId
     ) {
       setPendingProformaOrderId(null);
@@ -119,7 +125,7 @@ export function TableGridModal({
         activeOpenOrder.channel !== 'DINE_IN' ||
         !activeOpenOrder.table_number ||
         pendingFreeTableSwitch === activeOpenOrder.table_number ||
-        openByTable.has(pendingFreeTableSwitch))
+        tableSet.has(pendingFreeTableSwitch))
     ) {
       setPendingFreeTableSwitch(null);
     }

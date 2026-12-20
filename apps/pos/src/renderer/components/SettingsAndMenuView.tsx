@@ -365,6 +365,7 @@ export function SettingsAndMenuView({
     };
   }, [ownerPin]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally reset menu pagination when filters change
   useEffect(() => {
     setMenuPage(0);
   }, [menuSearch, menuCategoryFilter]);

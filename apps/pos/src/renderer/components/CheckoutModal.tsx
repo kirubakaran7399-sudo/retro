@@ -162,6 +162,8 @@ export function CheckoutModal({
   const autoFilledNameRef = useRef(false);
   const lastAutoFilledPhoneRef = useRef<string | null>(null);
   const prevTotalForSplitRef = useRef<number | null>(null);
+  const splitAmount1Ref = useRef(splitAmount1Rupees);
+  splitAmount1Ref.current = splitAmount1Rupees;
   const dialogRef = useRef<HTMLDivElement>(null);
   const cashInputRef = useRef<HTMLInputElement>(null);
   const riderInputRef = useRef<HTMLInputElement>(null);
@@ -262,7 +264,7 @@ export function CheckoutModal({
     }
     if (prevTotalForSplitRef.current === totals.totalPaise) return;
     prevTotalForSplitRef.current = totals.totalPaise;
-    const currentPart1 = parseRupeesToPaise(splitAmount1Rupees);
+    const currentPart1 = parseRupeesToPaise(splitAmount1Ref.current);
     const clampedPart1 = Math.min(currentPart1, totals.totalPaise);
     setSplitAmount1Rupees(formatPaiseToInput(clampedPart1));
     setSplitAmount2Rupees(formatPaiseToInput(Math.max(0, totals.totalPaise - clampedPart1)));

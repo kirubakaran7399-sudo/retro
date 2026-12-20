@@ -10,10 +10,11 @@ import {
 
 interface PinLockProps {
   restaurantName: string;
+  pendingPrintAlertCount?: number;
   onUnlock: (session: StaffSession, enteredPin: string) => void;
 }
 
-export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
+export function PinLock({ restaurantName, pendingPrintAlertCount = 0, onUnlock }: PinLockProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -245,6 +246,14 @@ export function PinLock({ restaurantName, onUnlock }: PinLockProps) {
           <p className="text-xs font-medium text-[#6E5A4B] mt-1">
             Enter Staff PIN
           </p>
+          {pendingPrintAlertCount > 0 && (
+            <p
+              role="status"
+              className="mt-2 rounded-full border border-[#C62828]/35 bg-[#C62828]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#C62828]"
+            >
+              {pendingPrintAlertCount} pending print {pendingPrintAlertCount === 1 ? 'alert' : 'alerts'} — unlock to retry
+            </p>
+          )}
         </div>
 
         <label htmlFor="staff-pin-input" className="sr-only">

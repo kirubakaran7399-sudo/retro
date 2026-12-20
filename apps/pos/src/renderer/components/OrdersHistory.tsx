@@ -346,6 +346,7 @@ export function OrdersHistory({
     setRestoreStock(true);
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally trigger focus restore when void modal closes
   useEffect(() => {
     if (voidTarget || !pendingFocusRestoreRef.current) return;
     pendingFocusRestoreRef.current = false;

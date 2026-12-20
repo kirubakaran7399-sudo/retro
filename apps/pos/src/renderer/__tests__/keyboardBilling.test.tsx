@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   Addon,
@@ -2591,5 +2591,43 @@ describe('Keyboard-first POS UI (Warm Retro Light)', () => {
     fireEvent.click(within(cartPanel).getByRole('button', { name: /^Swiggy$/i }));
     expect((screen.getByLabelText(/4-Digit Pickup Code/i) as HTMLInputElement).value).toBe('');
     expect((screen.getByLabelText(/Packaging/i) as HTMLInputElement).value).toBe('0');
+  });
+
+  it('Bug #15: preserves failed print alerts across screen lock without leaking details on PinLock', async () => {
+    let emitOutcome: ((outcome: { label: string; ok: boolean; error?: string; rawBase64?: string }) => void) | undefined;
+    const api = installMockPosApi();
+    api.onPrintOutcome = vi.fn((cb: (outcome: { label: string; ok: boolean; error?: string; rawBase64?: string }) => void) => {
+      emitOutcome = cb;
+      return () => undefined;
+    });
+    render(<App />);
+    await loginWithPin('0000');
+
+    // Wait for listener registration, then emit a failed KOT print outcome
+    await waitFor(() => expect(emitOutcome).toBeDefined());
+    act(() => {
+      emitOutcome?.({
+        label: 'KOT #9',
+        ok: false,
+        error: 'Printer offline',
+        rawBase64: 'G0BUZXN0',
+      });
+    });
+
+    expect(await screen.findByText(/KOT #9/i)).toBeInTheDocument();
+
+    // Lock the screen -> sensitive print details hidden, generic count badge shown
+    fireEvent.click(screen.getByRole('button', { name: /Lock/i }));
+    expect(await screen.findByText(/1 pending print alert/i)).toBeInTheDocument();
+    expect(screen.queryByText(/KOT #9/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Printer offline/i)).not.toBeInTheDocument();
+
+    // Unlock again -> alert and Retry Print button are preserved
+    await loginWithPin('0000');
+    expect(await screen.findByText(/KOT #9/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Retry Print/i }));
+    await waitFor(() => {
+      expect(api.retryPrint).toHaveBeenCalledWith('G0BUZXN0', 'KOT #9');
+    });
   });
 });

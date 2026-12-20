@@ -136,7 +136,7 @@ describe('whatsappService outbox worker', () => {
 
     // Second response: valid messageId marks SENT
     const okFetch = vi.fn(async (_url: string, init?: RequestInit) => {
-      expect((init?.headers as Record<string, string>)['X-Relay-Secret']).toBe('secret-123');
+      expect(((init?.headers ?? {}) as Record<string, string>)['X-Relay-Secret']).toBe('secret-123');
       expect(init?.body).toBeInstanceOf(FormData);
       return new Response(JSON.stringify({ ok: true, messageId: 'wamid.delivered.1' }), {
         status: 200,

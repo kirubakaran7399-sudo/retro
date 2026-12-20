@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Grid3X3, Pencil, X } from 'lucide-react';
 import {
   calculateOrderTotals,
@@ -379,8 +379,8 @@ export function PosBilling({
     );
   }, [activeOpenOrder, totalDiscountPaise]);
 
-  function clearOrderState() {
-    bumpCartVersion();
+  const clearOrderState = useCallback(() => {
+    cartVersionRef.current += 1;
     setCart([]);
     setActiveOpenOrder(null);
     setSelectedTable(null);
@@ -388,7 +388,7 @@ export function PosBilling({
     setAggregatorPackagingRupees('0');
     setShowHeldPopover(false);
     setErrorBanner(null);
-  }
+  }, []);
 
   // Sync activeOpenOrder only when an already-observed order disappears externally (e.g., Launch Day Reset)
   useEffect(() => {
@@ -416,7 +416,7 @@ export function PosBilling({
       setPendingOwnerApproval(null);
       setTableModalIntent(null);
     }
-  }, [openOrders, activeOpenOrder, holdingOrder, movingOrder]);
+  }, [openOrders, activeOpenOrder, clearOrderState]);
 
   useEffect(() => {
     if (!hasUnsavedDraftRef) return;
@@ -2065,7 +2065,7 @@ export function PosBilling({
           onCancel={() => setCancelKotTarget(null)}
           onConfirm={async (ownerPin, reason) => {
             const cancelledOrderItemId = cancelKotTarget.line.orderItemId!;
-            let res;
+            let res: Awaited<ReturnType<typeof window.posApi.cancelKotItem>>;
             try {
               res = await window.posApi.cancelKotItem(
                 activeOpenOrder.id,

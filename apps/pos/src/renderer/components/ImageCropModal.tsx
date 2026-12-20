@@ -124,6 +124,7 @@ export function ImageCropModal({
     startCrop: CropRect;
   } | null>(null);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset crop state when imageSrc changes while modal is open
   useEffect(() => {
     if (!isOpen) return;
     setCrop(FULL_CROP);

@@ -179,6 +179,7 @@ export function MenuCatalogPane({
     setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: recompute scroll arrows whenever category strip changes
   useEffect(() => {
     updateCategoryScrollButtons();
     const el = categoryStripRef.current;
@@ -273,10 +274,12 @@ export function MenuCatalogPane({
   }, [items, viewMode, isActiveTab]);
 
   // Reset grid keyboard cursor when the visible list changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally reset focus cursor on filter change
   useEffect(() => {
     setFocusedIndex(null);
   }, [searchQuery, selectedCategoryId]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally reset submit lock when search results change
   useEffect(() => {
     keyboardSubmitLockRef.current = false;
   }, [searchQuery, filteredItems]);
