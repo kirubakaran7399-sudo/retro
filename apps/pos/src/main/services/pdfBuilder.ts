@@ -103,7 +103,23 @@ export async function buildReceiptPdf(
 
     doc.pipe(stream);
 
+    const CREAM = '#FBF6EE';
+    const CREAM_DARK = '#F3EADA';
+    const BORDER = '#E3D7C5';
+    const ESPRESSO = '#2B1E16';
+    const MUTED = '#6E5A4B';
+    const AMBER = '#D98A1F';
+    const GREEN = '#2E7D4F';
+    const RED = '#C62828';
+
     const money = (paise: number) => pdfSafeCurrency(paise, settings.currency_symbol);
+    const amountOnly = (paise: number) => {
+      const rounded = Math.round(paise);
+      const sign = rounded < 0 ? '-' : '';
+      const abs = Math.abs(rounded);
+      return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+    };
+
     const left = doc.page.margins.left;
     const contentWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
     const pageBottom = () => doc.page.height - doc.page.margins.bottom;
@@ -113,192 +129,342 @@ export async function buildReceiptPdf(
       }
     };
 
-    const drawDivider = () => {
+    const drawDivider = (color = BORDER, thickness = 0.75) => {
       ensureSpace(12);
-      const y = doc.y + 4;
+      const y = doc.y + 3;
       doc
         .moveTo(left, y)
         .lineTo(left + contentWidth, y)
-        .strokeColor('#cbd5e1')
-        .lineWidth(0.75)
+        .strokeColor(color)
+        .lineWidth(thickness)
         .stroke();
       doc.y = y + 6;
     };
 
-    const drawKeyValue = (label: string, value: string, bold = false) => {
-      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10 : 9).fillColor('#0f172a');
+    const drawKeyValue = (label: string, value: string, options?: { bold?: boolean; color?: string }) => {
+      const bold = options?.bold ?? false;
+      const color = options?.color ?? ESPRESSO;
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 9.5 : 8.5).fillColor(color);
       const labelH = doc.heightOfString(label, { width: contentWidth * 0.62 });
       const valueH = doc.heightOfString(value, { width: contentWidth * 0.38 });
       const rowH = Math.max(labelH, valueH);
       ensureSpace(rowH + 4);
       const y = doc.y;
-      doc.text(label, left, y, { width: contentWidth * 0.62 });
+      doc.text(label, left + 8, y, { width: contentWidth * 0.62 - 8 });
       const afterLabelY = doc.y;
       doc.text(value, left + contentWidth * 0.62, y, {
-        width: contentWidth * 0.38,
+        width: contentWidth * 0.38 - 8,
         align: 'right',
       });
       doc.y = Math.max(afterLabelY, doc.y);
-      doc.moveDown(0.25);
+      doc.moveDown(0.2);
     };
 
     const isAggregator = order.gst_liability === 'AGGREGATOR_SEC_9_5';
     const showGst = !isAggregator && (order.cgst_paise > 0 || order.sgst_paise > 0);
 
-    // Header
-    doc.font('Helvetica-Bold').fontSize(14).fillColor('#0f172a').text(settings.restaurant_name, {
-      align: 'center',
-    });
-    doc.font('Helvetica').fontSize(8.5).fillColor('#334155');
-    if (settings.address) doc.text(settings.address, { align: 'center' });
-    if (settings.phone) doc.text(`Phone: ${settings.phone}`, { align: 'center' });
-    if (showGst && settings.gstin) doc.text(`GSTIN: ${settings.gstin}`, { align: 'center' });
-    if (settings.fssai_license) doc.text(`FSSAI: ${settings.fssai_license}`, { align: 'center' });
-    if (showGst) {
-      const gstParts = [
-        settings.sac_code.trim() ? `SAC: ${settings.sac_code.trim()}` : null,
-        settings.place_of_supply.trim() ? `Place of Supply: ${settings.place_of_supply.trim()}` : null,
-      ].filter(Boolean);
-      if (gstParts.length > 0) {
-        doc.text(gstParts.join(' | '), { align: 'center' });
+    // Warm Retro Header Card
+    const bannerTop = doc.y;
+    const contactLine = [
+      settings.phone.trim() ? `Ph: ${settings.phone.trim()}` : null,
+      settings.fssai_license.trim() ? `FSSAI: ${settings.fssai_license.trim()}` : null,
+    ]
+      .filter(Boolean)
+      .join('  •  ');
+    const gstLine = showGst
+      ? [
+          settings.gstin.trim() ? `GSTIN: ${settings.gstin.trim()}` : null,
+          settings.sac_code.trim() ? `SAC: ${settings.sac_code.trim()}` : null,
+          settings.place_of_supply.trim() ? settings.place_of_supply.trim() : null,
+        ]
+          .filter(Boolean)
+          .join('  •  ')
+      : '';
+
+    let hasLogo = false;
+    const logoPath = settings.logo_path?.trim();
+    if (logoPath && /\.(png|jpe?g)$/i.test(logoPath) && fs.existsSync(logoPath)) {
+      hasLogo = true;
+    }
+
+    doc.font('Helvetica-Bold').fontSize(15);
+    const titleH = doc.heightOfString(settings.restaurant_name, { width: contentWidth - 24 });
+    doc.font('Helvetica').fontSize(8);
+    const addrH = settings.address.trim()
+      ? doc.heightOfString(settings.address.trim(), { width: contentWidth - 24 })
+      : 0;
+    const contactH = contactLine ? doc.heightOfString(contactLine, { width: contentWidth - 24 }) : 0;
+    const gstH = gstLine ? doc.heightOfString(gstLine, { width: contentWidth - 24 }) : 0;
+    const bannerH = 16 + (hasLogo ? 36 : 0) + titleH + addrH + contactH + gstH + 10;
+
+    doc.save();
+    doc.roundedRect(left, bannerTop, contentWidth, bannerH, 8).fillAndStroke(CREAM, BORDER);
+    doc.rect(left + 16, bannerTop, contentWidth - 32, 3).fill(AMBER);
+    doc.restore();
+
+    let cursorY = bannerTop + 12;
+    if (hasLogo && logoPath) {
+      try {
+        doc.image(logoPath, left + contentWidth / 2 - 15, cursorY, { fit: [30, 30], align: 'center' });
+        cursorY += 34;
+      } catch {
+        // Ignore unreadable image formats safely
       }
     }
 
-    drawDivider();
+    doc.font('Helvetica-Bold').fontSize(15).fillColor(ESPRESSO).text(settings.restaurant_name, left + 12, cursorY, {
+      width: contentWidth - 24,
+      align: 'center',
+    });
+    cursorY = doc.y + 2;
+    doc.font('Helvetica').fontSize(8).fillColor(MUTED);
+    if (settings.address.trim()) {
+      doc.text(settings.address.trim(), left + 12, cursorY, { width: contentWidth - 24, align: 'center' });
+      cursorY = doc.y + 1;
+    }
+    if (contactLine) {
+      doc.text(contactLine, left + 12, cursorY, { width: contentWidth - 24, align: 'center' });
+      cursorY = doc.y + 1;
+    }
+    if (gstLine) {
+      doc.text(gstLine, left + 12, cursorY, { width: contentWidth - 24, align: 'center' });
+    }
+    doc.y = bannerTop + bannerH + 10;
 
-    // Invoice Metadata
+    // Document Title + Status Pill
+    const docTitle = isAggregator
+      ? 'AGGREGATOR ORDER SLIP'
+      : showGst
+        ? 'TAX INVOICE'
+        : 'BILL / RECEIPT';
+    const titleRowY = doc.y;
+    doc.font('Helvetica-Bold').fontSize(10).fillColor(ESPRESSO).text(docTitle, left, titleRowY + 2, {
+      width: contentWidth - 70,
+    });
+    const badgeLabel = order.status === 'VOIDED' ? 'VOIDED' : order.status === 'SETTLED' ? 'PAID' : order.status;
+    const badgeColor = order.status === 'VOIDED' ? RED : order.status === 'SETTLED' ? GREEN : AMBER;
+    doc.save();
+    doc.roundedRect(left + contentWidth - 58, titleRowY, 58, 16, 8).fill(badgeColor);
+    doc.restore();
     doc
       .font('Helvetica-Bold')
-      .fontSize(10)
-      .fillColor('#0f172a')
-      .text(isAggregator ? 'AGGREGATOR ORDER SLIP' : showGst ? 'TAX INVOICE' : 'BILL / RECEIPT', {
-        align: 'center',
-      });
-    doc.moveDown(0.3);
-    doc.font('Helvetica').fontSize(8.5).fillColor('#1e293b');
-    doc.text(`Invoice No: ${order.invoice_number ?? `OPEN #${order.id}`}`);
-    doc.text(`Date: ${formatDateTime(order.settled_at ?? order.created_at)} (Biz Date: ${order.business_date})`);
-    const channelMeta = [
-      `Channel: ${order.channel}`,
-      order.table_number ? `Table: ${order.table_number}` : null,
-      order.daily_token ? `Token: #${order.daily_token}` : null,
-    ]
-      .filter(Boolean)
-      .join('  |  ');
-    doc.text(channelMeta);
-    if (order.customer?.name || order.customer?.phone_e164) {
-      doc.text(
-        `Customer: ${[order.customer.name, order.customer.phone_e164].filter(Boolean).join(' • ')}`,
-      );
-    }
+      .fontSize(7.5)
+      .fillColor('#FFFFFF')
+      .text(badgeLabel, left + contentWidth - 58, titleRowY + 4.5, { width: 58, align: 'center' });
+    doc.y = titleRowY + 22;
 
-    drawDivider();
-
-    // Item Table Header
-    const colItemW = contentWidth * 0.56;
-    const colQtyW = contentWidth * 0.12;
-    const colAmtW = contentWidth * 0.32;
-    const headerY = doc.y;
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#334155');
-    doc.text('ITEM', left, headerY, { width: colItemW });
-    doc.text('QTY', left + colItemW, headerY, { width: colQtyW, align: 'right' });
-    doc.text('AMOUNT', left + colItemW + colQtyW, headerY, { width: colAmtW, align: 'right' });
-    doc.moveDown(0.4);
-
-    // Items
-    for (const item of order.items) {
-      doc.font('Helvetica-Bold').fontSize(9);
-      const nameH = doc.heightOfString(item.item_name_snapshot, { width: colItemW });
-      doc.font('Helvetica').fontSize(9);
-      const qtyH = doc.heightOfString(String(item.qty), { width: colQtyW });
-      const amtH = doc.heightOfString(money(item.line_total_paise), { width: colAmtW });
-      const mainRowH = Math.max(nameH, qtyH, amtH);
-
-      ensureSpace(mainRowH + 4);
-
-      const itemY = doc.y;
-      doc.font('Helvetica-Bold').fontSize(9).fillColor('#0f172a');
-      doc.text(item.item_name_snapshot, left, itemY, { width: colItemW });
-      const afterNameY = doc.y;
-      doc.font('Helvetica').fontSize(9);
-      doc.text(String(item.qty), left + colItemW, itemY, { width: colQtyW, align: 'right' });
-      const afterQtyY = doc.y;
-      doc.text(money(item.line_total_paise), left + colItemW + colQtyW, itemY, {
-        width: colAmtW,
+    // Rounded Metadata Strip
+    const metaTop = doc.y;
+    const metaLinesLeft = [
+      `${isAggregator ? 'Ref' : 'Invoice'}: ${order.invoice_number ?? `OPEN #${order.id}`}`,
+      `Mode: ${order.channel}${order.table_number ? ` (${order.table_number})` : ''}${order.daily_token ? `  •  Token #${order.daily_token}` : ''}`,
+    ];
+    const metaLinesRight = [
+      formatDateTime(order.settled_at ?? order.created_at),
+      order.customer?.name || order.customer?.phone_e164
+        ? `Guest: ${[order.customer.name, order.customer.phone_e164].filter(Boolean).join(' • ')}`
+        : '',
+    ];
+    const metaH = 34;
+    doc.save();
+    doc.roundedRect(left, metaTop, contentWidth, metaH, 6).fillAndStroke('#FFFFFF', BORDER);
+    doc.restore();
+    doc.font('Helvetica-Bold').fontSize(8).fillColor(ESPRESSO).text(metaLinesLeft[0], left + 10, metaTop + 7, {
+      width: contentWidth * 0.52,
+    });
+    doc.font('Helvetica').fontSize(8).fillColor(MUTED).text(metaLinesLeft[1], left + 10, metaTop + 19, {
+      width: contentWidth * 0.54,
+    });
+    doc.font('Helvetica').fontSize(8).fillColor(MUTED).text(metaLinesRight[0], left + contentWidth * 0.5, metaTop + 7, {
+      width: contentWidth * 0.5 - 10,
+      align: 'right',
+    });
+    if (metaLinesRight[1]) {
+      doc.font('Helvetica').fontSize(7.5).fillColor(MUTED).text(metaLinesRight[1], left + contentWidth * 0.48, metaTop + 19, {
+        width: contentWidth * 0.52 - 10,
         align: 'right',
       });
-      doc.y = Math.max(afterNameY, afterQtyY, doc.y);
+    }
+    doc.y = metaTop + metaH + 10;
 
+    // Item Table Header
+    const colItemW = contentWidth * 0.52;
+    const colQtyW = contentWidth * 0.10;
+    const colRateW = contentWidth * 0.18;
+    const colAmtW = contentWidth * 0.20;
+    const headerY = doc.y;
+    doc.save();
+    doc.roundedRect(left, headerY, contentWidth, 18, 4).fill(CREAM_DARK);
+    doc.restore();
+    doc.font('Helvetica-Bold').fontSize(7.5).fillColor(MUTED);
+    doc.text('ITEM', left + 8, headerY + 5.5, { width: colItemW - 8 });
+    doc.text('QTY', left + colItemW, headerY + 5.5, { width: colQtyW, align: 'right' });
+    doc.text('RATE', left + colItemW + colQtyW, headerY + 5.5, { width: colRateW, align: 'right' });
+    doc.text('AMOUNT', left + colItemW + colQtyW + colRateW, headerY + 5.5, {
+      width: colAmtW - 8,
+      align: 'right',
+    });
+    doc.y = headerY + 22;
+
+    // Items with alternating subtle shading
+    let totalQty = 0;
+    order.items.forEach((item, idx) => {
+      totalQty += item.qty;
+      doc.font('Helvetica-Bold').fontSize(8.5);
+      const nameH = doc.heightOfString(item.item_name_snapshot, { width: colItemW - 10 });
+      const addonsH = (item.addons ?? []).reduce((sum, addon) => {
+        doc.font('Helvetica').fontSize(7.5);
+        return sum + doc.heightOfString(`+ ${addon.addon_name_snapshot}`, { width: colItemW - 14 }) + 1;
+      }, 0);
+      const noteH = item.notes
+        ? (() => {
+            doc.font('Helvetica-Oblique').fontSize(7.5);
+            return doc.heightOfString(`Note: ${item.notes}`, { width: colItemW - 14 }) + 1;
+          })()
+        : 0;
+      const rowH = Math.max(16, nameH + addonsH + noteH + 6);
+
+      ensureSpace(rowH + 4);
+      const itemY = doc.y;
+      if (idx % 2 === 1) {
+        doc.save();
+        doc.rect(left, itemY - 2, contentWidth, rowH).fill(CREAM);
+        doc.restore();
+      }
+
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(ESPRESSO);
+      doc.text(item.item_name_snapshot, left + 8, itemY + 1, { width: colItemW - 10 });
+      const afterNameY = doc.y;
+      doc.font('Helvetica').fontSize(8.5).fillColor(MUTED);
+      doc.text(String(item.qty), left + colItemW, itemY + 1, { width: colQtyW, align: 'right' });
+      doc.text(amountOnly(item.unit_price_paise), left + colItemW + colQtyW, itemY + 1, {
+        width: colRateW,
+        align: 'right',
+      });
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(ESPRESSO);
+      doc.text(amountOnly(item.line_total_paise), left + colItemW + colQtyW + colRateW, itemY + 1, {
+        width: colAmtW - 8,
+        align: 'right',
+      });
+
+      doc.y = afterNameY;
       if (item.addons && item.addons.length > 0) {
-        doc.font('Helvetica').fontSize(8).fillColor('#475569');
+        doc.font('Helvetica').fontSize(7.5).fillColor(MUTED);
         for (const addon of item.addons) {
-          const addonText = `  + ${addon.addon_name_snapshot} (${money(addon.price_paise * addon.qty_per_item)})`;
-          const addonH = doc.heightOfString(addonText, { width: colItemW });
-          ensureSpace(addonH + 2);
-          doc.text(addonText, left, doc.y, { width: colItemW });
+          const addonQtyPrefix = addon.qty_per_item > 1 ? `${addon.qty_per_item}x ` : '';
+          doc.text(`+ ${addonQtyPrefix}${addon.addon_name_snapshot}`, left + 14, doc.y, {
+            width: colItemW - 16,
+          });
         }
       }
       if (item.notes) {
-        doc.font('Helvetica-Oblique').fontSize(8).fillColor('#475569');
-        const noteText = `  Note: ${item.notes}`;
-        const noteH = doc.heightOfString(noteText, { width: colItemW });
-        ensureSpace(noteH + 2);
-        doc.text(noteText, left, doc.y, { width: colItemW });
+        doc.font('Helvetica-Oblique').fontSize(7.5).fillColor(MUTED);
+        doc.text(`Note: ${item.notes}`, left + 14, doc.y, { width: colItemW - 16 });
       }
-      doc.moveDown(0.2);
-    }
+      doc.y = Math.max(doc.y + 4, itemY + rowH - 1);
+    });
 
     drawDivider();
+    doc
+      .font('Helvetica')
+      .fontSize(8)
+      .fillColor(MUTED)
+      .text(`Items: ${order.items.length}   •   Total Qty: ${totalQty}`, left + 8, doc.y);
+    doc.moveDown(0.5);
 
-    // Totals
+    // Totals Section
     drawKeyValue('Subtotal', money(order.subtotal_paise));
     if (order.packaging_paise > 0) {
       drawKeyValue('Packaging', money(order.packaging_paise));
     }
     if (order.discount_paise > 0) {
-      drawKeyValue('Discount', `-${money(order.discount_paise)}`);
+      drawKeyValue('Discount', `-${money(order.discount_paise)}`, { color: GREEN });
     }
 
     if (showGst) {
-      drawKeyValue('Taxable Value', money(order.taxable_paise));
-      drawKeyValue('CGST (2.5%)', money(order.cgst_paise));
-      drawKeyValue('SGST (2.5%)', money(order.sgst_paise));
+      drawKeyValue('Taxable Value', money(order.taxable_paise), { color: MUTED });
+      drawKeyValue('CGST (2.5%)', money(order.cgst_paise), { color: MUTED });
+      drawKeyValue('SGST (2.5%)', money(order.sgst_paise), { color: MUTED });
     } else if (isAggregator) {
-      doc.font('Helvetica').fontSize(8).fillColor('#475569').text(
-        'GST u/s 9(5) collected and remitted by aggregator.',
-      );
-      doc.moveDown(0.2);
+      doc
+        .font('Helvetica')
+        .fontSize(8)
+        .fillColor(MUTED)
+        .text('GST u/s 9(5) collected and remitted by aggregator.', left + 8, doc.y);
+      doc.moveDown(0.3);
     }
 
     if (order.round_off_paise !== 0) {
-      drawKeyValue('Round Off', money(order.round_off_paise));
+      drawKeyValue('Round Off', money(order.round_off_paise), { color: MUTED });
     }
-    drawKeyValue('GRAND TOTAL', money(order.total_paise), true);
 
-    drawDivider();
+    // Highlighted Espresso Grand Total Bar
+    ensureSpace(34);
+    const totalBarY = doc.y + 4;
+    doc.save();
+    doc.roundedRect(left, totalBarY, contentWidth, 26, 6).fill(ESPRESSO);
+    doc.restore();
+    doc.font('Helvetica-Bold').fontSize(10.5).fillColor('#FFFFFF');
+    doc.text(isAggregator ? 'TOTAL' : 'GRAND TOTAL', left + 12, totalBarY + 7, {
+      width: contentWidth * 0.5,
+    });
+    doc.text(money(order.total_paise), left + contentWidth * 0.5, totalBarY + 7, {
+      width: contentWidth * 0.5 - 12,
+      align: 'right',
+    });
+    doc.y = totalBarY + 34;
 
-    // Payments
+    // Payments Summary (includes UPI / Card reference + Cash tendered & change)
     if (order.payments && order.payments.length > 0) {
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#334155').text('PAYMENTS');
-      doc.moveDown(0.2);
+      ensureSpace(24 + order.payments.length * 14);
+      doc.font('Helvetica-Bold').fontSize(7.5).fillColor(MUTED).text('PAYMENT SUMMARY', left + 8, doc.y);
+      doc.moveDown(0.25);
       for (const payment of order.payments) {
-        const suffix =
+        const refText = payment.reference?.trim();
+        let label = `Paid via ${payment.method}`;
+        if (refText && (payment.method === 'UPI' || payment.method === 'CARD')) {
+          label += `  •  Ref: ${refText}`;
+        } else if (
           payment.method === 'CASH' &&
           payment.cash_tendered_paise != null &&
           payment.cash_tendered_paise > payment.amount_paise
-            ? ` (Tendered ${money(payment.cash_tendered_paise)})`
-            : '';
-        drawKeyValue(`${payment.method}${suffix}`, money(payment.amount_paise));
+        ) {
+          const change = payment.cash_tendered_paise - payment.amount_paise;
+          label += ` (Tendered ${money(payment.cash_tendered_paise)}, Change ${money(change)})`;
+        }
+        drawKeyValue(label, money(payment.amount_paise), { color: MUTED });
       }
       drawDivider();
     }
 
+    // Footer + Editable Receipt Footer (Google Review / Wi-Fi / Instagram)
+    const footerLines = (settings.receipt_footer ?? '')
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 2);
+
+    ensureSpace(32 + footerLines.length * 12);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8.5)
+      .fillColor(ESPRESSO)
+      .text('Thank you! Visit again.', left, doc.y, { width: contentWidth, align: 'center' });
+    if (footerLines.length > 0) {
+      doc.font('Helvetica').fontSize(8).fillColor(MUTED);
+      for (const line of footerLines) {
+        doc.text(line, left, doc.y + 1, { width: contentWidth, align: 'center' });
+      }
+    }
     doc
       .font('Helvetica')
-      .fontSize(8)
-      .fillColor('#64748b')
-      .text(`Thank you for visiting ${settings.restaurant_name}!`, { align: 'center' })
-      .text('Computer-generated receipt.', { align: 'center' });
+      .fontSize(7)
+      .fillColor(MUTED)
+      .text(`Computer-generated receipt from ${settings.restaurant_name}.`, left, doc.y + 3, {
+        width: contentWidth,
+        align: 'center',
+      });
 
     doc.end();
   });

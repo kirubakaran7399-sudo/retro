@@ -123,6 +123,7 @@ export function getRestaurantSettings(db: Database.Database): RestaurantSettings
     gst_enabled: gstEnabled,
     currency_symbol: map.currency_symbol || 'Rs.',
     logo_path: map.logo_path,
+    receipt_footer: map.receipt_footer ?? '',
     backup_dir: map.backup_dir,
     backup_retention_days: Number.isFinite(retention) && retention > 0 ? retention : 30,
     relay_url: map.relay_url,
@@ -218,6 +219,19 @@ export function updateRestaurantSettings(
         }
       }
       normalizedValues.relay_url = trimmed;
+    }
+    if (patch.receipt_footer !== undefined) {
+      const normalized = String(patch.receipt_footer)
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join('\n');
+      if (normalized.length > 300) {
+        throw new Error('INVALID_RECEIPT_FOOTER');
+      }
+      normalizedValues.receipt_footer = normalized;
     }
     if (patch.backup_dir !== undefined) {
       const trimmed = String(patch.backup_dir).trim();

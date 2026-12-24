@@ -1171,6 +1171,15 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
       expect(() => updateRestaurantSettings(db, { printer_width_mm: '72' }, '1234')).toThrow(
         'INVALID_PRINTER_WIDTH',
       );
+      const withFooter = updateRestaurantSettings(
+        db,
+        { receipt_footer: '  Google Review  \r\n\r\n  Wi-Fi: RetroGuest  \n  Line 3 ignored  ' },
+        '1234',
+      );
+      expect(withFooter.receipt_footer).toBe('Google Review\nWi-Fi: RetroGuest');
+      expect(() =>
+        updateRestaurantSettings(db, { receipt_footer: 'a'.repeat(301) }, '1234'),
+      ).toThrow('INVALID_RECEIPT_FOOTER');
     } finally {
       db.close();
     }

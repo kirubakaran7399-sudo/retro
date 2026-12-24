@@ -62,6 +62,7 @@ export interface RestaurantSettings {
   gst_enabled: boolean;
   currency_symbol: string;
   logo_path: string;
+  receipt_footer: string;
   backup_dir: string;
   backup_retention_days: number;
   relay_url: string;

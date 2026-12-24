@@ -30,6 +30,7 @@ const SAMPLE_SETTINGS: RestaurantSettings = {
   gst_enabled: true,
   currency_symbol: 'Rs.',
   logo_path: '',
+  receipt_footer: '',
   backup_dir: '',
   backup_retention_days: 30,
   relay_url: 'http://localhost:8787',
@@ -199,5 +200,50 @@ describe('buildReceiptPdf', () => {
     const pageCount = (pdfBytes.match(/\/Type \/Page\b/g) ?? []).length;
     expect(pageCount).toBeGreaterThanOrEqual(2);
     expect(pdfBytes).toContain('%%EOF');
+  });
+
+  it('builds valid PDFs for non-GST, Aggregator Sec 9(5), non-zero round-off, editable footer, and skips BMP logo safely', async () => {
+    const outDir = makeTempDir();
+    const bmpPath = path.join(outDir, 'logo.bmp');
+    fs.writeFileSync(bmpPath, Buffer.from('BM'));
+
+    const nonGstPath = await buildReceiptPdf(
+      {
+        ...SAMPLE_ORDER,
+        invoice_number: 'RC/26-27/0099',
+        cgst_paise: 0,
+        sgst_paise: 0,
+        round_off_paise: 50,
+        total_paise: 31050,
+      },
+      {
+        ...SAMPLE_SETTINGS,
+        gst_enabled: false,
+        logo_path: bmpPath,
+        receipt_footer: 'Follow us @retrocafe\nWi-Fi: RetroGuest',
+      },
+      outDir,
+    );
+    const nonGstBytes = fs.readFileSync(nonGstPath);
+    expect(nonGstBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(nonGstBytes.toString('ascii')).toContain('%%EOF');
+
+    const aggPath = await buildReceiptPdf(
+      {
+        ...SAMPLE_ORDER,
+        invoice_number: 'AGG/26-27/0012',
+        channel: 'SWIGGY',
+        order_mode: 'AGGREGATOR',
+        gst_liability: 'AGGREGATOR_SEC_9_5',
+        external_aggregator_id: '4829',
+        cgst_paise: 0,
+        sgst_paise: 0,
+      },
+      SAMPLE_SETTINGS,
+      outDir,
+    );
+    const aggBytes = fs.readFileSync(aggPath);
+    expect(aggBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(aggBytes.toString('ascii')).toContain('%%EOF');
   });
 });

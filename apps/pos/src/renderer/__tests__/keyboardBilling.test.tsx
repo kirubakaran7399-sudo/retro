@@ -37,6 +37,7 @@ const SAMPLE_SETTINGS: RestaurantSettings = {
   gst_enabled: true,
   currency_symbol: 'Rs.',
   logo_path: '',
+  receipt_footer: '',
   backup_dir: '',
   backup_retention_days: 30,
   relay_url: '',

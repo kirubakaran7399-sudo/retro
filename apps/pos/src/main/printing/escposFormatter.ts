@@ -257,6 +257,21 @@ class EscPosBuilder {
     return this;
   }
 
+  getWidth(): number {
+    return this.lineWidth;
+  }
+
+  centerBanner(label: string, fill = '='): this {
+    const text = ` ${label.trim()} `;
+    if (text.length + 2 >= this.lineWidth) {
+      return this.centerWrapped(label.trim());
+    }
+    const remaining = this.lineWidth - text.length;
+    const leftCount = Math.floor(remaining / 2);
+    const rightCount = remaining - leftCount;
+    return this.alignLeft().line(`${fill.repeat(leftCount)}${text}${fill.repeat(rightCount)}`);
+  }
+
   divider(char = '-'): this {
     return this.line(char.repeat(this.lineWidth));
   }
@@ -521,30 +536,135 @@ function appendRestaurantHeader(
   b.alignLeft();
 }
 
+function formatAmountOnly(paise: number): string {
+  const rounded = Math.round(paise);
+  const sign = rounded < 0 ? '-' : '';
+  const abs = Math.abs(rounded);
+  return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+}
+
+function appendCustomerBillHeader(
+  b: EscPosBuilder,
+  settings: RestaurantSettings,
+  showGstDetails = true,
+): void {
+  b.alignCenter().bold(true).doubleSize(true);
+  b.centerWrapped(settings.restaurant_name);
+  b.doubleSize(false).bold(false);
+
+  if (settings.address.trim()) {
+    b.centerWrapped(settings.address.trim());
+  }
+  if (settings.phone.trim()) {
+    b.centerWrapped(`Ph: ${settings.phone.trim()}`);
+  }
+  const idParts: string[] = [];
+  if (showGstDetails && settings.gstin.trim()) {
+    idParts.push(`GSTIN: ${settings.gstin.trim()}`);
+  }
+  if (settings.fssai_license.trim()) {
+    idParts.push(`FSSAI: ${settings.fssai_license.trim()}`);
+  }
+  if (idParts.length > 0) {
+    const combined = idParts.join(' | ');
+    if (combined.length <= b.getWidth()) {
+      b.centerWrapped(combined);
+    } else {
+      for (const part of idParts) b.centerWrapped(part);
+    }
+  }
+  if (showGstDetails) {
+    const taxMetaParts: string[] = [];
+    if (settings.sac_code.trim()) taxMetaParts.push(`SAC: ${settings.sac_code.trim()}`);
+    if (settings.place_of_supply.trim()) taxMetaParts.push(settings.place_of_supply.trim());
+    if (taxMetaParts.length > 0) {
+      const combined = taxMetaParts.join(' | ');
+      if (combined.length <= b.getWidth()) {
+        b.centerWrapped(combined);
+      } else {
+        for (const part of taxMetaParts) b.centerWrapped(part);
+      }
+    }
+  }
+  b.alignLeft();
+}
+
 function appendOrderItemsSection(
   b: EscPosBuilder,
   order: OrderWithItems,
-  currencySymbol: string,
+  _currencySymbol: string,
 ): void {
-  b.divider('-');
-  b.twoCol('Item', 'Amount');
+  const isNarrow = b.getWidth() < 48;
   b.divider('-');
 
-  for (const item of order.items) {
-    const itemLabel = `${item.qty}x ${item.item_name_snapshot}`;
-    b.twoCol(itemLabel, formatCurrency(item.line_total_paise, currencySymbol));
+  if (isNarrow) {
+    // 58mm (32 cols): item name full-width line 1, qty x rate + amount line 2
+    b.bold(true).twoCol('Item', 'Amount').bold(false);
+    b.divider('-');
+    for (const item of order.items) {
+      const itemName = item.item_name_snapshot.replace(/[\r\n]+/g, ' ').trim();
+      b.bold(true).wrappedLines(itemName).bold(false);
+      const qtyRate = `  ${item.qty} x ${formatAmountOnly(item.unit_price_paise)}`;
+      b.twoCol(qtyRate, formatAmountOnly(item.line_total_paise));
+      for (const addon of item.addons ?? []) {
+        const addonQtyPrefix = addon.qty_per_item > 1 ? `${addon.qty_per_item}x ` : '';
+        b.wrappedLines(`+ ${addonQtyPrefix}${addon.addon_name_snapshot}`, '  ', '    ');
+      }
+      if (item.notes?.trim()) {
+        b.wrappedLines(`Note: ${item.notes.trim()}`, '  ', '    ');
+      }
+    }
+  } else {
+    // 80mm (48 cols): 22 item | 5 qty | 10 rate | 11 amount = 48
+    const ITEM_W = 22;
+    const QTY_W = 5;
+    const RATE_W = 10;
+    const AMT_W = 11;
+    b.bold(true)
+      .line(
+        `${'Item'.padEnd(ITEM_W)}${'Qty'.padStart(QTY_W)}${'Rate'.padStart(RATE_W)}${'Amount'.padStart(AMT_W)}`,
+      )
+      .bold(false);
+    b.divider('-');
 
-    for (const addon of item.addons ?? []) {
-      const addonQtyPrefix = addon.qty_per_item > 1 ? `${addon.qty_per_item}x ` : '';
-      const addonUnitPrice = formatCurrency(addon.price_paise * addon.qty_per_item, currencySymbol);
-      b.wrappedLines(
-        `+ ${addonQtyPrefix}${addon.addon_name_snapshot} (${addonUnitPrice})`,
-        '  ',
-        '    ',
-      );
+    for (const item of order.items) {
+      const itemName = item.item_name_snapshot.replace(/[\r\n]+/g, ' ').trim();
+      const qtyStr = String(item.qty).padStart(QTY_W);
+      const rateStr = formatAmountOnly(item.unit_price_paise).padStart(RATE_W);
+      const amtStr = formatAmountOnly(item.line_total_paise).padStart(AMT_W);
+      if (itemName.length <= ITEM_W) {
+        b.line(`${itemName.padEnd(ITEM_W)}${qtyStr}${rateStr}${amtStr}`);
+      } else {
+        b.wrappedLines(itemName);
+        b.line(`${' '.repeat(ITEM_W)}${qtyStr}${rateStr}${amtStr}`);
+      }
+      for (const addon of item.addons ?? []) {
+        const addonQtyPrefix = addon.qty_per_item > 1 ? `${addon.qty_per_item}x ` : '';
+        b.wrappedLines(`+ ${addonQtyPrefix}${addon.addon_name_snapshot}`, '  ', '    ');
+      }
+      if (item.notes?.trim()) {
+        b.wrappedLines(`Note: ${item.notes.trim()}`, '  ', '    ');
+      }
     }
   }
+
+  const totalQty = order.items.reduce((sum, item) => sum + item.qty, 0);
   b.divider('-');
+  b.twoCol(`Items: ${order.items.length}`, `Qty: ${totalQty}`);
+  b.divider('-');
+}
+
+function appendReceiptFooter(b: EscPosBuilder, settings: RestaurantSettings): void {
+  b.centerWrapped('Thank you! Visit again.');
+  const footerLines = (settings.receipt_footer ?? '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 2);
+  for (const line of footerLines) {
+    b.centerWrapped(line);
+  }
 }
 
 /**
@@ -583,7 +703,7 @@ export function formatCustomerBillEscPos(
   const hasTax = order.cgst_paise > 0 || order.sgst_paise > 0;
   const showGst = !isAggregator && (isProforma ? settings.gst_enabled : hasTax);
 
-  appendRestaurantHeader(b, settings, showGst);
+  appendCustomerBillHeader(b, settings, showGst);
 
   if (options.isTest) {
     b.bold(true).centerWrapped('*** TEST PRINT - NOT A BILL ***').bold(false);
@@ -595,15 +715,13 @@ export function formatCustomerBillEscPos(
     b.bold(true).centerWrapped('*** VOIDED / CANCELLED ***').bold(false);
   }
 
-  b.divider('=');
-
   if (options.isTest) {
-    b.bold(true).centerWrapped('TEST RECEIPT').bold(false);
+    b.bold(true).centerBanner('TEST RECEIPT', '=').bold(false);
   } else if (isProforma) {
-    b.bold(true).centerWrapped('*** PROFORMA / ESTIMATE ***').bold(false);
+    b.bold(true).centerBanner('*** PROFORMA / ESTIMATE ***', '=').bold(false);
     b.centerWrapped('NOT A TAX INVOICE');
   } else if (isAggregator) {
-    b.bold(true).centerWrapped('AGGREGATOR ORDER SLIP').bold(false);
+    b.bold(true).centerBanner('AGGREGATOR ORDER SLIP', '=').bold(false);
     if (order.external_aggregator_id) {
       b.bold(true)
         .doubleSize(true)
@@ -612,22 +730,44 @@ export function formatCustomerBillEscPos(
         .bold(false);
     }
   } else {
-    b.bold(true).centerWrapped(showGst ? 'TAX INVOICE' : 'BILL / RECEIPT').bold(false);
+    b.bold(true).centerBanner(showGst ? 'TAX INVOICE' : 'BILL / RECEIPT', '=').bold(false);
   }
 
-  b.alignLeft().divider('-');
-
-  if (!isProforma) {
-    const docLabel = isAggregator ? 'Ref' : 'Invoice';
-    b.wrappedLines(`${docLabel}: ${order.invoice_number ?? 'PENDING'}`);
-  }
-  if (order.daily_token !== null) {
-    b.wrappedLines(`Token: #${order.daily_token}`);
-  }
-  b.wrappedLines(`Mode: ${formatChannelLabel(order.channel, order.table_number)}`);
-  b.wrappedLines(`Date: ${formatThermalDateTime(order.settled_at ?? order.created_at)}`);
-  if (order.customer?.name) {
-    b.wrappedLines(`Customer: ${order.customer.name}`);
+  b.alignLeft();
+  const formattedDate = formatThermalDateTime(order.settled_at ?? order.created_at);
+  const isNarrow = b.getWidth() < 48;
+  if (isNarrow) {
+    if (!isProforma) {
+      const docLabel = isAggregator ? 'Ref' : 'Inv';
+      b.wrappedLines(`${docLabel}: ${order.invoice_number ?? 'PENDING'}`);
+    }
+    if (order.daily_token !== null) {
+      b.twoCol(formattedDate, `Token #${order.daily_token}`);
+    } else {
+      b.wrappedLines(formattedDate);
+    }
+    const modeLabel = `Mode: ${formatChannelLabel(order.channel, order.table_number)}`;
+    if (order.customer?.name) {
+      b.twoCol(modeLabel, `Guest: ${order.customer.name}`);
+    } else {
+      b.wrappedLines(modeLabel);
+    }
+  } else {
+    if (!isProforma) {
+      const docLabel = isAggregator ? 'Ref' : 'Inv';
+      b.twoCol(`${docLabel}: ${order.invoice_number ?? 'PENDING'}`, formattedDate);
+    } else {
+      b.wrappedLines(`Date: ${formattedDate}`);
+    }
+    const modeLabel = `Mode: ${formatChannelLabel(order.channel, order.table_number)}`;
+    if (order.daily_token !== null) {
+      b.twoCol(modeLabel, `Token: #${order.daily_token}`);
+    } else {
+      b.wrappedLines(modeLabel);
+    }
+    if (order.customer?.name) {
+      b.wrappedLines(`Guest: ${order.customer.name}`);
+    }
   }
 
   appendOrderItemsSection(b, order, sym);
@@ -646,16 +786,30 @@ export function formatCustomerBillEscPos(
     b.twoCol('SGST 2.5%', formatCurrency(order.sgst_paise, sym));
   }
 
-  b.twoCol('Round-off', formatCurrency(order.round_off_paise, sym));
-  b.divider('-');
-  b.bold(true)
-    .twoCol(isAggregator ? 'Total' : 'Grand Total', formatCurrency(order.total_paise, sym))
-    .bold(false);
+  if (order.round_off_paise !== 0) {
+    b.twoCol('Round-off', formatCurrency(order.round_off_paise, sym));
+  }
+  b.divider('=');
+  const totalLabel = isAggregator ? 'Total' : 'Grand Total';
+  const totalStr = formatCurrency(order.total_paise, sym);
+  const doubleWidth = isNarrow ? 16 : 24;
+  if (totalLabel.length + 1 + totalStr.length <= doubleWidth) {
+    b.bold(true).doubleSize(true).twoCol(totalLabel, totalStr).doubleSize(false).bold(false);
+  } else if (`TOTAL ${totalStr}`.length <= doubleWidth) {
+    b.bold(true).doubleSize(true).twoCol('TOTAL', totalStr).doubleSize(false).bold(false);
+  } else {
+    b.bold(true).twoCol(totalLabel, totalStr).bold(false);
+  }
+  b.divider('=');
 
   if (!isProforma && !isAggregator && (order.payments?.length ?? 0) > 0) {
-    b.divider('-');
     for (const payment of order.payments ?? []) {
-      b.twoCol(`Paid (${payment.method})`, formatCurrency(payment.amount_paise, sym));
+      const refText = payment.reference?.trim();
+      const payLabel =
+        refText && (payment.method === 'UPI' || payment.method === 'CARD')
+          ? `Paid (${payment.method} - ${refText})`
+          : `Paid (${payment.method})`;
+      b.twoCol(payLabel, formatCurrency(payment.amount_paise, sym));
       if (payment.method === 'CASH' && payment.cash_tendered_paise != null) {
         b.twoCol('  Cash Tendered', formatCurrency(payment.cash_tendered_paise, sym));
         const changePaise = Math.max(0, payment.cash_tendered_paise - payment.amount_paise);
@@ -664,15 +818,14 @@ export function formatCustomerBillEscPos(
         }
       }
     }
+    b.divider('-');
   }
-
-  b.divider('=');
 
   if (isAggregator) {
     b.centerWrapped('Settled via Platform Payout');
     b.centerWrapped('(GST u/s 9(5) by Platform)');
   } else {
-    b.centerWrapped('Thank you! Visit again.');
+    appendReceiptFooter(b, settings);
   }
 
   return b.alignLeft().cut().toBuffer();

@@ -58,6 +58,7 @@ function makeSettings(overrides: Partial<RestaurantSettings> = {}): RestaurantSe
     gst_enabled: true,
     currency_symbol: 'Rs.',
     logo_path: '',
+    receipt_footer: '',
     backup_dir: '',
     backup_retention_days: 30,
     relay_url: '',
@@ -155,10 +156,13 @@ function makeOrder(overrides: Partial<OrderWithItems> = {}): OrderWithItems {
 /**
  * Extracts printable text lines from an ESC/POS buffer along with the active column width (48 normal, 24 double-size).
  */
-function extractPrintableLinesWithWidth(buf: Buffer): Array<{ text: string; maxCols: number }> {
+function extractPrintableLinesWithWidth(
+  buf: Buffer,
+  baseWidth = 48,
+): Array<{ text: string; maxCols: number }> {
   const result: Array<{ text: string; maxCols: number }> = [];
   let currentBytes: number[] = [];
-  let activeMaxCols = 48;
+  let activeMaxCols = baseWidth;
   let i = 0;
 
   const flushLine = () => {
@@ -171,7 +175,7 @@ function extractPrintableLinesWithWidth(buf: Buffer): Array<{ text: string; maxC
     if (b === 0x1b) {
       const cmd = buf[i + 1];
       if (cmd === 0x40) {
-        activeMaxCols = 48;
+        activeMaxCols = baseWidth;
         i += 2;
       } else if (cmd === 0x26) {
         const yBytes = buf[i + 2];
@@ -202,7 +206,7 @@ function extractPrintableLinesWithWidth(buf: Buffer): Array<{ text: string; maxC
         continue;
       }
       if (cmd === 0x21) {
-        activeMaxCols = buf[i + 2] === 0x11 ? 24 : 48;
+        activeMaxCols = buf[i + 2] === 0x11 ? Math.floor(baseWidth / 2) : baseWidth;
       }
       i += 3;
       continue;
@@ -450,19 +454,22 @@ describe('escposFormatter', () => {
     expect(text).toContain('TAX INVOICE');
     expect(text).toContain('RC/26-27/00042');
     expect(text).toContain('Aarav Sharma');
-    expect(text).toContain('Belgian');
-    expect(text).toContain('Dark Chocolate Overload Waffle');
+    expect(text).toContain('Rate');
+    expect(text).toContain('Items: 1');
+    expect(text).toContain('Qty: 2');
+    expect(text).toContain('Belgian Dark');
+    expect(text).toContain('Chocolate Overload Waffle');
     expect(text).toContain('Hazelnut');
     expect(text).toContain('Packaging');
     expect(text).toContain('Discount');
     expect(text).toContain('Taxable Value');
     expect(text).toContain('CGST 2.5%');
     expect(text).toContain('SGST 2.5%');
-    expect(text).toContain('Round-off');
+    expect(text).not.toContain('Round-off');
     expect(text).toContain('Grand Total');
     expect(text).toContain('Rs.420.00');
-    expect(text).toContain('CASH');
-    expect(text).toContain('UPI');
+    expect(text).toContain('Paid (CASH)');
+    expect(text).toContain('Paid (UPI - UPI-9988)');
   });
 
   it('encodes ₹ via ESC & custom 12x24 glyph (no raw UTF-8 Γé╣) and formats PROFORMA / ESTIMATE bill variant', () => {
@@ -892,8 +899,63 @@ describe('windowsSpooler PrintQueue', () => {
     for (const line of lines) {
       expect(line.length).toBeLessThanOrEqual(48);
     }
-    expect(lines.join('\n')).toContain('1x Signature Cold Coffee With Extra');
-    expect(lines.join('\n')).toContain('Ice Cream And Chocolate Syrup');
+    expect(lines.join('\n')).toContain('Signature Cold Coffee With Extra Ice Cream And');
+    expect(lines.join('\n')).toContain('Chocolate Syrup');
+  });
+
+  it('shows Round-off only when non-zero, prints payment ref for UPI/CARD, and renders editable 2-line receipt_footer on 80mm and 58mm', () => {
+    const order = makeOrder({
+      round_off_paise: 50,
+      total_paise: 42050,
+      payments: [
+        {
+          id: 70,
+          order_id: 1,
+          method: 'CARD',
+          amount_paise: 42050,
+          cash_tendered_paise: null,
+          reference: 'CARD-4411',
+          created_at: '2026-12-13 14:40:00',
+        },
+      ],
+    });
+    const footer = 'Review us on Google!\nWi-Fi: RetroGuest | @retrocafe\nIgnored third line';
+
+    const bill80Entries = extractPrintableLinesWithWidth(
+      formatCustomerBillEscPos(order, makeSettings({ printer_width_mm: 80, receipt_footer: footer })),
+      48,
+    );
+    for (const entry of bill80Entries) {
+      expect(entry.text.length).toBeLessThanOrEqual(entry.maxCols);
+    }
+    const bill80Text = bill80Entries.map((e) => e.text).join('\n');
+    expect(bill80Text).toContain('Round-off');
+    expect(bill80Text).toContain('Rs.0.50');
+    expect(bill80Text).toContain('Paid (CARD - CARD-4411)');
+    expect(bill80Text).toContain('Review us on Google!');
+    expect(bill80Text).toContain('Wi-Fi: RetroGuest | @retrocafe');
+    expect(bill80Text).not.toContain('Ignored third line');
+
+    const bill58Entries = extractPrintableLinesWithWidth(
+      formatCustomerBillEscPos(order, makeSettings({ printer_width_mm: 58, receipt_footer: footer })),
+      32,
+    );
+    for (const entry of bill58Entries) {
+      expect(entry.text.length).toBeLessThanOrEqual(entry.maxCols);
+    }
+    const bill58Text = bill58Entries.map((e) => e.text).join('\n');
+    expect(bill58Text).toContain('TOTAL');
+    expect(bill58Text).toContain('Items: 1');
+    expect(bill58Text).toContain('Qty: 2');
+    expect(bill58Text).toContain('Review us on Google!');
+    expect(bill58Text).toContain('Wi-Fi: RetroGuest | @retrocafe');
+    expect(bill58Text).not.toContain('Ignored third line');
+
+    const blankFooterText = extractPrintableLines(
+      formatCustomerBillEscPos(makeOrder(), makeSettings({ receipt_footer: '   \n  ' })),
+    ).join('\n');
+    expect(blankFooterText).toContain('Thank you! Visit again.');
+    expect(blankFooterText).not.toContain('Review us on Google!');
   });
 
   it('M2/m7: formats local date/time (no raw ISO Z), prints Cash Tendered/Change, and omits GST lines on Aggregator Credit Notes', () => {

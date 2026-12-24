@@ -29,6 +29,7 @@ export const restaurantSettingKeySchema = z.enum([
   'gst_enabled',
   'currency_symbol',
   'logo_path',
+  'receipt_footer',
   'backup_dir',
   'backup_retention_days',
   'relay_url',

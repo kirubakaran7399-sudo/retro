@@ -85,6 +85,7 @@ function settingsToForm(settings: RestaurantSettings): Record<keyof RestaurantSe
     gst_enabled: String(settings.gst_enabled),
     currency_symbol: settings.currency_symbol || 'Rs.',
     logo_path: settings.logo_path,
+    receipt_footer: settings.receipt_footer ?? '',
     backup_dir: settings.backup_dir,
     backup_retention_days: String(settings.backup_retention_days),
     relay_url: settings.relay_url,
@@ -1591,6 +1592,23 @@ export function SettingsAndMenuView({
                 <p className="mt-1 text-[11px] text-[#6E5A4B]">
                   Orders before {formatCutoffHour(form.business_day_cutoff_hour)} count toward the
                   previous business day.
+                </p>
+              </div>
+              <div className="md:col-span-3">
+                <label htmlFor="set-receipt-footer" className="block font-medium text-[#6E5A4B] mb-1">
+                  Receipt Footer (Optional — up to 2 lines: Instagram, Google Review, or Wi-Fi)
+                </label>
+                <textarea
+                  id="set-receipt-footer"
+                  rows={2}
+                  maxLength={300}
+                  value={form.receipt_footer}
+                  onChange={(e) => updateField('receipt_footer', e.target.value)}
+                  placeholder={'Follow us @theretrocafeteria\nFree Wi-Fi: RetroCafe / coffee'}
+                  className={inputCls}
+                />
+                <p className="mt-1 text-[11px] text-[#6E5A4B]">
+                  Printed below &quot;Thank you! Visit again.&quot; on thermal bills and WhatsApp PDF receipts. Leave blank to hide.
                 </p>
               </div>
             </div>
