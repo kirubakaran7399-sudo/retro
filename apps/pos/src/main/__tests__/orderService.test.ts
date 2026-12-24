@@ -708,8 +708,8 @@ describe('orderService lifecycle', () => {
       ).cnt;
       expect(manualMovements).toBe(1);
 
-      // Menu, settings, staff, and inventory current_qty preserved
-      expect((db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items`).get() as { cnt: number }).cnt).toBe(94);
+      // Menu, settings, staff, and inventory current_qty preserved (94 regular + 26 Special ₹99 Offer)
+      expect((db.prepare(`SELECT COUNT(*) AS cnt FROM menu_items`).get() as { cnt: number }).cnt).toBe(120);
       expect((db.prepare(`SELECT COUNT(*) AS cnt FROM settings`).get() as { cnt: number }).cnt).toBeGreaterThan(0);
       expect((db.prepare(`SELECT COUNT(*) AS cnt FROM staff_users`).get() as { cnt: number }).cnt).toBe(2);
       const qtyAfterReset = (

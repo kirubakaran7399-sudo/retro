@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Search, X } from 'lucide-react';
-import { formatCurrency, type Category, type Channel } from '@retro/shared';
+import { formatCurrency, SPECIAL_99_OFFER_CATEGORY_NAME, type Category, type Channel } from '@retro/shared';
 import type { MenuItemWithDetails } from '../../shared/posApi';
 import { getChannelPricePaise } from '../types';
 
@@ -136,13 +136,26 @@ export function MenuCatalogPane({
   const gridRef = useRef<HTMLDivElement>(null);
   const tileRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
+  const isAggregatorChannel = channel === 'SWIGGY' || channel === 'ZOMATO';
+
+  const offerCategoryIds = useMemo(() => {
+    const ids = new Set<number>();
+    const target = SPECIAL_99_OFFER_CATEGORY_NAME.toLowerCase();
+    for (const cat of categories) {
+      if (cat.name.trim().toLowerCase() === target) {
+        ids.add(cat.id);
+      }
+    }
+    return ids;
+  }, [categories]);
+
   const activeCategories = useMemo(
     () =>
       categories
-        .filter((cat) => cat.is_active !== false)
+        .filter((cat) => cat.is_active !== false && !(isAggregatorChannel && offerCategoryIds.has(cat.id)))
         .slice()
         .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
-    [categories],
+    [categories, isAggregatorChannel, offerCategoryIds],
   );
 
   const categoryColorById = useMemo(() => {
@@ -156,6 +169,9 @@ export function MenuCatalogPane({
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
+      if (isAggregatorChannel && offerCategoryIds.has(item.category_id)) {
+        return false;
+      }
       if (q) {
         const matchesName = item.name.toLowerCase().includes(q);
         const matchesCode = (item.short_code ?? '').toLowerCase().includes(q);
@@ -166,7 +182,7 @@ export function MenuCatalogPane({
       }
       return true;
     });
-  }, [items, searchQuery, selectedCategoryId]);
+  }, [items, searchQuery, selectedCategoryId, isAggregatorChannel, offerCategoryIds]);
 
   const updateCategoryScrollButtons = useCallback(() => {
     const el = categoryStripRef.current;
@@ -700,19 +716,24 @@ export function MenuCatalogPane({
               )}
 
               <div className="flex-1 w-full pl-3.5 pr-2.5 py-2.5 flex flex-col justify-between gap-2">
-                {/* Top row: Veg/Non-Veg indicator dot + Short Code */}
+                {/* Top row: Veg/Non-Veg indicator dot + Offer badge / Short Code */}
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="inline-flex items-center shrink-0">
+                  <span className="inline-flex items-center gap-1.5 shrink-0 min-w-0">
                     <span
                       title={item.is_veg ? 'Veg' : 'Non-Veg'}
                       aria-hidden="true"
-                      className={`w-2.5 h-2.5 rounded-full ${
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                         item.is_veg ? 'bg-[#2E7D4F]' : 'bg-[#C62828]'
                       }`}
                     />
                     <span className="sr-only">
                       {item.is_veg ? 'Vegetarian' : 'Non-Vegetarian'}
                     </span>
+                    {offerCategoryIds.has(item.category_id) && (
+                      <span className="inline-flex items-center rounded bg-[#B83B2A] px-1.5 py-0.5 text-[9px] font-bold tracking-wider uppercase text-[#FFFFFF] leading-none whitespace-nowrap">
+                        ₹99 OFFER
+                      </span>
+                    )}
                   </span>
                   {item.short_code ? (
                     <span className="text-[11px] font-medium tabular-nums text-[#6E5A4B] tracking-tight truncate">

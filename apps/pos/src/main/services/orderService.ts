@@ -4,6 +4,7 @@ import {
   computeBusinessDate,
   computeFyCode,
   normalizeIndianPhone,
+  SPECIAL_99_OFFER_CATEGORY_NAME,
   type Channel,
   type CreditNote,
   type Customer,
@@ -229,14 +230,28 @@ function resolveOrderLine(
 
   const menuItem = db
     .prepare(
-      `SELECT id, name, has_variants, dine_in_price_paise, takeaway_price_paise,
-              swiggy_price_paise, zomato_price_paise, stock_item_id, is_available
-       FROM menu_items WHERE id = ?`,
+      `SELECT m.id, m.name, m.has_variants, m.dine_in_price_paise, m.takeaway_price_paise,
+              m.swiggy_price_paise, m.zomato_price_paise, m.stock_item_id, m.is_available,
+              c.name AS category_name, c.is_active AS category_is_active
+       FROM menu_items m
+       JOIN categories c ON c.id = m.category_id
+       WHERE m.id = ?`,
     )
-    .get(input.menuItemId) as MenuItemRow | undefined;
+    .get(input.menuItemId) as (MenuItemRow & { category_name: string; category_is_active: number }) | undefined;
 
-  if (!menuItem || (!allowUnavailableExisting && menuItem.is_available !== 1)) {
+  if (
+    !menuItem ||
+    (!allowUnavailableExisting && (menuItem.is_available !== 1 || menuItem.category_is_active !== 1))
+  ) {
     throw new Error(`MENU_ITEM_UNAVAILABLE: ${input.menuItemId}`);
+  }
+
+  if (
+    !allowUnavailableExisting &&
+    (channel === 'SWIGGY' || channel === 'ZOMATO') &&
+    menuItem.category_name.trim().toLowerCase() === SPECIAL_99_OFFER_CATEGORY_NAME.toLowerCase()
+  ) {
+    throw new Error(`OFFER_NOT_AVAILABLE_ON_CHANNEL: ${menuItem.name}`);
   }
 
   let baseUnitPricePaise: number;

@@ -196,62 +196,75 @@ class EscPosBuilder {
     return this;
   }
 
-  line(text = ''): this {
-    const safe = text.length > this.lineWidth ? wrapText(text, this.lineWidth).join('\n') : text;
-    const encoded = this.useCustomRupee
-      ? safe.replace(/~/g, '-').replace(/₹/g, RUPEE_USER_CHAR)
-      : safe;
-    this.chunks.push(Buffer.from(`${encoded}\n`, 'utf8'));
+  formatPrintableText(text: string): string {
+    return this.useCustomRupee
+      ? text.replace(/~/g, '-').replace(/₹/g, RUPEE_USER_CHAR)
+      : text.replace(/₹/g, 'Rs.');
+  }
+
+  private writeFormattedLine(normalized: string): this {
+    const safe =
+      normalized.length > this.lineWidth ? wrapText(normalized, this.lineWidth).join('\n') : normalized;
+    this.chunks.push(Buffer.from(`${safe}\n`, 'utf8'));
     return this;
   }
 
+  line(text = ''): this {
+    return this.writeFormattedLine(this.formatPrintableText(text));
+  }
+
   wrappedLines(text: string, prefix = '', continuationPrefix = prefix): this {
-    const firstWidth = Math.max(1, this.lineWidth - prefix.length);
-    const contWidth = Math.max(1, this.lineWidth - continuationPrefix.length);
-    const firstPass = wrapText(text, firstWidth);
+    const formatted = this.formatPrintableText(text);
+    const formattedPrefix = this.formatPrintableText(prefix);
+    const formattedContPrefix = this.formatPrintableText(continuationPrefix);
+    const firstWidth = Math.max(1, this.lineWidth - formattedPrefix.length);
+    const contWidth = Math.max(1, this.lineWidth - formattedContPrefix.length);
+    const firstPass = wrapText(formatted, firstWidth);
     if (firstPass.length === 0) {
       return this;
     }
-    this.line(`${prefix}${firstPass[0]}`);
+    this.writeFormattedLine(`${formattedPrefix}${firstPass[0]}`);
     if (firstPass.length > 1) {
       const rest = firstPass.slice(1).join(' ');
       for (const contLine of wrapText(rest, contWidth)) {
-        this.line(`${continuationPrefix}${contLine}`);
+        this.writeFormattedLine(`${formattedContPrefix}${contLine}`);
       }
     }
     return this;
   }
 
   centerWrapped(text: string): this {
+    const formatted = this.formatPrintableText(text);
     this.alignCenter();
-    for (const l of wrapText(text, this.lineWidth)) {
-      this.line(l);
+    for (const l of wrapText(formatted, this.lineWidth)) {
+      this.writeFormattedLine(l);
     }
     return this;
   }
 
   twoCol(left: string, right: string, continuationIndent = '   '): this {
-    const cleanLeft = left.replace(/[\r\n]+/g, ' ').trim();
-    const cleanRight = right.replace(/[\r\n]+/g, ' ').trim();
+    const cleanLeft = this.formatPrintableText(left.replace(/[\r\n]+/g, ' ').trim());
+    const cleanRight = this.formatPrintableText(right.replace(/[\r\n]+/g, ' ').trim());
+    const formattedIndent = this.formatPrintableText(continuationIndent);
     if (!cleanRight) {
-      return this.wrappedLines(cleanLeft);
+      return this.wrappedLines(left.replace(/[\r\n]+/g, ' ').trim());
     }
     if (cleanLeft.length + 1 + cleanRight.length <= this.lineWidth) {
       const spaces = ' '.repeat(this.lineWidth - cleanLeft.length - cleanRight.length);
-      return this.line(`${cleanLeft}${spaces}${cleanRight}`);
+      return this.writeFormattedLine(`${cleanLeft}${spaces}${cleanRight}`);
     }
 
     const firstLineMax = Math.max(1, this.lineWidth - cleanRight.length - 1);
     const wrapped = wrapText(cleanLeft, firstLineMax);
     const first = wrapped[0] ?? '';
     const padCount = Math.max(1, this.lineWidth - first.length - cleanRight.length);
-    this.line(`${first}${' '.repeat(padCount)}${cleanRight}`);
+    this.writeFormattedLine(`${first}${' '.repeat(padCount)}${cleanRight}`);
 
     if (wrapped.length > 1) {
       const remaining = wrapped.slice(1).join(' ');
-      const contWidth = Math.max(1, this.lineWidth - continuationIndent.length);
+      const contWidth = Math.max(1, this.lineWidth - formattedIndent.length);
       for (const cont of wrapText(remaining, contWidth)) {
-        this.line(`${continuationIndent}${cont}`);
+        this.writeFormattedLine(`${formattedIndent}${cont}`);
       }
     }
     return this;
@@ -262,14 +275,15 @@ class EscPosBuilder {
   }
 
   centerBanner(label: string, fill = '='): this {
-    const text = ` ${label.trim()} `;
+    const cleanLabel = this.formatPrintableText(label.trim());
+    const text = ` ${cleanLabel} `;
     if (text.length + 2 >= this.lineWidth) {
       return this.centerWrapped(label.trim());
     }
     const remaining = this.lineWidth - text.length;
     const leftCount = Math.floor(remaining / 2);
     const rightCount = remaining - leftCount;
-    return this.alignLeft().line(`${fill.repeat(leftCount)}${text}${fill.repeat(rightCount)}`);
+    return this.alignLeft().writeFormattedLine(`${fill.repeat(leftCount)}${text}${fill.repeat(rightCount)}`);
   }
 
   divider(char = '-'): this {
@@ -629,11 +643,12 @@ function appendOrderItemsSection(
 
     for (const item of order.items) {
       const itemName = item.item_name_snapshot.replace(/[\r\n]+/g, ' ').trim();
+      const formattedName = b.formatPrintableText(itemName);
       const qtyStr = String(item.qty).padStart(QTY_W);
       const rateStr = formatAmountOnly(item.unit_price_paise).padStart(RATE_W);
       const amtStr = formatAmountOnly(item.line_total_paise).padStart(AMT_W);
-      if (itemName.length <= ITEM_W) {
-        b.line(`${itemName.padEnd(ITEM_W)}${qtyStr}${rateStr}${amtStr}`);
+      if (formattedName.length <= ITEM_W) {
+        b.line(`${itemName}${' '.repeat(ITEM_W - formattedName.length)}${qtyStr}${rateStr}${amtStr}`);
       } else {
         b.wrappedLines(itemName);
         b.line(`${' '.repeat(ITEM_W)}${qtyStr}${rateStr}${amtStr}`);

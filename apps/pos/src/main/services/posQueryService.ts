@@ -4,6 +4,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import {
   normalizeIndianPhone,
+  SPECIAL_99_OFFER_CATEGORY_NAME,
   type Addon,
   type Category,
   type CreditNote,
@@ -18,6 +19,7 @@ import {
   type OrderWithItems,
   type Payment,
   type RestaurantSettings,
+  type Special99OfferStatus,
   type StaffRole,
   type StaffUser,
   type WhatsappOutboxItem,
@@ -30,7 +32,7 @@ import type {
   UpsertMenuItemInputDto,
   UpsertVariantInputDto,
 } from '../../shared/posApi';
-import { DEFAULT_SETTINGS } from '../db/seed';
+import { DEFAULT_SETTINGS, ensureSpecial99OfferMenu } from '../db/seed';
 import { validateLogoBmp } from '../printing/escposFormatter';
 import { verifyOwnerPin } from './authService';
 
@@ -373,6 +375,56 @@ export function getCatalog(db: Database.Database): CatalogData {
   }));
 
   return { categories, items, addons };
+}
+
+export function getSpecial99OfferStatus(db: Database.Database): Special99OfferStatus {
+  const cat = db
+    .prepare(`SELECT id, is_active FROM categories WHERE LOWER(TRIM(name)) = LOWER(?)`)
+    .get(SPECIAL_99_OFFER_CATEGORY_NAME) as { id: number; is_active: number } | undefined;
+  if (!cat) {
+    return { exists: false, categoryId: null, active: false, itemCount: 0 };
+  }
+  const itemCount = (
+    db
+      .prepare(`SELECT COUNT(*) AS cnt FROM menu_items WHERE category_id = ?`)
+      .get(cat.id) as { cnt: number }
+  ).cnt;
+  return {
+    exists: true,
+    categoryId: cat.id,
+    active: cat.is_active === 1,
+    itemCount,
+  };
+}
+
+export function setSpecial99OfferActive(
+  db: Database.Database,
+  active: boolean,
+  ownerPin: string,
+): Special99OfferStatus {
+  requireOwner(db, ownerPin);
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare(`SELECT id FROM categories WHERE LOWER(TRIM(name)) = LOWER(?)`)
+      .get(SPECIAL_99_OFFER_CATEGORY_NAME) as { id: number } | undefined;
+    const categoryId = existing ? existing.id : ensureSpecial99OfferMenu(db).categoryId;
+    db.prepare(`UPDATE categories SET is_active = ? WHERE id = ?`).run(
+      active ? 1 : 0,
+      categoryId,
+    );
+    const itemCount = (
+      db
+        .prepare(`SELECT COUNT(*) AS cnt FROM menu_items WHERE category_id = ?`)
+        .get(categoryId) as { cnt: number }
+    ).cnt;
+    return {
+      exists: true,
+      categoryId,
+      active,
+      itemCount,
+    };
+  });
+  return tx.immediate();
 }
 
 export function upsertCategory(

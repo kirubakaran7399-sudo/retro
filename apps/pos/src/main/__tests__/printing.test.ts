@@ -1143,4 +1143,103 @@ describe('windowsSpooler PrintQueue', () => {
     expect(aggText).not.toContain('996331');
     expect(aggText).not.toContain('Place of Supply');
   });
+
+  it('sanitizes ₹ in Special ₹99 Offer item names to Rs. on CP437 thermal receipts (80mm & 58mm, GST On & Off)', () => {
+    const offerOrder = makeOrder({
+      subtotal_paise: 29700,
+      packaging_paise: 0,
+      discount_paise: 0,
+      taxable_paise: 28286,
+      cgst_paise: 707,
+      sgst_paise: 707,
+      round_off_paise: 0,
+      total_paise: 29700,
+      items: [
+        {
+          id: 1,
+          order_id: 1,
+          menu_item_id: 1,
+          variant_id: null,
+          item_name_snapshot: 'Chicken Lollipop (5 pcs) (₹99)',
+          qty: 1,
+          base_unit_price_paise: 9900,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 9900,
+          discount_paise: 0,
+          line_total_paise: 9900,
+          kot_printed_qty: 1,
+          notes: null,
+          addons: [],
+        },
+        {
+          id: 2,
+          order_id: 1,
+          menu_item_id: 2,
+          variant_id: 1,
+          item_name_snapshot: 'Club Sandwich (₹99) (Non-Veg)',
+          qty: 2,
+          base_unit_price_paise: 9900,
+          addons_unit_total_paise: 0,
+          unit_price_paise: 9900,
+          discount_paise: 0,
+          line_total_paise: 19800,
+          kot_printed_qty: 2,
+          notes: null,
+          addons: [],
+        },
+      ],
+      payments: [
+        {
+          id: 1,
+          order_id: 1,
+          method: 'CASH',
+          amount_paise: 29700,
+          cash_tendered_paise: 30000,
+          reference: null,
+          created_at: '2026-12-24 12:00:00',
+        },
+      ],
+    });
+
+    for (const widthMm of [80, 58] as const) {
+      for (const gstEnabled of [true, false]) {
+        const orderVariant = gstEnabled
+          ? offerOrder
+          : { ...offerOrder, cgst_paise: 0, sgst_paise: 0, taxable_paise: 29700 };
+        const buf = formatCustomerBillEscPos(
+          orderVariant,
+          makeSettings({ printer_width_mm: widthMm, gst_enabled: gstEnabled, currency_symbol: 'Rs.' }),
+        );
+        expect(buf.includes(Buffer.from([0xe2, 0x82, 0xb9]))).toBe(false);
+        const entries = extractPrintableLinesWithWidth(buf, widthMm === 58 ? 32 : 48);
+        for (const entry of entries) {
+          expect(entry.text.length).toBeLessThanOrEqual(entry.maxCols);
+        }
+        const text = entries.map((e) => e.text).join('\n');
+        expect(text).toContain('Chicken Lollipop (5 pcs)');
+        expect(text).toContain('(Rs.99)');
+        expect(text).toContain('Rs.297.00');
+        if (gstEnabled) {
+          expect(text).toContain('CGST 2.5%');
+        } else {
+          expect(text).not.toContain('CGST 2.5%');
+        }
+      }
+    }
+
+    // Custom ₹ glyph mode must encode (₹99) as (~99) ONCE — never double-encode ~ to -
+    const rupeeBuf = formatCustomerBillEscPos(
+      offerOrder,
+      makeSettings({ printer_width_mm: 80, gst_enabled: true, currency_symbol: '₹' }),
+    );
+    expect(rupeeBuf.includes(Buffer.from([0xe2, 0x82, 0xb9]))).toBe(false);
+    const rupeeEntries = extractPrintableLinesWithWidth(rupeeBuf, 48);
+    for (const entry of rupeeEntries) {
+      expect(entry.text.length).toBeLessThanOrEqual(entry.maxCols);
+    }
+    const rupeeText = rupeeEntries.map((e) => e.text).join('\n');
+    expect(rupeeText).toContain('(~99)');
+    expect(rupeeText).not.toContain('(-99)');
+    expect(rupeeText).toContain('~297.00');
+  });
 });

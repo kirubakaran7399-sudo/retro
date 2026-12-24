@@ -70,6 +70,16 @@ export interface RestaurantSettings {
   whatsapp_template_name: string;
 }
 
+export const SPECIAL_99_OFFER_CATEGORY_NAME = 'Special ₹99 Offer';
+export const SPECIAL_99_OFFER_PRICE_PAISE = 9900;
+
+export interface Special99OfferStatus {
+  exists: boolean;
+  categoryId: number | null;
+  active: boolean;
+  itemCount: number;
+}
+
 export interface Category {
   id: number;
   name: string;

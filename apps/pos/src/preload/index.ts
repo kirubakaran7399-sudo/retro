@@ -11,6 +11,9 @@ const posApi: PosApi = {
   listStaff: (ownerPin) => ipcRenderer.invoke('staff:list', ownerPin),
 
   getCatalog: () => ipcRenderer.invoke('menu:getCatalog'),
+  getSpecial99OfferStatus: () => ipcRenderer.invoke('menu:getSpecial99Status'),
+  setSpecial99OfferActive: (active, ownerPin) =>
+    ipcRenderer.invoke('menu:setSpecial99Active', { active, ownerPin }),
   upsertCategory: (input) => ipcRenderer.invoke('menu:upsertCategory', input),
   upsertMenuItem: (input) => ipcRenderer.invoke('menu:upsertMenuItem', input),
   upsertMenuItemVariant: (input) => ipcRenderer.invoke('menu:upsertVariant', input),

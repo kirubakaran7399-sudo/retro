@@ -2,14 +2,16 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
-import type {
-  ImportStats,
-  InventoryUnit,
-  MenuImportItemPayload,
-  MenuImportPayload,
-  MenuImportVariantPayload,
-  RestaurantSettings,
-  TrackingMode,
+import {
+  SPECIAL_99_OFFER_CATEGORY_NAME,
+  SPECIAL_99_OFFER_PRICE_PAISE,
+  type ImportStats,
+  type InventoryUnit,
+  type MenuImportItemPayload,
+  type MenuImportPayload,
+  type MenuImportVariantPayload,
+  type RestaurantSettings,
+  type TrackingMode,
 } from '@retro/shared';
 import { hashPin } from './pinCrypto';
 import officialMenuJson from './retro_cafeteria_menu_seed.json';
@@ -123,6 +125,165 @@ export const DEFAULT_RETRO_MENU: MenuImportPayload = normalizeMenuImportPayload(
 );
 
 export const MENU_SEED_VERSION = '2026-12-menu-94';
+
+export interface Special99OfferSeedItem {
+  name: string;
+  shortCode: string;
+  isVeg: boolean;
+  variants?: string[];
+}
+
+export const SPECIAL_99_OFFER_SEED_ITEMS: Special99OfferSeedItem[] = [
+  // Fried Chicken (4)
+  { name: 'Chicken Popcorn (₹99)', shortCode: 'O99-CP', isVeg: false },
+  { name: 'Chicken Breast (₹99)', shortCode: 'O99-CB', isVeg: false },
+  { name: 'Chicken Lollipop (5 pcs) (₹99)', shortCode: 'O99-CL', isVeg: false },
+  { name: 'Chicken Strips (₹99)', shortCode: 'O99-CS', isVeg: false },
+  // Signatures (3)
+  { name: "Lay's Chicken (₹99)", shortCode: 'O99-LC', isVeg: false },
+  { name: 'Dynamite Wrap (₹99)', shortCode: 'O99-DW', isVeg: false },
+  { name: 'Loaded Fries (₹99)', shortCode: 'O99-LF', isVeg: false },
+  // Fried Rice & Noodles (3)
+  { name: 'Egg Fried Rice (₹99)', shortCode: 'O99-ER', isVeg: false },
+  { name: 'Chicken Fried Rice (₹99)', shortCode: 'O99-CR', isVeg: false },
+  { name: 'Chicken Noodles (₹99)', shortCode: 'O99-CN', isVeg: false },
+  // Burgers (3)
+  { name: 'Fried Chicken Burger (₹99)', shortCode: 'O99-FB', isVeg: false },
+  { name: 'Nashville Burger (₹99)', shortCode: 'O99-NB', isVeg: false },
+  { name: 'No Bun Burger (₹99)', shortCode: 'O99-BB', isVeg: false },
+  // Sandwiches (3)
+  { name: 'Mexican Sandwich (₹99)', shortCode: 'O99-MS', isVeg: true },
+  { name: 'Cheesy Chicken Sandwich (₹99)', shortCode: 'O99-CCS', isVeg: false },
+  { name: 'Club Sandwich (₹99)', shortCode: 'O99-CLB', isVeg: false, variants: ['Veg', 'Non-Veg'] },
+  // Shawarma (3)
+  { name: 'Roll Shawarma (₹99)', shortCode: 'O99-RS', isVeg: false },
+  { name: "Lay's Shawarma (₹99)", shortCode: 'O99-LS', isVeg: false },
+  { name: 'Plate Shawarma (₹99)', shortCode: 'O99-PS', isVeg: false },
+  // Waff-Wich (5)
+  { name: 'Milk Chocolate Drizzle (₹99)', shortCode: 'O99-WMC', isVeg: true },
+  { name: 'White Chocolate (₹99)', shortCode: 'O99-WWC', isVeg: true },
+  { name: 'KitKat Crush (₹99)', shortCode: 'O99-WKK', isVeg: true },
+  { name: 'Triple Chocolate (₹99)', shortCode: 'O99-WTC', isVeg: true },
+  { name: 'Nutty Nutella (₹99)', shortCode: 'O99-WNT', isVeg: true },
+  // Wraps (2)
+  { name: 'Classic Veg Wrap (₹99)', shortCode: 'O99-VW', isVeg: true },
+  { name: 'Crispy Chicken Wrap (₹99)', shortCode: 'O99-CW', isVeg: false },
+];
+
+/**
+ * Safely and idempotently ensures the "Special ₹99 Offer" category (hidden by default)
+ * and all 26 offer items exist at 9900 paise (Dine-In & Takeaway) without altering
+ * regular menu items, existing offer item customizations, or the Owner's toggle state.
+ */
+export function ensureSpecial99OfferMenu(db: Database.Database): {
+  categoryId: number;
+  insertedItems: number;
+  skippedItems: number;
+} {
+  const tx = db.transaction(() => {
+    const existingCat = db
+      .prepare(`SELECT id FROM categories WHERE LOWER(TRIM(name)) = LOWER(?)`)
+      .get(SPECIAL_99_OFFER_CATEGORY_NAME) as { id: number } | undefined;
+
+    let categoryId: number;
+    if (existingCat) {
+      categoryId = existingCat.id;
+    } else {
+      const insertedCat = db
+        .prepare(
+          `INSERT INTO categories (name, sort_order, is_active)
+           VALUES (?, 16, 0)
+           RETURNING id`,
+        )
+        .get(SPECIAL_99_OFFER_CATEGORY_NAME) as { id: number };
+      categoryId = insertedCat.id;
+    }
+
+    const findByName = db.prepare(
+      `SELECT id FROM menu_items WHERE category_id = ? AND LOWER(TRIM(name)) = LOWER(?)`,
+    );
+    const findByShortCode = db.prepare(
+      `SELECT id FROM menu_items WHERE UPPER(TRIM(short_code)) = UPPER(?)`,
+    );
+    const insertItem = db.prepare(
+      `INSERT INTO menu_items (
+         category_id, name, short_code, has_variants,
+         dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
+         is_available, is_veg, photo_path, sort_order
+       ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, ?, NULL, ?)
+       RETURNING id`,
+    );
+    const insertVariant = db.prepare(
+      `INSERT OR IGNORE INTO menu_item_variants (
+         menu_item_id, name,
+         dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise,
+         sort_order, is_active
+       ) VALUES (?, ?, ?, ?, 0, 0, ?, 1)`,
+    );
+
+    let insertedItems = 0;
+    let skippedItems = 0;
+
+    for (let idx = 0; idx < SPECIAL_99_OFFER_SEED_ITEMS.length; idx += 1) {
+      const entry = SPECIAL_99_OFFER_SEED_ITEMS[idx];
+      const existingByName = findByName.get(categoryId, entry.name) as { id: number } | undefined;
+      if (existingByName) {
+        if (entry.variants && entry.variants.length > 0) {
+          const findVariantCaseInsensitive = db.prepare(
+            `SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND LOWER(TRIM(name)) = LOWER(?)`,
+          );
+          for (let vIdx = 0; vIdx < entry.variants.length; vIdx += 1) {
+            const vName = entry.variants[vIdx];
+            if (!findVariantCaseInsensitive.get(existingByName.id, vName)) {
+              insertVariant.run(
+                existingByName.id,
+                vName,
+                SPECIAL_99_OFFER_PRICE_PAISE,
+                SPECIAL_99_OFFER_PRICE_PAISE,
+                vIdx + 1,
+              );
+            }
+          }
+        }
+        skippedItems += 1;
+        continue;
+      }
+
+      const shortCodeClash = findByShortCode.get(entry.shortCode) as { id: number } | undefined;
+      const safeShortCode = shortCodeClash ? null : entry.shortCode;
+      const hasVariants = entry.variants && entry.variants.length > 0 ? 1 : 0;
+
+      const inserted = insertItem.get(
+        categoryId,
+        entry.name,
+        safeShortCode,
+        hasVariants,
+        SPECIAL_99_OFFER_PRICE_PAISE,
+        SPECIAL_99_OFFER_PRICE_PAISE,
+        entry.isVeg ? 1 : 0,
+        idx + 1,
+      ) as { id: number };
+
+      if (entry.variants && entry.variants.length > 0) {
+        for (let vIdx = 0; vIdx < entry.variants.length; vIdx += 1) {
+          insertVariant.run(
+            inserted.id,
+            entry.variants[vIdx],
+            SPECIAL_99_OFFER_PRICE_PAISE,
+            SPECIAL_99_OFFER_PRICE_PAISE,
+            vIdx + 1,
+          );
+        }
+      }
+
+      insertedItems += 1;
+    }
+
+    return { categoryId, insertedItems, skippedItems };
+  });
+
+  return tx();
+}
 
 function nullToUndefined<T>(value: T | null | undefined): T | undefined {
   return value === null ? undefined : value;
@@ -569,7 +730,25 @@ export function importMenuFromJson(
       }
     }
 
+    const importedCategoriesCount = categoryIdByName.size;
     if (options?.replaceExisting) {
+      // Preserve the dedicated Special ₹99 Offer category/items during regular menu imports & upgrades.
+      const offerKey = SPECIAL_99_OFFER_CATEGORY_NAME.toLowerCase();
+      if (!categoryIdByName.has(offerKey)) {
+        const offerCat = db
+          .prepare(`SELECT id FROM categories WHERE LOWER(TRIM(name)) = LOWER(?)`)
+          .get(SPECIAL_99_OFFER_CATEGORY_NAME) as { id: number } | undefined;
+        if (offerCat) {
+          categoryIdByName.set(offerKey, offerCat.id);
+          const offerItems = db
+            .prepare(`SELECT id FROM menu_items WHERE category_id = ?`)
+            .all(offerCat.id) as Array<{ id: number }>;
+          for (const row of offerItems) {
+            importedItemIds.add(row.id);
+          }
+        }
+      }
+
       const keepItemIds = importedItemIds.size > 0 ? Array.from(importedItemIds) : [-1];
       const keepItemPlaceholders = keepItemIds.map(() => '?').join(', ');
 
@@ -610,7 +789,7 @@ export function importMenuFromJson(
     }
 
     return {
-      categoriesCount: categoryIdByName.size,
+      categoriesCount: importedCategoriesCount,
       itemsCount,
       variantsCount,
       addonsCount,
@@ -1015,6 +1194,8 @@ export function seedDefaultsIfEmpty(db: Database.Database, options?: SeedDefault
         isFreshMenuSeed = true;
       }
     }
+
+    ensureSpecial99OfferMenu(db);
 
     const inventoryCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM inventory_items`).get() as { cnt: number }).cnt;
     if (inventoryCount === 0) {

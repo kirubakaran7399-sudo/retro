@@ -194,6 +194,18 @@ function installApi(overrides: Partial<PosApi> = {}): PosApi {
     listStaff: vi.fn(async () => []),
     updateStaffPin: vi.fn(async () => undefined),
     getCatalog: vi.fn(async () => makeCatalog()),
+    getSpecial99OfferStatus: vi.fn(async () => ({
+      exists: true,
+      categoryId: 99,
+      active: false,
+      itemCount: 26,
+    })),
+    setSpecial99OfferActive: vi.fn(async (active: boolean) => ({
+      exists: true,
+      categoryId: 99,
+      active,
+      itemCount: 26,
+    })),
     getSettings: vi.fn(async () => SETTINGS),
     getOwnerSettings: vi.fn(async () => SETTINGS),
     updateSettings: vi.fn(async () => SETTINGS),
@@ -824,5 +836,69 @@ describe('Batch 3 UI fixes (M6, M7, m2, m3, m4, m5, m6, m8)', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: /Held Takeaway Orders/i })).not.toBeInTheDocument();
     expect(search.value).toBe('Esp');
+  });
+
+  it('renders ₹99 OFFER badge on Dine-In/Takeaway cards and hides Special ₹99 Offer on Swiggy/Zomato', () => {
+    const baseCatalog = makeCatalog();
+    const offerCatalog = {
+      ...baseCatalog,
+      categories: [
+        ...baseCatalog.categories,
+        { id: 99, name: 'Special ₹99 Offer', sort_order: 16, is_active: true },
+      ],
+      items: [
+        ...baseCatalog.items,
+        {
+          id: 9901,
+          category_id: 99,
+          name: 'Chicken Popcorn (₹99)',
+          short_code: 'O99-CP',
+          has_variants: false,
+          dine_in_price_paise: 9900,
+          takeaway_price_paise: 9900,
+          swiggy_price_paise: 0,
+          zomato_price_paise: 0,
+          stock_item_id: null,
+          is_available: true,
+          is_veg: false,
+          photo_path: null,
+          sort_order: 1,
+          created_at: '',
+          variants: [],
+          addonIds: [],
+        },
+      ],
+    };
+
+    const onStatusMessage = vi.fn();
+    installApi();
+    render(
+      <PosBilling
+        session={{ staffId: 1, name: 'Owner', role: 'OWNER' }}
+        catalog={offerCatalog}
+        settings={SETTINGS}
+        openOrders={[]}
+        isLoading={false}
+        isActiveTab={true}
+        onRefreshOpenOrders={vi.fn(async () => undefined)}
+        onOpenSettings={vi.fn()}
+        onPrintResults={vi.fn()}
+        onStatusMessage={onStatusMessage}
+      />,
+    );
+
+    expect(screen.getByText('₹99 OFFER')).toBeInTheDocument();
+    expect(screen.getByText('Chicken Popcorn (₹99)')).toBeInTheDocument();
+
+    // Add ₹99 item on Dine-In, then switch to Swiggy: item removed from cart with clear notice
+    fireEvent.click(screen.getByText('Chicken Popcorn (₹99)'));
+    expect(onStatusMessage).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Swiggy/i }));
+    expect(screen.queryByText('₹99 OFFER')).not.toBeInTheDocument();
+    expect(screen.queryByText('Chicken Popcorn (₹99)')).not.toBeInTheDocument();
+    expect(onStatusMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Removed 1 Special ₹99 Offer item(s)'),
+    );
   });
 });

@@ -20,6 +20,7 @@ import {
   reportPeriodValueSchema,
   retryPrintBase64Schema,
   saveOpenOrderSchema,
+  setSpecial99ActiveSchema,
   settingsPatchSchema,
   settleOrderSchema,
   testPrintInputSchema,
@@ -78,10 +79,12 @@ import {
   getOpenOrders,
   getOrderById,
   getRestaurantSettings,
+  getSpecial99OfferStatus,
   listActiveStaff,
   listRecentOrders,
   lookupCustomerByPhone,
   removeMenuItemPhoto,
+  setSpecial99OfferActive,
   toggleMenuItemAvailability,
   updateRestaurantSettings,
   uploadMenuItemPhoto,
@@ -115,6 +118,8 @@ const REGISTERED_CHANNELS = [
   'auth:updateStaffPin',
   'staff:list',
   'menu:getCatalog',
+  'menu:getSpecial99Status',
+  'menu:setSpecial99Active',
   'menu:upsertCategory',
   'menu:upsertMenuItem',
   'menu:upsertVariant',
@@ -295,6 +300,11 @@ export function registerIpcHandlers(db: Database.Database, options: RegisterIpcO
 
   // Catalog & Menu CRUD
   ipcMain.handle('menu:getCatalog', () => getCatalog(db));
+  ipcMain.handle('menu:getSpecial99Status', () => getSpecial99OfferStatus(db));
+  ipcMain.handle('menu:setSpecial99Active', (_event, rawInput: unknown) => {
+    const input = parseIpc(setSpecial99ActiveSchema, rawInput);
+    return setSpecial99OfferActive(db, input.active, input.ownerPin);
+  });
   ipcMain.handle('menu:upsertCategory', (_event, rawInput: unknown) =>
     upsertCategory(db, parseIpc(upsertCategorySchema, rawInput)),
   );

@@ -9,6 +9,10 @@ function pdfSafeCurrency(paise: number, symbol: string): string {
   return formatCurrency(paise, safeSymbol);
 }
 
+function pdfSafeText(text: string): string {
+  return text.replace(/₹/g, 'Rs.');
+}
+
 function sanitizeFilenamePart(value: string): string {
   return value.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'receipt';
 }
@@ -360,16 +364,18 @@ export async function buildReceiptPdf(
     let totalQty = 0;
     order.items.forEach((item, idx) => {
       totalQty += item.qty;
+      const safeItemName = pdfSafeText(item.item_name_snapshot);
+      const safeNote = item.notes ? pdfSafeText(item.notes) : null;
       doc.font('Helvetica-Bold').fontSize(8.5);
-      const nameH = doc.heightOfString(item.item_name_snapshot, { width: colItemW - 10 });
+      const nameH = doc.heightOfString(safeItemName, { width: colItemW - 10 });
       const addonsH = (item.addons ?? []).reduce((sum, addon) => {
         doc.font('Helvetica').fontSize(7.5);
-        return sum + doc.heightOfString(`+ ${addon.addon_name_snapshot}`, { width: colItemW - 14 }) + 1;
+        return sum + doc.heightOfString(`+ ${pdfSafeText(addon.addon_name_snapshot)}`, { width: colItemW - 14 }) + 1;
       }, 0);
-      const noteH = item.notes
+      const noteH = safeNote
         ? (() => {
             doc.font('Helvetica-Oblique').fontSize(7.5);
-            return doc.heightOfString(`Note: ${item.notes}`, { width: colItemW - 14 }) + 1;
+            return doc.heightOfString(`Note: ${safeNote}`, { width: colItemW - 14 }) + 1;
           })()
         : 0;
       const rowH = Math.max(16, nameH + addonsH + noteH + 6);
@@ -383,7 +389,7 @@ export async function buildReceiptPdf(
       }
 
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor(ESPRESSO);
-      doc.text(item.item_name_snapshot, left + 8, itemY + 1, { width: colItemW - 10 });
+      doc.text(safeItemName, left + 8, itemY + 1, { width: colItemW - 10 });
       const afterNameY = doc.y;
       doc.font('Helvetica').fontSize(8.5).fillColor(MUTED);
       doc.text(String(item.qty), left + colItemW, itemY + 1, { width: colQtyW, align: 'right' });
@@ -402,14 +408,14 @@ export async function buildReceiptPdf(
         doc.font('Helvetica').fontSize(7.5).fillColor(MUTED);
         for (const addon of item.addons) {
           const addonQtyPrefix = addon.qty_per_item > 1 ? `${addon.qty_per_item}x ` : '';
-          doc.text(`+ ${addonQtyPrefix}${addon.addon_name_snapshot}`, left + 14, doc.y, {
+          doc.text(`+ ${addonQtyPrefix}${pdfSafeText(addon.addon_name_snapshot)}`, left + 14, doc.y, {
             width: colItemW - 16,
           });
         }
       }
-      if (item.notes) {
+      if (safeNote) {
         doc.font('Helvetica-Oblique').fontSize(7.5).fillColor(MUTED);
-        doc.text(`Note: ${item.notes}`, left + 14, doc.y, { width: colItemW - 16 });
+        doc.text(`Note: ${safeNote}`, left + 14, doc.y, { width: colItemW - 16 });
       }
       doc.y = Math.max(doc.y + 4, itemY + rowH - 1);
     });
@@ -504,7 +510,7 @@ export async function buildReceiptPdf(
     if (footerLines.length > 0) {
       doc.font('Helvetica').fontSize(8).fillColor(MUTED);
       for (const line of footerLines) {
-        doc.text(line, left, doc.y + 1, { width: contentWidth, align: 'center' });
+        doc.text(pdfSafeText(line), left, doc.y + 1, { width: contentWidth, align: 'center' });
       }
     }
     doc

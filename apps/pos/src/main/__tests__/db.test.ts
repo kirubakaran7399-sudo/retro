@@ -3,22 +3,32 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import type { MenuImportPayload } from '@retro/shared';
+import {
+  SPECIAL_99_OFFER_CATEGORY_NAME,
+  SPECIAL_99_OFFER_PRICE_PAISE,
+  type MenuImportPayload,
+} from '@retro/shared';
 import { openDatabase } from '../db/connection';
 import { hashPin, verifyPinHash } from '../db/pinCrypto';
 import {
   DEFAULT_RETRO_MENU,
+  ensureSpecial99OfferMenu,
   importMenuFromCsv,
   importMenuFromJson,
   MENU_SEED_VERSION,
   seedDefaultsIfEmpty,
+  SPECIAL_99_OFFER_SEED_ITEMS,
 } from '../db/seed';
+import { settleOrder } from '../services/orderService';
 import {
   countRecentOrders,
   getCatalog,
   getMenuPhotoDataUrl,
+  getOrderById,
+  getSpecial99OfferStatus,
   listRecentOrders,
   removeMenuItemPhoto,
+  setSpecial99OfferActive,
   toggleMenuItemAvailability,
   updateRestaurantSettings,
   uploadMenuItemPhoto,
@@ -184,8 +194,8 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
 
       const categoryCount = (db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c;
       const itemCount = (db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c;
-      expect(categoryCount).toBe(15);
-      expect(itemCount).toBe(94);
+      expect(categoryCount).toBe(16);
+      expect(itemCount).toBe(120);
       expect(settings.menu_seed_version).toBe(MENU_SEED_VERSION);
 
       const sigItem = db
@@ -232,8 +242,8 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
         db.prepare(`SELECT value FROM settings WHERE key = 'restaurant_name'`).get() as { value: string }
       ).value;
       expect(updatedName).toBe('CUSTOM NAME');
-      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(15);
-      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(94);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM categories`).get() as { c: number }).c).toBe(16);
+      expect((db.prepare(`SELECT COUNT(*) AS c FROM menu_items`).get() as { c: number }).c).toBe(120);
       expect((db.prepare(`SELECT COUNT(*) AS c FROM staff_users`).get() as { c: number }).c).toBe(2);
     } finally {
       db.close();
@@ -1024,7 +1034,14 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
         db.prepare(`SELECT COUNT(*) AS c FROM categories WHERE is_active = 1`).get() as { c: number }
       ).c;
       const availableItems = (
-        db.prepare(`SELECT COUNT(*) AS c FROM menu_items WHERE is_available = 1`).get() as { c: number }
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c
+             FROM menu_items m
+             JOIN categories c ON c.id = m.category_id
+             WHERE m.is_available = 1 AND c.is_active = 1`,
+          )
+          .get() as { c: number }
       ).c;
       expect(activeCategories).toBe(15);
       expect(availableItems).toBe(94);
@@ -1264,6 +1281,162 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
          VALUES ('DINE_IN', 'TABLE_TAB', 'T4', 'SETTLED', 'RESTAURANT_5PCT', '2026-12-20', '26-27', 1),
                 ('TAKEAWAY', 'COUNTER_PAY', NULL, 'OPEN', 'RESTAURANT_5PCT', '2026-12-20', '26-27', 1)`,
       ).run();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('seeds Special ₹99 Offer idempotently (26 items at 9900 paise, hidden by default), toggles visibility safely, and calculates GST On/Off totals in integer paise', () => {
+    const db = openDatabase(createTempDbPath());
+    try {
+      seedDefaultsIfEmpty(db);
+
+      expect(SPECIAL_99_OFFER_SEED_ITEMS).toHaveLength(26);
+      const initialStatus = getSpecial99OfferStatus(db);
+      expect(initialStatus.exists).toBe(true);
+      expect(initialStatus.active).toBe(false);
+      expect(initialStatus.itemCount).toBe(26);
+
+      // Hidden by default from active POS catalog
+      expect(getCatalog(db).categories.some((c) => c.name === SPECIAL_99_OFFER_CATEGORY_NAME)).toBe(false);
+      expect(getCatalog(db).items).toHaveLength(94);
+
+      // Verify every seeded offer item is 9900 paise (Dine-In/Takeaway) and 0 for aggregators
+      const offerItems = db
+        .prepare(
+          `SELECT id, name, dine_in_price_paise, takeaway_price_paise, swiggy_price_paise, zomato_price_paise, has_variants, is_veg
+           FROM menu_items
+           WHERE category_id = ?
+           ORDER BY sort_order ASC`,
+        )
+        .all(initialStatus.categoryId) as Array<{
+          id: number;
+          name: string;
+          dine_in_price_paise: number;
+          takeaway_price_paise: number;
+          swiggy_price_paise: number;
+          zomato_price_paise: number;
+          has_variants: number;
+          is_veg: number;
+        }>;
+      expect(offerItems).toHaveLength(26);
+      for (const item of offerItems) {
+        expect(item.dine_in_price_paise).toBe(SPECIAL_99_OFFER_PRICE_PAISE);
+        expect(item.takeaway_price_paise).toBe(SPECIAL_99_OFFER_PRICE_PAISE);
+        expect(item.swiggy_price_paise).toBe(0);
+        expect(item.zomato_price_paise).toBe(0);
+      }
+
+      const chickenNoodles = offerItems.find((i) => i.name === 'Chicken Noodles (₹99)');
+      expect(chickenNoodles?.is_veg).toBe(0);
+
+      const clubSandwich = offerItems.find((i) => i.name === 'Club Sandwich (₹99)');
+      expect(clubSandwich?.has_variants).toBe(1);
+      const clubVariants = db
+        .prepare(
+          `SELECT name, dine_in_price_paise, takeaway_price_paise, is_active
+           FROM menu_item_variants
+           WHERE menu_item_id = ?
+           ORDER BY sort_order ASC`,
+        )
+        .all(clubSandwich!.id) as Array<{
+          name: string;
+          dine_in_price_paise: number;
+          takeaway_price_paise: number;
+          is_active: number;
+        }>;
+      expect(clubVariants).toEqual([
+        { name: 'Veg', dine_in_price_paise: 9900, takeaway_price_paise: 9900, is_active: 1 },
+        { name: 'Non-Veg', dine_in_price_paise: 9900, takeaway_price_paise: 9900, is_active: 1 },
+      ]);
+
+      // Re-running ensureSpecial99OfferMenu and seedDefaultsIfEmpty creates zero duplicates
+      const rerun = ensureSpecial99OfferMenu(db);
+      expect(rerun.insertedItems).toBe(0);
+      expect(rerun.skippedItems).toBe(26);
+      seedDefaultsIfEmpty(db);
+      expect(getSpecial99OfferStatus(db).itemCount).toBe(26);
+
+      // Invalid Owner PIN cannot toggle offer menu
+      expect(() => setSpecial99OfferActive(db, true, '9999')).toThrow('INVALID_OWNER_PIN');
+
+      // Activate offer menu: appears in active POS catalog with all 26 items
+      const activated = setSpecial99OfferActive(db, true, '1234');
+      expect(activated.active).toBe(true);
+      const activeCatalog = getCatalog(db);
+      expect(activeCatalog.categories.some((c) => c.name === SPECIAL_99_OFFER_CATEGORY_NAME)).toBe(true);
+      expect(activeCatalog.items).toHaveLength(120);
+
+      // Re-running seedDefaultsIfEmpty preserves Owner's Active toggle state
+      seedDefaultsIfEmpty(db);
+      expect(getSpecial99OfferStatus(db).active).toBe(true);
+
+      // Aggregator orders reject Special ₹99 Offer items
+      const popcorn = offerItems.find((i) => i.name === 'Chicken Popcorn (₹99)')!;
+      expect(() =>
+        settleOrder(db, {
+          channel: 'SWIGGY',
+          orderMode: 'AGGREGATOR',
+          externalAggregatorId: '1234',
+          staffId: 2,
+          items: [{ menuItemId: popcorn.id, qty: 1 }],
+        }),
+      ).toThrow('OFFER_NOT_AVAILABLE_ON_CHANNEL');
+
+      // Checkout with GST ON (default true): ₹99 inclusive -> taxable 9429, CGST 236, SGST 235, total 9900
+      const gstOnSettled = settleOrder(db, {
+        channel: 'DINE_IN',
+        orderMode: 'COUNTER_PAY',
+        staffId: 2,
+        items: [{ menuItemId: popcorn.id, qty: 1 }],
+        payments: [{ method: 'CASH', amountPaise: 9900, cashTenderedPaise: 10000 }],
+      });
+      expect(gstOnSettled.order.subtotal_paise).toBe(9900);
+      expect(gstOnSettled.order.taxable_paise).toBe(9429);
+      expect(gstOnSettled.order.cgst_paise).toBe(235);
+      expect(gstOnSettled.order.sgst_paise).toBe(236);
+      expect(gstOnSettled.order.total_paise).toBe(9900);
+      expect(gstOnSettled.order.items[0].item_name_snapshot).toBe('Chicken Popcorn (₹99)');
+
+      // Checkout with GST OFF: 2 x ₹99 -> 19800 total, 0 tax
+      updateRestaurantSettings(db, { gst_enabled: 'false' }, '1234');
+      const vegVariant = (
+        db
+          .prepare(`SELECT id FROM menu_item_variants WHERE menu_item_id = ? AND name = 'Veg'`)
+          .get(clubSandwich!.id) as { id: number }
+      ).id;
+      const gstOffSettled = settleOrder(db, {
+        channel: 'TAKEAWAY',
+        orderMode: 'COUNTER_PAY',
+        staffId: 2,
+        items: [{ menuItemId: clubSandwich!.id, variantId: vegVariant, qty: 2 }],
+        payments: [{ method: 'UPI', amountPaise: 19800, reference: 'UPI-99' }],
+      });
+      expect(gstOffSettled.order.subtotal_paise).toBe(19800);
+      expect(gstOffSettled.order.cgst_paise).toBe(0);
+      expect(gstOffSettled.order.sgst_paise).toBe(0);
+      expect(gstOffSettled.order.total_paise).toBe(19800);
+      expect(gstOffSettled.order.items[0].item_name_snapshot).toBe('Club Sandwich (₹99) (Veg)');
+
+      // Toggle OFF hides Special ₹99 Offer from active catalog while preserving rows & order history
+      const hidden = setSpecial99OfferActive(db, false, '1234');
+      expect(hidden.active).toBe(false);
+      expect(hidden.itemCount).toBe(26);
+      expect(getCatalog(db).categories.some((c) => c.name === SPECIAL_99_OFFER_CATEGORY_NAME)).toBe(false);
+      expect(getCatalog(db).items).toHaveLength(94);
+      expect(getOrderById(db, gstOnSettled.order.id)?.total_paise).toBe(9900);
+      expect(getOrderById(db, gstOffSettled.order.id)?.total_paise).toBe(19800);
+
+      // Re-importing regular menu with replaceExisting=true preserves Special ₹99 Offer & active state
+      setSpecial99OfferActive(db, true, '1234');
+      importMenuFromJson(db, DEFAULT_RETRO_MENU, { replaceExisting: true });
+      const afterImportStatus = getSpecial99OfferStatus(db);
+      expect(afterImportStatus.active).toBe(true);
+      expect(afterImportStatus.itemCount).toBe(26);
+      const popcornAfterImport = db
+        .prepare(`SELECT is_available FROM menu_items WHERE id = ?`)
+        .get(popcorn.id) as { is_available: number };
+      expect(popcornAfterImport.is_available).toBe(1);
     } finally {
       db.close();
     }

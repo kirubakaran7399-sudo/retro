@@ -23,11 +23,13 @@ import {
 import {
   formatCurrency,
   parseRupeesToPaise,
+  SPECIAL_99_OFFER_CATEGORY_NAME,
   type Addon,
   type InventoryItem,
   type MenuImportPayload,
   type MenuItemVariant,
   type RestaurantSettings,
+  type Special99OfferStatus,
   type StaffUser,
 } from '@retro/shared';
 import type {
@@ -450,6 +452,68 @@ export function SettingsAndMenuView({
 
   // Query Windows Spooler immediately when tab opens; debounce 500ms while typing printer name
   const wasPrinterTabRef = useRef(false);
+  const [offerStatus, setOfferStatus] = useState<Special99OfferStatus | null>(null);
+  const [offerToggleBusy, setOfferToggleBusy] = useState(false);
+
+  const refreshOfferStatus = useCallback(async () => {
+    if (typeof window.posApi.getSpecial99OfferStatus !== 'function') return;
+    try {
+      const status = await window.posApi.getSpecial99OfferStatus();
+      setOfferStatus(status);
+    } catch {
+      // Keep non-blocking if unavailable in legacy mocks
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'menu') return;
+    void refreshOfferStatus();
+  }, [activeTab, refreshOfferStatus]);
+
+  async function handleToggleSpecial99Offer() {
+    if (offerToggleBusy || typeof window.posApi.setSpecial99OfferActive !== 'function') return;
+    const nextActive = !(offerStatus?.active ?? false);
+    const applyToggle = async (pin: string) => {
+      setOfferToggleBusy(true);
+      try {
+        const updated = await window.posApi.setSpecial99OfferActive(nextActive, pin);
+        setOfferStatus(updated);
+        await onCatalogUpdated();
+        onStatusMessage(
+          updated.active
+            ? `${SPECIAL_99_OFFER_CATEGORY_NAME} menu is now Active on POS Billing`
+            : `${SPECIAL_99_OFFER_CATEGORY_NAME} menu is now Hidden from POS Billing`,
+        );
+      } catch (err) {
+        setErrorBanner(humanizePosError(err, 'Failed to update offer menu visibility'));
+        throw err;
+      } finally {
+        setOfferToggleBusy(false);
+      }
+    };
+
+    if (ownerPin) {
+      try {
+        await applyToggle(ownerPin);
+      } catch {
+        // Error banner already shown
+      }
+      return;
+    }
+
+    setOwnerActionModal({
+      title: nextActive ? `Activate ${SPECIAL_99_OFFER_CATEGORY_NAME}` : `Hide ${SPECIAL_99_OFFER_CATEGORY_NAME}`,
+      description: nextActive
+        ? 'Show all Special ₹99 Offer items on Dine-In and Takeaway billing.'
+        : 'Hide Special ₹99 Offer items from POS billing without deleting items or past sales.',
+      confirmLabel: nextActive ? 'Activate Menu' : 'Hide Menu',
+      onConfirm: async (pin) => {
+        await applyToggle(pin);
+        setOwnerActionModal(null);
+      },
+    });
+  }
+
   useEffect(() => {
     if (activeTab !== 'printer') {
       wasPrinterTabRef.current = false;
@@ -1265,6 +1329,7 @@ export function SettingsAndMenuView({
         resetAddonForm();
         setVariantTargetItemId(null);
         await onCatalogUpdated();
+        await refreshOfferStatus();
         setOwnerActionModal(null);
         onStatusMessage(
           `Imported ${stats.itemsCount} items (${stats.categoriesCount} categories, ${stats.variantsCount} variants)`,
@@ -1713,7 +1778,7 @@ export function SettingsAndMenuView({
               <div>
                 <h3 className="text-sm font-bold text-[#2B1E16]">Menu Management &amp; Importer</h3>
                 <p className="text-xs text-[#6E5A4B] tabular-nums">
-                  {catalog.categories.length} categories • {catalog.items.length} menu items •{' '}
+                  {catalog.categories.length} active categories • {catalog.items.length} active items •{' '}
                   {catalog.addons.length} add-ons loaded.
                 </p>
               </div>
@@ -1723,6 +1788,46 @@ export function SettingsAndMenuView({
                 className="px-3.5 py-2 rounded-lg bg-[#D98A1F] hover:bg-[#C27816] text-xs font-bold text-[#FFFFFF] flex items-center gap-1.5"
               >
                 <Upload className="w-4 h-4" /> Import Menu JSON / CSV
+              </button>
+            </div>
+
+            {/* One-Click Special ₹99 Offer Menu Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E3D7C5] bg-[#FBF6EE] px-4 py-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="inline-flex items-center rounded bg-[#B83B2A] px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase text-[#FFFFFF] shrink-0">
+                  ₹99 OFFER
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#2B1E16]">
+                    Special ₹99 Offer Menu:{' '}
+                    <span className={offerStatus?.active ? 'text-[#2E7D4F]' : 'text-[#6E5A4B]'}>
+                      {offerStatus?.active ? 'Active' : 'Hidden'}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-[#6E5A4B]">
+                    {offerStatus ? `${offerStatus.itemCount} items` : 'Loading items…'} at ₹99 • Dine-In &amp; Takeaway only • Keeps order history safe when hidden
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(offerStatus?.active)}
+                aria-label="Special ₹99 Offer Menu"
+                disabled={offerToggleBusy}
+                onClick={() => void handleToggleSpecial99Offer()}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D98A1F] disabled:opacity-50 ${
+                  offerStatus?.active
+                    ? 'border-[#2E7D4F] bg-[#2E7D4F]'
+                    : 'border-[#C9B8A3] bg-[#E3D7C5]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-4 w-4 transform rounded-full bg-[#FFFFFF] shadow transition-transform ${
+                    offerStatus?.active ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
               </button>
             </div>
 

@@ -4,6 +4,7 @@ import {
   calculateOrderTotals,
   formatCurrency,
   parseRupeesToPaise,
+  SPECIAL_99_OFFER_CATEGORY_NAME,
   type Channel,
   type GstLiability,
   type OrderWithItems,
@@ -487,7 +488,23 @@ export function PosBilling({
         if (nextChannel !== 'DINE_IN') {
           setSelectedTable(null);
         }
-        setCart((prev) => repriceCartLines(prev, nextChannel, itemById));
+        const filteredCart = nextIsAggregator
+          ? cart.filter((line) => {
+              const def = itemById.get(line.menuItemId);
+              if (!def) return true;
+              const cat = catalog.categories.find((c) => c.id === def.category_id);
+              return (
+                cat?.name.trim().toLowerCase() !== SPECIAL_99_OFFER_CATEGORY_NAME.toLowerCase()
+              );
+            })
+          : cart;
+        const removedOfferCount = cart.length - filteredCart.length;
+        setCart(repriceCartLines(filteredCart, nextChannel, itemById));
+        if (removedOfferCount > 0) {
+          onStatusMessage(
+            `Removed ${removedOfferCount} Special ₹99 Offer item(s) — available for Dine-In & Takeaway only.`,
+          );
+        }
       }
 
       if (!stayBothAggregators || clearedActiveOrder) {

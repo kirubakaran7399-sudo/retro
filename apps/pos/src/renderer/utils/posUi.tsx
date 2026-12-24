@@ -58,6 +58,10 @@ const KNOWN_ERROR_MESSAGES: Array<[string, string]> = [
   ['VOID_REASON_REQUIRED', 'Please enter a reason before voiding this invoice.'],
   ['CANCEL_REASON_REQUIRED', 'Please enter a reason before cancelling a KOT item.'],
   ['MENU_ITEM_UNAVAILABLE', 'One or more items in this order are currently sold out or unavailable.'],
+  [
+    'OFFER_NOT_AVAILABLE_ON_CHANNEL',
+    'Special ₹99 Offer items are available for Dine-In and Takeaway only. Remove them before settling a Swiggy/Zomato order.',
+  ],
   ['TABLE_ALREADY_OCCUPIED', 'That table already has an active running order.'],
   ['MENU_ITEM_NAME_REQUIRED', 'Please enter a menu item name.'],
   ['CATEGORY_NAME_REQUIRED', 'Please enter a category name.'],

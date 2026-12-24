@@ -99,6 +99,11 @@ export const toggleAvailabilityObjectSchema = z.object({
   ownerPin: pinArgSchema.optional(),
 });
 
+export const setSpecial99ActiveSchema = z.object({
+  active: z.boolean(),
+  ownerPin: pinArgSchema,
+});
+
 export const menuImportJsonSchema = z.object({
   payload: z.object({
     categories: z

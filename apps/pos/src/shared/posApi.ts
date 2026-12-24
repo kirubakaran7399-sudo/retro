@@ -17,6 +17,7 @@ import type {
   PaymentMethod,
   RestaurantSettings,
   SettledOrderResult,
+  Special99OfferStatus,
   StaffSession,
   StaffUser,
   StockMovement,
@@ -214,6 +215,8 @@ export interface PosApi {
   listStaff(ownerPin: string): Promise<StaffUser[]>;
 
   getCatalog(): Promise<CatalogData>;
+  getSpecial99OfferStatus(): Promise<Special99OfferStatus>;
+  setSpecial99OfferActive(active: boolean, ownerPin: string): Promise<Special99OfferStatus>;
   upsertCategory(input: { id?: number; name: string; sortOrder?: number; ownerPin: string }): Promise<Category>;
   upsertMenuItem(input: UpsertMenuItemInputDto): Promise<MenuItem>;
   upsertMenuItemVariant(input: UpsertVariantInputDto): Promise<MenuItemVariant>;
