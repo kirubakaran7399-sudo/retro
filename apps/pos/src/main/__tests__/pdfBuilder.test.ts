@@ -245,5 +245,15 @@ describe('buildReceiptPdf', () => {
     const aggBytes = fs.readFileSync(aggPath);
     expect(aggBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
     expect(aggBytes.toString('ascii')).toContain('%%EOF');
+
+    const withRetroLogoPath = await buildReceiptPdf(
+      { ...SAMPLE_ORDER, invoice_number: 'RC/26-27/0100' },
+      { ...SAMPLE_SETTINGS, logo_path: 'C:\\mock\\retro-receipt-logo.bmp' },
+      outDir,
+    );
+    const withRetroLogoBytes = fs.readFileSync(withRetroLogoPath);
+    expect(withRetroLogoBytes.length).toBeGreaterThan(nonGstBytes.length + 1000);
+    expect(withRetroLogoBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(withRetroLogoBytes.toString('ascii')).toContain('%%EOF');
   });
 });

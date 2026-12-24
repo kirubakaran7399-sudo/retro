@@ -26,6 +26,32 @@ function formatDateTime(iso: string | null): string {
   });
 }
 
+function resolvePdfLogoPath(rawLogoPath: string | undefined): string | null {
+  const trimmed = rawLogoPath?.trim() ?? '';
+  if (!trimmed) {
+    return null;
+  }
+  if (/\.(png|jpe?g)$/i.test(trimmed) && fs.existsSync(trimmed)) {
+    return trimmed;
+  }
+  // Default seeded thermal logo is 1-bit BMP; pair it with the bundled color PNG on PDF receipts.
+  if (/retro-receipt-logo\.bmp$/i.test(trimmed)) {
+    const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+    const candidates = [
+      resourcesPath ? path.join(resourcesPath, 'resources', 'retro-logo.png') : '',
+      path.resolve(__dirname, '../../resources/retro-logo.png'),
+      path.resolve(process.cwd(), 'resources/retro-logo.png'),
+      path.resolve(process.cwd(), 'apps/pos/resources/retro-logo.png'),
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Generates a branded 80mm-style or A5 tax invoice PDF locally into `outDir`
  * and resolves with the absolute PDF file path.
@@ -181,21 +207,28 @@ export async function buildReceiptPdf(
           .join('  •  ')
       : '';
 
-    let hasLogo = false;
-    const logoPath = settings.logo_path?.trim();
-    if (logoPath && /\.(png|jpe?g)$/i.test(logoPath) && fs.existsSync(logoPath)) {
-      hasLogo = true;
-    }
+    const logoPath = resolvePdfLogoPath(settings.logo_path);
+    const hasLogo = logoPath !== null;
+    const inlineLogoSize = 24;
+    const inlineLogoGap = 7;
 
     doc.font('Helvetica-Bold').fontSize(15);
-    const titleH = doc.heightOfString(settings.restaurant_name, { width: contentWidth - 24 });
+    const singleLineTitleW = doc.widthOfString(settings.restaurant_name);
+    const canPlaceLogoInline =
+      hasLogo &&
+      !settings.restaurant_name.includes('\n') &&
+      inlineLogoSize + inlineLogoGap + singleLineTitleW <= contentWidth - 24;
+    const titleH = canPlaceLogoInline
+      ? Math.max(inlineLogoSize, doc.heightOfString(settings.restaurant_name, { width: contentWidth - 24 }))
+      : doc.heightOfString(settings.restaurant_name, { width: contentWidth - 24 });
     doc.font('Helvetica').fontSize(8);
     const addrH = settings.address.trim()
       ? doc.heightOfString(settings.address.trim(), { width: contentWidth - 24 })
       : 0;
     const contactH = contactLine ? doc.heightOfString(contactLine, { width: contentWidth - 24 }) : 0;
     const gstH = gstLine ? doc.heightOfString(gstLine, { width: contentWidth - 24 }) : 0;
-    const bannerH = 16 + (hasLogo ? 36 : 0) + titleH + addrH + contactH + gstH + 10;
+    const bannerH =
+      16 + (hasLogo && !canPlaceLogoInline ? 32 : 0) + titleH + addrH + contactH + gstH + 10;
 
     doc.save();
     doc.roundedRect(left, bannerTop, contentWidth, bannerH, 8).fillAndStroke(CREAM, BORDER);
@@ -203,20 +236,37 @@ export async function buildReceiptPdf(
     doc.restore();
 
     let cursorY = bannerTop + 12;
-    if (hasLogo && logoPath) {
+    if (canPlaceLogoInline && logoPath) {
+      const groupW = inlineLogoSize + inlineLogoGap + singleLineTitleW;
+      const startX = left + (contentWidth - groupW) / 2;
       try {
-        doc.image(logoPath, left + contentWidth / 2 - 15, cursorY, { fit: [30, 30], align: 'center' });
-        cursorY += 34;
+        doc.image(logoPath, startX, cursorY - 2, { fit: [inlineLogoSize, inlineLogoSize] });
       } catch {
         // Ignore unreadable image formats safely
       }
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(15)
+        .fillColor(ESPRESSO)
+        .text(settings.restaurant_name, startX + inlineLogoSize + inlineLogoGap, cursorY + 2, {
+          lineBreak: false,
+        });
+      cursorY += titleH + 2;
+    } else {
+      if (hasLogo && logoPath) {
+        try {
+          doc.image(logoPath, left + contentWidth / 2 - 14, cursorY, { fit: [28, 28], align: 'center' });
+          cursorY += 32;
+        } catch {
+          // Ignore unreadable image formats safely
+        }
+      }
+      doc.font('Helvetica-Bold').fontSize(15).fillColor(ESPRESSO).text(settings.restaurant_name, left + 12, cursorY, {
+        width: contentWidth - 24,
+        align: 'center',
+      });
+      cursorY = doc.y + 2;
     }
-
-    doc.font('Helvetica-Bold').fontSize(15).fillColor(ESPRESSO).text(settings.restaurant_name, left + 12, cursorY, {
-      width: contentWidth - 24,
-      align: 'center',
-    });
-    cursorY = doc.y + 2;
     doc.font('Helvetica').fontSize(8).fillColor(MUTED);
     if (settings.address.trim()) {
       doc.text(settings.address.trim(), left + 12, cursorY, { width: contentWidth - 24, align: 'center' });
