@@ -846,6 +846,14 @@ describe('seedDefaultsIfEmpty & menu importers', () => {
         .get() as { value: string };
       expect(afterItem.photo_path).toBeNull();
       expect(afterLogo.value).toBe('');
+
+      // Verify custom logo bytes at default path are NOT overwritten on restart
+      const customBmpPath = path.join(userDataDir, 'retro-receipt-logo.bmp');
+      const customContent = Buffer.from('BMcustom-logo-bytes');
+      fs.writeFileSync(customBmpPath, customContent);
+      db.prepare(`UPDATE settings SET value = ? WHERE key = 'logo_path'`).run(customBmpPath);
+      seedDefaultsIfEmpty(db, { userDataDir, resourcesDir });
+      expect(fs.readFileSync(customBmpPath)).toEqual(customContent);
     } finally {
       db.close();
     }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -854,6 +855,23 @@ function seedBundledAssets(
         `INSERT INTO settings (key, value) VALUES ('logo_path', ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       ).run(destBmpPath);
+    }
+  } else if (
+    currentLogoPath &&
+    path.resolve(currentLogoPath) === path.resolve(destBmpPath) &&
+    fs.existsSync(destBmpPath) &&
+    fs.existsSync(bundledBmpPath)
+  ) {
+    // One-time upgrade of the exact legacy 280x280 seeded BMP; leaves custom or removed logos untouched.
+    const LEGACY_RECEIPT_LOGO_SHA256 =
+      '7862256621103a15dee96230225b9c20a4b0a83567fca16d81c9b97325539cee';
+    try {
+      const currentHash = createHash('sha256').update(fs.readFileSync(destBmpPath)).digest('hex');
+      if (currentHash === LEGACY_RECEIPT_LOGO_SHA256) {
+        fs.copyFileSync(bundledBmpPath, destBmpPath);
+      }
+    } catch {
+      // Non-fatal if file is momentarily locked; retry on next launch.
     }
   }
 
